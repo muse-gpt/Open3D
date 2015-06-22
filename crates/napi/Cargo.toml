@@ -1,0 +1,22 @@
+[package]
+name = "open3d-napi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Node-API surface for Open3D"
+build = "build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+geometry = { workspace = true }
+media-types = { workspace = true }
+serde_json = { workspace = true }
+wae = { workspace = true }
+
+[build-dependencies]
+serde_json = { workspace = true }

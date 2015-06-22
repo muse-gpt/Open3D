@@ -2,3 +2,11 @@
 *.iml
 .vscode/
 .vs/
+target/
+node_modules/
+dist/
+out/
+.cargo/
+*.node
+packages/open-3d-win32-x64/*.node
+.reference/

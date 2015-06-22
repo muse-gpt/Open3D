@@ -1,0 +1,26 @@
+{
+    "name": "@wae/open-3d",
+    "version": "0.0.1",
+    "description": "Modelling and rigging library: editable mesh topology, modifiers, UV and static export",
+    "license": "Apache-2.0",
+    "type": "module",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
+    },
+    "files": ["dist", "README.md", "License.md"],
+    "scripts": {
+        "build": "tsc -p tsconfig.json",
+        "test": "node --test test/contract.test.mjs",
+        "typecheck": "tsc -p tsconfig.json --noEmit"
+    },
+    "engines": { "node": ">=18" },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/muse-gpt/Open3D.git",
+        "directory": "packages/open-3d"
+    },
+    "optionalDependencies": { "@wae/open-3d-win32-x64": "workspace:*" },
+    "devDependencies": { "@types/node": "^22.20.4", "typescript": "^5.9.2" }
+}
