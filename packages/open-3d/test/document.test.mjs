@@ -1,0 +1,125 @@
+/**
+ * The modelling chain through the published package: create, place, edit the
+ * shared definition, move one placement, measure, export and re-open.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { ModelDocument, createDocument } from '../dist/index.js';
+
+/** A document with one 100 mm crate placed at the origin. */
+function crate() {
+    const document = createDocument();
+    const { document: placed, results } = document.edit([
+        { kind: 'add-boxy', name: 'crate', size: [100, 100, 100] },
+        { kind: 'place', name: 'crate-a', definition: 0 },
+    ]);
+    assert.equal(results[0].definition, 0);
+    assert.equal(results[1].object, 0);
+    return placed;
+}
+
+test('a batch returns ids and millimetre bounds', () => {
+    const document = createDocument();
+    const { document: placed, results } = document.edit([
+        { kind: 'add-boxy', name: 'crate', size: [100, 100, 100] },
+        { kind: 'place', name: 'crate-a', definition: 0 },
+        { kind: 'place', name: 'crate-b', definition: 0, transform: { translation: [300, 0, 0] } },
+    ]);
+    assert.deepEqual(results[0].preview.bounds, { min: [-50, -50, -50], max: [50, 50, 50] });
+    assert.deepEqual(results[2].worldBounds, { min: [250, -50, -50], max: [350, 50, 50] });
+    const summary = placed.summary();
+    assert.equal(summary.schema, 'open-3d.doc/v0');
+    assert.equal(summary.counts.definitions, 1, 'both placements draw one definition');
+    assert.equal(summary.counts.objects, 2);
+    assert.equal(summary.counts.vertices, 8, 'the eight vertices are authored once');
+    assert.deepEqual(summary.worldBounds.min, [-50, -50, -50]);
+    assert.deepEqual(summary.worldBounds.max, [350, 50, 50]);
+});
+
+test('editing the shared definition reaches every placement', () => {
+    const document = crate().edit([{ kind: 'place', name: 'crate-b', definition: 0, transform: { translation: [300, 0, 0] } }]).document;
+    const { document: raised } = document.edit([{ kind: 'extrude', definition: 0, point: [0, 50, 0], distance: 40 }]);
+    for (const object of raised.summary().objects) {
+        assert.equal(object.worldBounds.max[1], 90, `${object.name} follows the shared definition`);
+    }
+});
+
+test('moving one placement leaves the other alone', () => {
+    const document = crate().edit([{ kind: 'place', name: 'crate-b', definition: 0, transform: { translation: [300, 0, 0] } }]).document;
+    const untouched = document.summary().objects[1].worldBounds;
+    const { document: moved, results } = document.edit([{ kind: 'transform-object', object: 0, transform: { translation: [0, 0, 150] } }]);
+    assert.equal(results[0].worldBounds.min[2], 100);
+    assert.deepEqual(moved.summary().objects[1].worldBounds, untouched, 'the untouched placement is unchanged');
+});
+
+test('a hinged placement lands on hand-computed bounds', () => {
+    const document = createDocument();
+    const { results } = document.edit([
+        { kind: 'add-boxy', name: 'lid', size: [100, 100, 100] },
+        {
+            kind: 'place',
+            name: 'lid',
+            definition: 0,
+            transform: { rotation: [0.70710677, 0, 0, 0.70710677], pivot: [0, -50, 50] },
+        },
+    ]);
+    const bounds = results[1].worldBounds;
+    assert.ok(Math.abs(bounds.min[1] + 50) < 1e-3, JSON.stringify(bounds));
+    assert.ok(Math.abs(bounds.max[1] - 50) < 1e-3, 'the lid stands upright');
+    assert.ok(Math.abs(bounds.min[2] - 50) < 1e-3, 'it stops on the hinge plane');
+    assert.ok(Math.abs(bounds.max[2] - 150) < 1e-3, 'it rises 100 mm');
+});
+
+test('a closed crate measures closed with its area and outward volume', () => {
+    const report = crate().diagnose();
+    assert.equal(report.closed, true);
+    const mesh = report.meshes[0];
+    assert.equal(mesh.boundaryEdges.length, 0);
+    assert.ok(Math.abs(mesh.surfaceArea - 60_000) < 1e-3, 'six 100 mm faces');
+    assert.ok(Math.abs(mesh.signedVolume - 1_000_000) < 1, 'positive winding is outward');
+});
+
+test('OBJ export writes millimetres and the same bytes twice', () => {
+    const document = crate();
+    const obj = document.exportObj({ definition: 0, name: 'crate' });
+    assert.ok(obj.startsWith('o crate\n'), obj);
+    assert.equal(obj.split('\n').filter((line) => line.startsWith('v ')).length, 8);
+    assert.equal(obj.split('\n').filter((line) => line.startsWith('f ')).length, 6);
+    assert.ok(obj.includes('v -50.000000'), obj);
+    assert.equal(obj, document.exportObj({ definition: 0, name: 'crate' }));
+});
+
+test('the merged export bakes each placement into its own copy', () => {
+    const document = crate().edit([{ kind: 'place', name: 'crate-b', definition: 0, transform: { translation: [300, 0, 0] } }]).document;
+    const obj = document.exportObj();
+    assert.equal(obj.split('\n').filter((line) => line.startsWith('v ')).length, 16);
+    assert.ok(obj.includes('v 350.000000'), 'the far placement is baked in');
+});
+
+test('a material slot reaches the export as a usemtl group', () => {
+    const { document, results } = crate().edit([{ kind: 'add-material', name: 'brass', color: '#cc9933' }]);
+    assert.equal(results[0].slot, 1, 'the neutral slot keeps index zero');
+    const { document: assigned } = document.edit([{ kind: 'assign-material', definition: 0, point: [0, 50, 0], slot: 1 }]);
+    assert.ok(assigned.exportObj({ definition: 0 }).includes('usemtl brass'));
+});
+
+test('a rejected batch throws and the previous document still works', () => {
+    const document = crate();
+    assert.throws(
+        () => document.edit([{ kind: 'extrude', definition: 0, point: [0, 900, 0], distance: 5 }]),
+        /invalid_input/,
+        'a point off the mesh is refused with the core error code',
+    );
+    assert.throws(() => document.edit([{ kind: 'add-boxy', name: 'x', size: [1, 1, 1], sizeUnit: 'metre' }]), /sizeUnit/);
+    assert.equal(document.summary().counts.definitions, 1);
+});
+
+test('a saved document re-opens and keeps growing ids', () => {
+    const document = crate();
+    const reopened = ModelDocument.open(document.text);
+    assert.equal(reopened.summary().counts.definitions, 1);
+    const { document: grown, results } = reopened.edit([{ kind: 'add-boxy', name: 'lid', size: [100, 20, 100] }]);
+    assert.equal(results[0].definition, 1, 'a re-opened document never reuses an id');
+    assert.equal(grown.summary().counts.faces, 12);
+});

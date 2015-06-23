@@ -21,6 +21,8 @@
 
 #![deny(missing_docs)]
 
+pub mod doc;
+
 use wae::{CallContext, Env, JsValue, Result, function, register_module};
 
 /// Library version used by `@wae/open-3d`.
@@ -72,6 +74,65 @@ fn contract_surface(ctx: CallContext) -> Result<JsValue> {
     )
 }
 
+/// Canonical JSON text of a new, empty modelling document.
+#[function(js_name = "docNew")]
+fn doc_new(ctx: CallContext) -> Result<JsValue> {
+    let text = doc::new_document().map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
+/// Applies a batch of modelling commands and answers `{ document, results }`.
+///
+/// The batch is atomic: a failing command returns an error and no document, so
+/// a host never receives a half-applied edit.
+#[function(js_name = "docApply")]
+fn doc_apply(ctx: CallContext) -> Result<JsValue> {
+    let document = ctx.arg(0)?.as_string()?;
+    let commands = ctx.arg(1)?.as_string()?;
+    let text = doc::apply(&document, &commands).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
+/// Ids, names, counts, previews and world bounds of a document.
+#[function(js_name = "docSummary")]
+fn doc_summary(ctx: CallContext) -> Result<JsValue> {
+    let document = ctx.arg(0)?.as_string()?;
+    let text = doc::summary(&document).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
+/// Measured topology of one definition, or of every definition.
+#[function(js_name = "docDiagnose")]
+fn doc_diagnose(ctx: CallContext) -> Result<JsValue> {
+    let document = ctx.arg(0)?.as_string()?;
+    let request = optional_argument(&ctx, 1)?;
+    let text = doc::diagnose(&document, &request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
+/// Static OBJ text of one definition, or of every visible placement merged.
+#[function(js_name = "docExportObj")]
+fn doc_export_obj(ctx: CallContext) -> Result<JsValue> {
+    let document = ctx.arg(0)?.as_string()?;
+    let request = optional_argument(&ctx, 1)?;
+    let text = doc::export_obj(&document, &request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
+/// A positional string argument, or `{}` when the caller omitted it.
+fn optional_argument(ctx: &CallContext, index: usize) -> Result<String> {
+    ctx.args().get(index).map(|value| value.as_string()).transpose().map(|value| value.unwrap_or_else(|| "{}".to_owned()))
+}
+
+/// Surfaces a domain failure with its stable code and structured facts.
+fn native_error(error: media_types::Error) -> wae::Error {
+    let mut message = format!("{}: {}", error.code(), error.message);
+    for (key, value) in error.context() {
+        message.push_str(&format!(" ({key}={value})"));
+    }
+    wae::Error::new(message)
+}
+
 /// Converts a serde value into a JavaScript value for the calling environment.
 fn json_to_js(env: Env, value: &serde_json::Value) -> Result<JsValue> {
     match value {
@@ -102,4 +163,4 @@ fn json_to_js(env: Env, value: &serde_json::Value) -> Result<JsValue> {
     }
 }
 
-register_module![version, build, contract_surface];
+register_module![version, build, contract_surface, doc_new, doc_apply, doc_summary, doc_diagnose, doc_export_obj];

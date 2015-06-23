@@ -10,11 +10,15 @@ description = "Node-API surface for Open3D"
 build = "build.rs"
 
 [lib]
-crate-type = ["cdylib"]
+# The library half lets the acceptance crate exercise the authoring protocol
+# without a JavaScript host.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 geometry = { workspace = true }
+media-mesh = { workspace = true }
 media-types = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 wae = { workspace = true }
 

@@ -12,13 +12,15 @@ authors = ["Open3D Authors"]
 repository = "https://github.com/muse-gpt/Open3D"
 
 [workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Cross-repo git dependencies must pin the full 40-character revision.
 wae = { git = "https://github.com/doki-land/wae-framework.git", rev = "f92f818fde7174154d77a87b55a5e44b367034c9" }
 # Three-dimensional math, the mesh domain and the shared error contract live in
 # the neutral media tree; this product keeps the authoring surface.
-geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "a9c3b591107ea8d80cc6eba3a82eaecad959c061" }
-media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "a9c3b591107ea8d80cc6eba3a82eaecad959c061" }
+geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "03d74c00f560cf629b58cff5823b13559a85cc3d" }
+media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "03d74c00f560cf629b58cff5823b13559a85cc3d" }
+media-mesh = { git = "https://github.com/oovm/boost.rs.git", rev = "03d74c00f560cf629b58cff5823b13559a85cc3d" }
 
 [profile.release]
 lto = true
