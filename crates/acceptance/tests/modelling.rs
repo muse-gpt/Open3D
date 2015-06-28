@@ -5,7 +5,7 @@
 //! same one the Node surface forwards, so a green run here means the emitted
 //! addon performs the same edit, not a parallel implementation of it.
 
-use open3d_napi::doc::{apply, diagnose, export_obj, new_document, summary};
+use open3d_napi::doc::{apply, diagnose, export_obj, new_document, stamp, summary};
 use serde_json::Value;
 
 /// Runs a batch and returns the new document text plus the per-command results.
@@ -166,6 +166,18 @@ fn ids_keep_growing_after_a_save_and_reload() {
     let (document, results) = run(&reloaded, r#"[{"kind":"add-boxy","name":"lid","size":[100,20,100]}]"#);
     assert_eq!(results[0]["definition"].as_u64(), Some(1), "a re-opened document never reuses an id");
     assert_eq!(counts(&document)["objects"].as_u64(), Some(0));
+}
+
+#[test]
+fn a_restored_document_claims_a_newer_revision_and_keeps_its_body() {
+    let document = boxed();
+    let stamped: Value = serde_json::from_str(&stamp(&document, r#"{"revision":5}"#).expect("a newer revision")).expect("json");
+    assert_eq!(stamped["revision"].as_u64(), Some(5));
+    assert_eq!(stamped["definitions"].as_array().map(Vec::len), Some(1), "the body is untouched");
+    let error = stamp(&document, r#"{"revision":0}"#).expect_err("a revision never moves backwards");
+    assert_eq!(error.code(), "stale_revision");
+    let error = apply(&stamped.to_string(), r#"[{"kind":"add-boxy","name":"lid","size":[10,10,10]}]"#, Some(1)).expect_err("the old base is still stale");
+    assert_eq!(error.code(), "stale_revision", "restoring content never revives an old base");
 }
 
 #[test]
