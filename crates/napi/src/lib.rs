@@ -81,15 +81,22 @@ fn doc_new(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
-/// Applies a batch of modelling commands and answers `{ document, results }`.
+/// Applies a batch of modelling commands and answers `{ document, results, revision }`.
 ///
 /// The batch is atomic: a failing command returns an error and no document, so
-/// a host never receives a half-applied edit.
+/// a host never receives a half-applied edit. An optional third argument
+/// `{ "base": revision }` declares the revision the caller is editing; a
+/// mismatch is refused as `stale_revision`.
 #[function(js_name = "docApply")]
 fn doc_apply(ctx: CallContext) -> Result<JsValue> {
     let document = ctx.arg(0)?.as_string()?;
     let commands = ctx.arg(1)?.as_string()?;
-    let text = doc::apply(&document, &commands).map_err(native_error)?;
+    let request = ctx.args().get(2).map(|value| value.as_string()).transpose()?;
+    let base = match request.as_deref() {
+        Some(text) => doc::decode_base(text).map_err(native_error)?,
+        None => None,
+    };
+    let text = doc::apply(&document, &commands, base).map_err(native_error)?;
     ctx.env().string(&text)
 }
 

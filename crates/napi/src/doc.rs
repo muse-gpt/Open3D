@@ -27,23 +27,36 @@ pub fn new_document() -> Result<String, Error> {
     MeshDocument::new().to_json()
 }
 
-/// Runs a batch of commands and returns `{ document, results }`.
+/// Runs a batch of commands and returns `{ document, results, revision }`.
 ///
 /// A document or a previous result may be passed as the input: only the
 /// `document` member of a result is read, so a host can feed the whole answer
 /// of one call into the next. Any failing command aborts the batch and the
-/// caller's text is untouched.
-pub fn apply(document: &str, commands: &str) -> Result<String, Error> {
+/// caller's text is untouched. `base` is the revision the caller believes it
+/// is editing; a mismatch is refused as `stale_revision` so an outdated host
+/// cannot overwrite work it never saw.
+pub fn apply(document: &str, commands: &str, base: Option<u32>) -> Result<String, Error> {
     let mut document = decode_document(document)?;
     let commands: Vec<Value> =
         serde_json::from_str(commands).map_err(|error| Error::invalid_input(format!("commands: {error}")))?;
+    document.begin_edit(base)?;
     let mut results = Vec::with_capacity(commands.len());
     for (index, command) in commands.iter().enumerate() {
         let result = run(&mut document, command).map_err(|error| error.with_context("command", index.to_string()))?;
         results.push(result);
     }
     document.validate()?;
-    Ok(json!({ "document": document, "results": results }).to_string())
+    let revision = document.revision;
+    Ok(json!({ "document": document, "results": results, "revision": revision }).to_string())
+}
+
+/// Reads the optional `base` revision of an edit request.
+///
+/// An absent request or an absent member means the caller declares no base,
+/// which is only right for the first batch of a fresh document.
+pub fn decode_base(request: &str) -> Result<Option<u32>, Error> {
+    let request: EditRequest = decode_request(request)?;
+    Ok(request.base)
 }
 
 /// Ids, names, counts and world bounds a host panel can show without geometry.
@@ -65,6 +78,7 @@ pub fn summary(document: &str) -> Result<String, Error> {
         .collect();
     Ok(json!({
         "schema": DOCUMENT_SCHEMA,
+        "revision": document.revision,
         "counts": {
             "definitions": counts.definitions,
             "objects": counts.objects,
@@ -455,6 +469,13 @@ struct DiagnoseRequest {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
+struct EditRequest {
+    /// Revision the caller believes it is editing.
+    base: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 struct ExportRequest {
     definition: Option<u32>,
     name: Option<String>,
@@ -467,7 +488,7 @@ mod tests {
 
     fn boxed() -> String {
         let empty = new_document().expect("new");
-        let applied = apply(&empty, r#"[{"kind":"add-boxy","name":"crate","size":[100,100,100]}]"#).expect("add");
+        let applied = apply(&empty, r#"[{"kind":"add-boxy","name":"crate","size":[100,100,100]}]"#, None).expect("add");
         let envelope: Value = serde_json::from_str(&applied).expect("envelope");
         envelope["document"].to_string()
     }
@@ -481,7 +502,7 @@ mod tests {
                 {"kind":"place","name":"crate-a","definition":0},
                 {"kind":"place","name":"crate-b","definition":0,"transform":{"translation":[300,0,0]}},
                 {"kind":"show-object","object":1,"visible":false}
-            ]"#)
+            ]"#, None)
             .expect("apply"),
         )
         .expect("json");
@@ -497,7 +518,7 @@ mod tests {
     fn a_failing_command_leaves_the_callers_document_untouched() {
         let document = boxed();
         let before = document.clone();
-        let failed = apply(&document, r#"[{"kind":"extrude","definition":0,"point":[0,500,0],"distance":10}]"#);
+        let failed = apply(&document, r#"[{"kind":"extrude","definition":0,"point":[0,500,0],"distance":10}]"#, None);
         assert!(failed.is_err(), "a point off the mesh is refused: {failed:?}");
         assert_eq!(document, before);
     }
@@ -505,7 +526,7 @@ mod tests {
     #[test]
     fn a_misspelt_member_is_refused_instead_of_defaulted() {
         let document = boxed();
-        let failed = apply(&document, r#"[{"kind":"place","name":"a","definition":0,"translation":[1,0,0]}]"#);
+        let failed = apply(&document, r#"[{"kind":"place","name":"a","definition":0,"translation":[1,0,0]}]"#, None);
         let error = failed.expect_err("translation belongs inside transform");
         assert!(error.message.contains("translation"), "{}", error.message);
     }
@@ -513,16 +534,30 @@ mod tests {
     #[test]
     fn an_unknown_kind_is_refused() {
         let document = boxed();
-        let error = apply(&document, r#"[{"kind":"sculpt"}]"#).expect_err("unknown kind");
+        let error = apply(&document, r#"[{"kind":"sculpt"}]"#, None).expect_err("unknown kind");
         assert!(error.message.contains("sculpt"), "{}", error.message);
     }
 
     #[test]
     fn a_result_may_be_fed_back_as_the_document() {
         let document = boxed();
-        let envelope = apply(&document, r##"[{"kind":"add-material","name":"brass","color":"#cc9933"}]"##).expect("apply");
+        let envelope = apply(&document, r##"[{"kind":"add-material","name":"brass","color":"#cc9933"}]"##, None).expect("apply");
         let summary: Value = serde_json::from_str(&summary(&envelope).expect("summary")).expect("json");
         assert_eq!(summary["counts"]["materials"].as_u64(), Some(2));
+        assert_eq!(summary["revision"].as_u64(), Some(2), "the batch moved the revision");
+    }
+
+    #[test]
+    fn an_edit_based_on_an_old_revision_is_refused() {
+        let document = boxed();
+        let revision = serde_json::from_str::<Value>(&document).expect("json")["revision"].as_u64().expect("revision");
+        assert_eq!(revision, 1, "the box batch already moved the revision");
+        let stale = apply(&document, r##"[{"kind":"add-material","name":"brass","color":"#cc9933"}]"##, Some(0));
+        let error = stale.expect_err("an edit based on revision 0 is stale");
+        assert_eq!(error.code(), "stale_revision");
+        assert!(error.message.contains("revision 1"), "{}", error.message);
+        let accepted = apply(&document, r##"[{"kind":"add-material","name":"brass","color":"#cc9933"}]"##, Some(1));
+        assert!(accepted.is_ok(), "an edit based on the current revision is accepted: {accepted:?}");
     }
 
     #[test]
