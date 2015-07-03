@@ -20,8 +20,8 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     // The revision and the dependency set both change what this binary contains,
     // so a new commit or a bumped upstream pin must refresh the provenance.
-    println!("cargo:rerun-if-changed=../../../Cargo.toml");
-    println!("cargo:rerun-if-changed=../../../Cargo.lock");
+    println!("cargo:rerun-if-changed=../../../../Cargo.toml");
+    println!("cargo:rerun-if-changed=../../../../Cargo.lock");
     let revision = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
     let dirty = git(&["status", "--porcelain"]).is_some_and(|status| !status.is_empty());
     let geometry_revision = geometry_provenance();
@@ -37,7 +37,7 @@ fn main() {
 /// instead of letting an addon claim a revision it did not build.
 fn geometry_provenance() -> String {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = [Some(manifest), manifest.ancestors().nth(2)].into_iter().flatten().find_map(|dir| {
+    let output = [Some(manifest), manifest.ancestors().nth(4)].into_iter().flatten().find_map(|dir| {
         Command::new("cargo")
             .args(["metadata", "--locked", "--offline", "--format-version", "1", "--manifest-path"])
             .arg(manifest.join("Cargo.toml"))

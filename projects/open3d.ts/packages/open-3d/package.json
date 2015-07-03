@@ -19,7 +19,7 @@
     "repository": {
         "type": "git",
         "url": "git+https://github.com/muse-gpt/Open3D.git",
-        "directory": "packages/open-3d"
+        "directory": "projects/open3d.ts/packages/open-3d"
     },
     "optionalDependencies": { "@wae/open-3d-win32-x64": "workspace:*" },
     "devDependencies": { "@types/node": "^22.20.4", "typescript": "^5.9.2" }
