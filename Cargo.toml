@@ -18,9 +18,9 @@ serde_json = "1"
 wae = { git = "https://github.com/doki-land/wae-framework.git", rev = "f92f818fde7174154d77a87b55a5e44b367034c9" }
 # Three-dimensional math, the mesh domain and the shared error contract live in
 # the neutral media tree; this product keeps the authoring surface.
-geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "9c5dcda1b3f95961361f47288f398c14a253fed2" }
-media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "9c5dcda1b3f95961361f47288f398c14a253fed2" }
-media-mesh = { git = "https://github.com/oovm/boost.rs.git", rev = "9c5dcda1b3f95961361f47288f398c14a253fed2" }
+geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "0d7c662fa93e06a5ba9e3d5cc483d8aa9199ed9e" }
+media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "0d7c662fa93e06a5ba9e3d5cc483d8aa9199ed9e" }
+media-mesh = { git = "https://github.com/oovm/boost.rs.git", rev = "0d7c662fa93e06a5ba9e3d5cc483d8aa9199ed9e" }
 
 [profile.release]
 lto = true

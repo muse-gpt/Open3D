@@ -28,11 +28,13 @@ export type {
     DocumentSummary,
     EditOptions,
     ExportRequest,
+    FaceSelection,
     MaterialResult,
     MeshDiagnosis,
     MeshPreview,
     ObjectResult,
     Quaternion,
+    SelectionResult,
     Trs,
     Vec3,
 } from './document.js';

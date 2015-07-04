@@ -124,8 +124,35 @@ test('a saved document re-opens and keeps growing ids', () => {
     assert.equal(grown.summary().counts.faces, 12);
 });
 
-test('every accepted batch moves the revision once', () => {
-    const empty = createDocument();
+test('a box offers its six sides and a named region round-trips', () => {
+    const document = crate();
+    const { document: selected, results } = document.edit([
+        { kind: 'select-faces', definition: 0, by: { kind: 'group', name: '+y' } },
+    ]);
+    assert.deepEqual(results[0].faces, [4], '+y is the fifth face the box declares');
+    assert.deepEqual(selected.summary().previews[0].groups.length, 6, 'all six sides are named');
+
+    const { document: grouped, results: named } = selected.edit([
+        { kind: 'group-faces', definition: 0, name: 'lid', by: { kind: 'ids', ids: [4] } },
+    ]);
+    assert.equal(named[0].name, 'lid');
+    assert.ok(named[0].preview.groups.includes('lid'), 'the preview lists the new region');
+
+    const { document: byBounds, results: picked } = grouped.edit([
+        { kind: 'select-faces', definition: 0, by: { kind: 'bounds', min: [-60, 40, -60], max: [60, 60, 60] } },
+    ]);
+    assert.deepEqual(picked[0].faces, [4], 'a box around the top picks the top side');
+    const { document: removed, results: gone } = byBounds.edit([
+        { kind: 'ungroup-faces', definition: 0, name: 'lid' },
+    ]);
+    assert.equal(gone[0].removed, true);
+    assert.throws(
+        () => removed.edit([{ kind: 'select-faces', definition: 0, by: { kind: 'group', name: 'lid' } }]),
+        /no face group/,
+    );
+});
+
+test('every accepted batch moves the revision once', () => {    const empty = createDocument();
     assert.equal(empty.revision, 0, 'a fresh document has not been edited yet');
     const one = empty.edit([{ kind: 'add-boxy', name: 'crate', size: [10, 10, 10] }]);
     assert.equal(one.document.revision, 1);
