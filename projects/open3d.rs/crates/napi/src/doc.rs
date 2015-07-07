@@ -13,7 +13,9 @@
 use std::collections::BTreeMap;
 
 use geometry::{Affine3, Mat3, Quat, Vec3};
-use media_mesh::{Axis, DOCUMENT_SCHEMA, DefinitionId, FaceSelection, Mesh, MeshDocument, ObjectId, ObjOptions, VertexId, to_obj_with};
+use media_mesh::{
+    Axis, DOCUMENT_SCHEMA, DefinitionId, Edge, FaceSelection, Mesh, MeshDocument, ObjectId, ObjOptions, VertexId, to_obj_with,
+};
 use media_types::Error;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -280,6 +282,38 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.set_definition_mesh(id, edited)?;
             Ok(json!({ "definition": id.0, "name": command.name, "removed": removed }))
         }
+        "bevel" => {
+            let command: Bevel = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let mesh = mesh_of(document, id)?.clone();
+            let edges = match (&command.edges, &command.edges_of) {
+                (Some(pairs), None) => {
+                    let mut edges = Vec::with_capacity(pairs.len());
+                    for [a, b] in pairs {
+                        edges.push(Edge::new(VertexId(*a), VertexId(*b)));
+                    }
+                    edges
+                }
+                (None, Some(by)) => {
+                    let mut edges = std::collections::BTreeSet::new();
+                    for face in mesh.select_faces(by)? {
+                        let loop_ids = mesh.face(face).ok_or_else(|| Error::invalid_input(format!("no face {}", face.0)))?.vertices.clone();
+                        for index in 0..loop_ids.len() {
+                            edges.insert(Edge::new(loop_ids[index], loop_ids[(index + 1) % loop_ids.len()]));
+                        }
+                    }
+                    edges.into_iter().collect()
+                }
+                (Some(_), Some(_)) => {
+                    return Err(Error::invalid_input("bevel takes `edges` or `edgesOf`, not both"))
+                }
+                (None, None) => return Err(Error::invalid_input("bevel needs `edges` or `edgesOf`")),
+            };
+            let count = edges.len();
+            let beveled = mesh.bevel_edges(&edges, command.width, command.segments)?;
+            document.set_definition_mesh(id, beveled)?;
+            Ok(json!({ "definition": id.0, "edges": count, "preview": preview(document, id)? }))
+        }
         _ => Err(Error::invalid_input(format!("unknown command kind `{kind}`"))),
     }
 }
@@ -300,6 +334,7 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "select-faces" => &["kind", "definition", "by"],
         "group-faces" => &["kind", "definition", "name", "by"],
         "ungroup-faces" => &["kind", "definition", "name"],
+        "bevel" => &["kind", "definition", "width", "segments", "edges", "edgesOf"],
         _ => return None,
     })
 }
@@ -527,6 +562,25 @@ struct GroupFaces {
 struct UngroupFaces {
     definition: u32,
     name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Bevel {
+    definition: u32,
+    width: f32,
+    #[serde(default = "one_segment")]
+    segments: u32,
+    /// Explicit endpoint pairs, in author order.
+    #[serde(default)]
+    edges: Option<Vec<[u32; 2]>>,
+    /// The boundary edges of a face region, so a rim needs no id list.
+    #[serde(default)]
+    edges_of: Option<FaceSelection>,
+}
+
+fn one_segment() -> u32 {
+    1
 }
 
 #[derive(Deserialize, Default)]

@@ -66,7 +66,19 @@ export type Command =
       }
     | { readonly kind: 'select-faces'; readonly definition: number; readonly by: FaceSelection }
     | { readonly kind: 'group-faces'; readonly definition: number; readonly name: string; readonly by: FaceSelection }
-    | { readonly kind: 'ungroup-faces'; readonly definition: number; readonly name: string };
+    | { readonly kind: 'ungroup-faces'; readonly definition: number; readonly name: string }
+    | {
+          readonly kind: 'bevel';
+          readonly definition: number;
+          /** How far each face retracts from a selected edge, in millimetres. */
+          readonly width: number;
+          /** Only one segment is implemented: a chamfer, not a fillet. */
+          readonly segments?: number;
+          /** Explicit endpoint pairs. */
+          readonly edges?: readonly (readonly [number, number])[];
+          /** The boundary edges of a face region, so a rim needs no id list. */
+          readonly edgesOf?: FaceSelection;
+      };
 
 /** A definition was created or edited. */
 export interface DefinitionResult {
@@ -92,7 +104,15 @@ export interface MaterialResult {
     readonly face?: number;
 }
 
-export type CommandResult = DefinitionResult | ObjectResult | MaterialResult | SelectionResult;
+/** A definition was chamfered along the edges it named. */
+export interface BevelResult {
+    readonly definition: number;
+    /** How many edges the chamfer consumed. */
+    readonly edges: number;
+    readonly preview: MeshPreview;
+}
+
+export type CommandResult = DefinitionResult | ObjectResult | MaterialResult | SelectionResult | BevelResult;
 
 /** A selection answered with the faces it names, in ascending id order. */
 export interface SelectionResult {
