@@ -38,6 +38,7 @@ export type {
     SelectionResult,
     Trs,
     Vec3,
+    WorldPointResult,
 } from './document.js';
 export { ModelDocument, createDocument } from './document.js';
 export type { ChangeSet, ProjectCommit, Snapshot } from './project.js';

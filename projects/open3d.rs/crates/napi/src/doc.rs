@@ -282,6 +282,14 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.set_definition_mesh(id, edited)?;
             Ok(json!({ "definition": id.0, "name": command.name, "removed": removed }))
         }
+        "world-point" => {
+            let command: WorldPoint = decode(command)?;
+            let id = ObjectId(command.object);
+            let point = document
+                .object_world_point(id, command.point)
+                .ok_or_else(|| Error::invalid_input(format!("no object {}", id.0)))?;
+            Ok(json!({ "object": id.0, "point": point }))
+        }
         "bevel" => {
             let command: Bevel = decode(command)?;
             let id = DefinitionId(command.definition);
@@ -335,6 +343,7 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "group-faces" => &["kind", "definition", "name", "by"],
         "ungroup-faces" => &["kind", "definition", "name"],
         "bevel" => &["kind", "definition", "width", "segments", "edges", "edgesOf"],
+        "world-point" => &["kind", "object", "point"],
         _ => return None,
     })
 }
@@ -581,6 +590,14 @@ struct Bevel {
 
 fn one_segment() -> u32 {
     1
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorldPoint {
+    object: u32,
+    /// Point in the object's own local space, in millimetres.
+    point: Vec3,
 }
 
 #[derive(Deserialize, Default)]
