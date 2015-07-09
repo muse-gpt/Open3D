@@ -210,6 +210,28 @@ test('an edit based on an old revision is refused as stale', () => {
     assert.equal(accepted.summary().counts.definitions, 2);
 });
 
+test('a lofted tube arrives closed and a bridge refuses uneven rings', () => {
+    const empty = createDocument();
+    const { document } = empty.edit([
+        {
+            kind: 'loft',
+            name: 'trunk',
+            sections: [
+                [[-10, 0, -10], [-10, 0, 10], [10, 0, 10], [10, 0, -10]],
+                [[-12, 50, -12], [-12, 50, 12], [12, 50, 12], [12, 50, -12]],
+                [[-8, 100, -8], [-8, 100, 8], [8, 100, 8], [8, 100, -8]],
+            ],
+        },
+    ]);
+    assert.equal(document.summary().previews[0].faces, 10, 'eight bands and two caps');
+    assert.equal(document.diagnose().closed, true, 'a capped loft is a closed body');
+    assert.throws(
+        () => document.edit([{ kind: 'bridge', definition: 0, a: [0, 1, 2, 3], b: [4, 5, 6] }]),
+        /same length/,
+        'rings of different lengths are refused',
+    );
+});
+
 test('a render answers one png per requested pass at the frame size', () => {
     const document = crate();
     const image = document.render({

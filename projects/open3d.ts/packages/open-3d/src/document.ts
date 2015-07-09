@@ -49,6 +49,46 @@ export type FaceSelection =
 /** One command of a batch. Anything else is refused by the core. */
 export type Command =
     | { readonly kind: 'add-boxy'; readonly name: string; readonly size: Vec3 }
+    | {
+          readonly kind: 'add-mesh';
+          readonly name: string;
+          /** Local positions in millimetres. */
+          readonly positions: readonly Vec3[];
+          /** Face loops as indexes into `positions`. */
+          readonly faces: readonly (readonly number[])[];
+      }
+    | {
+          readonly kind: 'loft';
+          readonly name: string;
+          /** Ordered rings, each with the same corner count and winding. */
+          readonly sections: readonly (readonly Vec3[])[];
+          /** A closed profile becomes a tube; an open one stays a sheet. */
+          readonly closedProfile?: boolean;
+          /** Caps both ends of a closed profile; defaults to true. */
+          readonly capEnds?: boolean;
+      }
+    | {
+          readonly kind: 'sweep';
+          readonly name: string;
+          readonly path: readonly Vec3[];
+          /** Closed outline in profile space: x across, y up. */
+          readonly profile: readonly (readonly [number, number])[];
+          /** Roll reference; defaults to +Y. */
+          readonly up?: Vec3;
+          /** One scale per path point; omit for all one. */
+          readonly scales?: readonly number[];
+          /** One twist per path point, in degrees; omit for all zero. */
+          readonly twist?: readonly number[];
+          readonly capEnds?: boolean;
+      }
+    | {
+          readonly kind: 'bridge';
+          readonly definition: number;
+          /** First ordered ring, by vertex id. */
+          readonly a: readonly number[];
+          /** Second ordered ring, same length and facing the first. */
+          readonly b: readonly number[];
+      }
     | { readonly kind: 'place'; readonly name: string; readonly definition: number; readonly transform?: Trs }
     | { readonly kind: 'transform-object'; readonly object: number; readonly transform: Trs }
     | { readonly kind: 'show-object'; readonly object: number; readonly visible: boolean }
