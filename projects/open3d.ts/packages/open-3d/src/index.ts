@@ -34,13 +34,18 @@ export type {
     MeshDiagnosis,
     MeshPreview,
     ObjectResult,
+    Projection,
     Quaternion,
+    RenderCamera,
+    RenderOptions,
+    RenderPass,
+    RenderShade,
     SelectionResult,
     Trs,
     Vec3,
     WorldPointResult,
 } from './document.js';
-export { ModelDocument, createDocument } from './document.js';
+export { ModelDocument, RenderImage, createDocument } from './document.js';
 export type { ChangeSet, ProjectCommit, Snapshot } from './project.js';
 export { Project } from './project.js';
 

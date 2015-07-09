@@ -209,3 +209,35 @@ test('an edit based on an old revision is refused as stale', () => {
     assert.equal(accepted.revision, 2);
     assert.equal(accepted.summary().counts.definitions, 2);
 });
+
+test('a render answers one png per requested pass at the frame size', () => {
+    const document = crate();
+    const image = document.render({
+        camera: { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 2000 } },
+        width: 32,
+        height: 48,
+        passes: ['clay', 'wire', 'depth'],
+    });
+    assert.equal(image.width, 32);
+    assert.equal(image.height, 48);
+    assert.equal(image.revision, 1, 'the picture states the revision it drew');
+    assert.ok(image.coveredPixels > 0, 'the crate is in frame');
+    assert.deepEqual(image.passes().sort(), ['clay', 'depth', 'wire']);
+    const png = image.png('clay');
+    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'the bytes are a PNG');
+    assert.equal(png.readUInt32BE(16), 32, 'IHDR width');
+    assert.equal(png.readUInt32BE(20), 48, 'IHDR height');
+    assert.throws(() => image.png('normals'), /no normals pass/, 'an unrequested pass has no bytes');
+});
+
+test('a hidden placement leaves the frame empty', () => {
+    const document = crate();
+    const hidden = document.edit([{ kind: 'show-object', object: 0, visible: false }]).document;
+    const image = hidden.render({
+        camera: { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'perspective', verticalFovDegrees: 40 } },
+        width: 24,
+        height: 24,
+        passes: ['clay'],
+    });
+    assert.equal(image.coveredPixels, 0);
+});

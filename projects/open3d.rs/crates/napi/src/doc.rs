@@ -168,6 +168,56 @@ pub fn export_obj(document: &str, request: &str) -> Result<String, Error> {
     Ok(to_obj_with(&mesh, &options))
 }
 
+/// Renders the document through one camera and answers the requested passes.
+///
+/// The answer is `{ width, height, coveredPixels, revision, images }` where
+/// `images` maps a pass name to base64 PNG. Depth is millimetres along the view
+/// axis, so a caller can check the picture with arithmetic instead of trusting
+/// the rasteriser; only visible placements contribute.
+pub fn render(document: &str, request: &str) -> Result<String, Error> {
+    let document = decode_document(document)?;
+    let request: RenderRequest = decode_request(request)?;
+    let review = media_viewport::review(&document, &request.camera, request.width, request.height, &request.options)?;
+    let mut images = serde_json::Map::new();
+    for pass in review.passes() {
+        if let Some(png) = review.png(pass)? {
+            let name = serde_json::to_value(pass).map_err(|error| Error::invalid_input(format!("pass: {error}")))?;
+            let Value::String(name) = name else {
+                continue;
+            };
+            images.insert(name, Value::String(base64(&png)));
+        }
+    }
+    Ok(json!({
+        "width": review.width,
+        "height": review.height,
+        "coveredPixels": review.covered,
+        "revision": document.revision,
+        "images": images,
+    })
+    .to_string())
+}
+
+/// Encodes bytes as standard base64 so a JSON answer can carry PNG data.
+///
+/// The binding surface is JSON text on purpose: a host in any language can call
+/// it, and a still frame is small enough that the 33% expansion does not matter.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = u32::from(chunk[0]);
+        let second = chunk.get(1).copied().map_or(0, u32::from);
+        let third = chunk.get(2).copied().map_or(0, u32::from);
+        let packed = (first << 16) | (second << 8) | third;
+        text.push(char::from(ALPHABET[(packed >> 18) as usize & 0x3f]));
+        text.push(char::from(ALPHABET[(packed >> 12) as usize & 0x3f]));
+        text.push(if chunk.len() > 1 { char::from(ALPHABET[(packed >> 6) as usize & 0x3f]) } else { '=' });
+        text.push(if chunk.len() > 2 { char::from(ALPHABET[packed as usize & 0x3f]) } else { '=' });
+    }
+    text
+}
+
 /// One command of a batch. Keys are checked against [`members`] before decode,
 /// so a misspelt member is an error instead of a silently defaulted value.
 fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
@@ -629,6 +679,21 @@ struct ExportRequest {
     precision: Option<usize>,
 }
 
+/// One review request: a camera, a frame size and the passes to produce.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderRequest {
+    /// Where the camera stands and how it projects.
+    camera: media_viewport::Camera,
+    /// Frame width in pixels.
+    width: u32,
+    /// Frame height in pixels.
+    height: u32,
+    /// Passes, colours, line width and depth range, flattened into this object.
+    #[serde(flatten)]
+    options: media_viewport::ReviewOptions,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -728,5 +793,38 @@ mod tests {
         let trs = Trs { scale: [-1.0, 1.0, 1.0], ..Trs::default() };
         let error = trs.affine().expect_err("negative scale");
         assert!(error.message.contains("mirroring"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_render_answers_one_png_per_requested_pass() {
+        let document = boxed();
+        let placed = apply(&document, r#"[{"kind":"place","name":"crate","definition":0}]"#, None).expect("place");
+        let request = r#"{
+            "camera": {"eye": [0, 0, 5000], "target": [0, 0, 0], "projection": {"kind": "orthographic", "verticalSize": 2000}},
+            "width": 64,
+            "height": 48,
+            "passes": ["clay", "depth"]
+        }"#;
+        let answer: Value = serde_json::from_str(&render(&placed, request).expect("a render")).expect("json");
+        assert_eq!(answer["width"].as_u64(), Some(64));
+        assert_eq!(answer["height"].as_u64(), Some(48));
+        assert_eq!(answer["revision"].as_u64(), Some(2), "the render reports the revision it drew");
+        assert!(answer["coveredPixels"].as_u64().expect("coverage") > 0, "the crate is in frame");
+        let images = answer["images"].as_object().expect("images");
+        assert_eq!(images.len(), 2);
+        assert!(images["clay"].as_str().expect("clay").starts_with("iVBORw0KGgo"), "PNG signature in base64");
+        assert!(images["depth"].is_string());
+        assert!(images.get("wire").is_none(), "an unrequested pass is absent");
+    }
+
+    #[test]
+    fn a_render_refuses_a_camera_that_cannot_see() {
+        let document = boxed();
+        let request = r#"{"camera":{"eye":[0,0,0],"target":[0,0,0],"projection":{"kind":"orthographic","verticalSize":2000}},"width":32,"height":32}"#;
+        let error = render(&document, request).expect_err("eye and target are the same");
+        assert!(error.message.contains("same point"), "{}", error.message);
+        let request = r#"{"camera":{"eye":[0,0,5000],"target":[0,0,0],"projection":{"kind":"perspective","verticalFovDegrees":40}},"width":32,"height":9000}"#;
+        let error = render(&document, request).expect_err("the frame is too large");
+        assert!(error.message.contains("frame"), "{}", error.message);
     }
 }

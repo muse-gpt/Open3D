@@ -138,6 +138,19 @@ fn doc_export_obj(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
+/// Renders the document through one camera and answers the passes as base64 PNG.
+///
+/// The request carries the camera, the frame size and the passes to produce.
+/// Depth is millimetres along the view axis, so a host can check the picture by
+/// arithmetic; only visible placements contribute.
+#[function(js_name = "docRender")]
+fn doc_render(ctx: CallContext) -> Result<JsValue> {
+    let document = ctx.arg(0)?.as_string()?;
+    let request = ctx.arg(1)?.as_string()?;
+    let text = doc::render(&document, &request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
 /// A positional string argument, or `{}` when the caller omitted it.
 fn optional_argument(ctx: &CallContext, index: usize) -> Result<String> {
     ctx.args().get(index).map(|value| value.as_string()).transpose().map(|value| value.unwrap_or_else(|| "{}".to_owned()))
@@ -182,4 +195,4 @@ fn json_to_js(env: Env, value: &serde_json::Value) -> Result<JsValue> {
     }
 }
 
-register_module![version, build, contract_surface, doc_new, doc_apply, doc_stamp, doc_summary, doc_diagnose, doc_export_obj];
+register_module![version, build, contract_surface, doc_new, doc_apply, doc_stamp, doc_summary, doc_diagnose, doc_export_obj, doc_render];
