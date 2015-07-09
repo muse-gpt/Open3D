@@ -22,6 +22,7 @@
 #![deny(missing_docs)]
 
 pub mod doc;
+pub mod rig;
 
 use wae::{CallContext, Env, JsValue, Result, function, register_module};
 
@@ -151,6 +152,33 @@ fn doc_render(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
+/// Poses a declared skeleton and answers each joint's head, tail and length.
+///
+/// A rotation is given as an axis and an angle in the joint's own rest space, so
+/// nothing here can rewrite the rest pose.
+#[function(js_name = "rigPose")]
+fn rig_pose(ctx: CallContext) -> Result<JsValue> {
+    let request = ctx.arg(0)?.as_string()?;
+    let text = rig::pose(&request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
+/// Deforms local positions with linear blend skinning under one pose.
+#[function(js_name = "rigDeform")]
+fn rig_deform(ctx: CallContext) -> Result<JsValue> {
+    let request = ctx.arg(0)?.as_string()?;
+    let text = rig::deform(&request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
+/// Solves a two-bone chain and reports the shortfall instead of stretching.
+#[function(js_name = "rigIk")]
+fn rig_ik(ctx: CallContext) -> Result<JsValue> {
+    let request = ctx.arg(0)?.as_string()?;
+    let text = rig::ik(&request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
 /// A positional string argument, or `{}` when the caller omitted it.
 fn optional_argument(ctx: &CallContext, index: usize) -> Result<String> {
     ctx.args().get(index).map(|value| value.as_string()).transpose().map(|value| value.unwrap_or_else(|| "{}".to_owned()))
@@ -195,4 +223,18 @@ fn json_to_js(env: Env, value: &serde_json::Value) -> Result<JsValue> {
     }
 }
 
-register_module![version, build, contract_surface, doc_new, doc_apply, doc_stamp, doc_summary, doc_diagnose, doc_export_obj, doc_render];
+register_module![
+    version,
+    build,
+    contract_surface,
+    doc_new,
+    doc_apply,
+    doc_stamp,
+    doc_summary,
+    doc_diagnose,
+    doc_export_obj,
+    doc_render,
+    rig_pose,
+    rig_deform,
+    rig_ik
+];

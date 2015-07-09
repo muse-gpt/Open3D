@@ -48,6 +48,19 @@ export type {
 export { ModelDocument, RenderImage, createDocument } from './document.js';
 export type { ChangeSet, ProjectCommit, Snapshot } from './project.js';
 export { Project } from './project.js';
+export type {
+    DeformOptions,
+    DeformResult,
+    IkOptions,
+    IkSolution,
+    Influence,
+    JointDeclaration,
+    JointRotation,
+    PoseResult,
+    PosedJoint,
+    SkeletonDeclaration,
+} from './rig.js';
+export { deformSkin, poseSkeleton, solveTwoBone } from './rig.js';
 
 /** Version of the addon that answered, for host compatibility gates. */
 export function version(): string {

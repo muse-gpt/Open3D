@@ -508,7 +508,7 @@ fn decode_request<T: DeserializeOwned>(request: &str) -> Result<T, Error> {
 /// `T(translation) · T(pivot) · R · S · T(−pivot)`.
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "camelCase", default)]
-struct Trs {
+pub(crate) struct Trs {
     translation: Vec3,
     rotation: [f32; 4],
     scale: Vec3,
@@ -522,7 +522,7 @@ impl Default for Trs {
 }
 
 impl Trs {
-    fn affine(&self) -> Result<Affine3, Error> {
+    pub(crate) fn affine(&self) -> Result<Affine3, Error> {
         let finite = self.translation.iter().all(|value| value.is_finite())
             && self.rotation.iter().all(|value| value.is_finite())
             && self.scale.iter().all(|value| value.is_finite())
