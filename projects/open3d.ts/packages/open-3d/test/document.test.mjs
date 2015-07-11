@@ -268,6 +268,32 @@ test('a seam and an unwrap produce texture coordinates the export carries', () =
     assert.equal(cleared[0].preview.uvCorners, 0);
 });
 
+test('a modifier stack stays beside the cage and the export follows it', () => {
+    const { document } = crate().edit([{ kind: 'modifier-add', definition: 0, modifier: { kind: 'subdivide', levels: 1 } }]);
+    const preview = document.summary().previews[0];
+    assert.equal(preview.faces, 6, 'the cage keeps six faces');
+    assert.equal(preview.evaluatedFaces, 24, 'the evaluated mesh has twenty-four');
+    assert.equal(preview.modifiers, 1);
+    assert.equal(preview.stackOk, true);
+    const evaluated = document.exportObj({ definition: 0 });
+    assert.equal(evaluated.split('\n').filter((line) => line.startsWith('f ')).length, 24);
+    const control = document.exportObj({ definition: 0, stage: 'control' });
+    assert.equal(control.split('\n').filter((line) => line.startsWith('f ')).length, 6);
+    assert.equal(document.diagnose().meshes[0].stage, 'evaluated');
+    assert.equal(document.diagnose({ stage: 'control' }).meshes[0].stage, 'control');
+    const { document: baked, results } = document.edit([{ kind: 'modifier-apply', definition: 0, index: 0 }]);
+    assert.equal(results[0].modifiers, 0);
+    assert.equal(baked.summary().previews[0].faces, 24, 'the cage is now the evaluated mesh');
+    const { results: removed } = document.edit([{ kind: 'modifier-remove', definition: 0, index: 0 }]);
+    assert.equal(removed[0].removed, 'subdivide');
+    assert.throws(
+        () => document.edit([{ kind: 'modifier-add', definition: 0, modifier: { kind: 'subdivide', levels: 4 } }]),
+        /levels/,
+        'four levels is more than this build allows',
+    );
+    assert.equal(document.summary().previews[0].modifiers, 1, 'the refused layer was not kept');
+});
+
 test('a render answers one png per requested pass at the frame size', () => {
     const document = crate();
     const image = document.render({

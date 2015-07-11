@@ -42,7 +42,27 @@ export interface MeshPreview {
     readonly uvCorners: number;
     /** Edges marked as seams. */
     readonly seams: number;
+    /** Layers in the modifier stack. */
+    readonly modifiers: number;
+    /** Faces after the stack is evaluated; the cage is unchanged. */
+    readonly evaluatedFaces: number;
+    /** Vertices after the stack is evaluated. */
+    readonly evaluatedVertices: number;
+    /** Whether the stack evaluates; when false the counts fall back to the cage. */
+    readonly stackOk: boolean;
 }
+
+/** One non-destructive operator on a definition. */
+export type Modifier =
+    | {
+          readonly kind: 'bevel';
+          readonly edges: readonly (readonly [number, number])[];
+          readonly width: number;
+          /** Only one segment is implemented: a chamfer, not a fillet. */
+          readonly segments?: number;
+      }
+    | { readonly kind: 'mirror'; readonly axis: 'x' | 'y' | 'z'; readonly tolerance?: number }
+    | { readonly kind: 'subdivide'; readonly levels?: number };
 
 /** How a set of faces is named: explicit ids, a stored region, or a local box. */
 export type FaceSelection =
@@ -115,6 +135,10 @@ export type Command =
           readonly samples: readonly UvSample[];
       }
     | { readonly kind: 'clear-uvs'; readonly definition: number }
+    | { readonly kind: 'modifier-add'; readonly definition: number; readonly modifier: Modifier }
+    | { readonly kind: 'modifier-remove'; readonly definition: number; readonly index: number }
+    | { readonly kind: 'modifier-reorder'; readonly definition: number; readonly from: number; readonly to: number }
+    | { readonly kind: 'modifier-apply'; readonly definition: number; readonly index: number }
     | { readonly kind: 'place'; readonly name: string; readonly definition: number; readonly transform?: Trs }
     | { readonly kind: 'transform-object'; readonly object: number; readonly transform: Trs }
     | { readonly kind: 'show-object'; readonly object: number; readonly visible: boolean }
@@ -223,6 +247,20 @@ export interface UnwrapResult {
     readonly preview: MeshPreview;
 }
 
+/** The stack after one modifier command. */
+export interface ModifierResult {
+    readonly definition: number;
+    /** How many layers the stack holds now. */
+    readonly modifiers?: number;
+    /** Where the added layer sits. */
+    readonly index?: number;
+    /** Which kind was removed. */
+    readonly removed?: string;
+    readonly from?: number;
+    readonly to?: number;
+    readonly preview: MeshPreview;
+}
+
 /** How a camera projects: a parallel band or a pinhole angle. */
 export type Projection =
     | { readonly kind: 'orthographic'; readonly verticalSize: number }
@@ -324,7 +362,8 @@ export type CommandResult =
     | WorldPointResult
     | SeamResult
     | UvWriteResult
-    | UnwrapResult;
+    | UnwrapResult
+    | ModifierResult;
 
 /** A selection answered with the faces it names, in ascending id order. */
 export interface SelectionResult {
@@ -370,6 +409,8 @@ export interface DiagnoseRequest {
     readonly definition?: number;
     /** Distance below which two vertices count as the same point, in millimetres. */
     readonly tolerance?: number;
+    /** Measure the evaluated mesh (the default) or the control cage. */
+    readonly stage?: 'control' | 'evaluated';
 }
 
 export interface MeshDiagnosis {
@@ -399,6 +440,8 @@ export interface ExportRequest {
     readonly name?: string;
     /** Coordinate digits; six keeps a millimetre mesh exact enough to re-read. */
     readonly precision?: number;
+    /** Export the evaluated mesh (the default) or the control cage. */
+    readonly stage?: 'control' | 'evaluated';
 }
 
 /** The outcome of one atomic batch. */
