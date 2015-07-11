@@ -208,6 +208,18 @@ pub fn render(document: &str, request: &str) -> Result<String, Error> {
     .to_string())
 }
 
+/// Writes the visible scene as one binary glTF and answers `{ bytes, glb }`.
+///
+/// The file is self-contained: one JSON chunk, one binary chunk and positions in
+/// metres. The answer carries base64 because the binding surface is JSON text.
+pub fn export_glb(document: &str, request: &str) -> Result<String, Error> {
+    let document = decode_document(document)?;
+    let request: GlbRequest = decode_request(request)?;
+    let options = media_gltf::GlbOptions { generator: request.generator };
+    let bytes = media_gltf::to_glb(&document, &options)?;
+    Ok(json!({ "bytes": bytes.len(), "glb": base64(&bytes) }).to_string())
+}
+
 /// Encodes bytes as standard base64 so a JSON answer can carry PNG data.
 ///
 /// The binding surface is JSON text on purpose: a host in any language can call
@@ -997,6 +1009,13 @@ struct ExportRequest {
     stage: Option<String>,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct GlbRequest {
+    /// Optional generator string stored in the glTF asset.
+    generator: Option<String>,
+}
+
 /// One review request: a camera, a frame size and the passes to produce.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1214,6 +1233,25 @@ mod tests {
         assert!(error.message.contains("levels"), "{}", error.message);
         let summary: Value = serde_json::from_str(&summary(&boxed).expect("summary")).expect("json");
         assert_eq!(summary["previews"][0]["modifiers"].as_u64(), Some(0), "the refused layer was not kept");
+    }
+
+    #[test]
+    fn the_scene_exports_as_one_binary_gltf() {
+        let empty = new_document().expect("new");
+        let applied = apply(
+            &empty,
+            r#"[{"kind":"add-boxy","name":"crate","size":[1000,1000,1000]},
+                {"kind":"place","name":"crate-a","definition":0},
+                {"kind":"place","name":"crate-b","definition":0,"transform":{"translation":[1000,0,0]}}]"#,
+            None,
+        )
+        .expect("a scene");
+        let answer: Value = serde_json::from_str(&export_glb(&applied, "{}").expect("a glb")).expect("json");
+        assert!(answer["bytes"].as_u64().expect("a byte count") > 100, "{answer}");
+        assert!(answer["glb"].as_str().expect("a payload").starts_with("Z2xURg"), "the payload starts with the GLB magic");
+        let empty_document = new_document().expect("new");
+        let error = export_glb(&empty_document, "{}").expect_err("an empty scene is refused");
+        assert!(error.message.contains("no visible placement"), "{}", error.message);
     }
 
     #[test]

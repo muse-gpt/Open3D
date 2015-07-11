@@ -30,6 +30,7 @@ export type {
     EditOptions,
     ExportRequest,
     FaceSelection,
+    GlbOptions,
     MaterialResult,
     MeshDiagnosis,
     MeshPreview,

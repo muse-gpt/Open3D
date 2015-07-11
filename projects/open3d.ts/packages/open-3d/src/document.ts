@@ -444,6 +444,12 @@ export interface ExportRequest {
     readonly stage?: 'control' | 'evaluated';
 }
 
+/** Options of one binary glTF export. */
+export interface GlbOptions {
+    /** Stored in `asset.generator`. */
+    readonly generator?: string;
+}
+
 /** The outcome of one atomic batch. */
 export interface Commit {
     readonly document: ModelDocument;
@@ -519,6 +525,18 @@ export class ModelDocument {
     /** Static OBJ text of one definition, or of every visible placement merged. */
     exportObj(request: ExportRequest = {}): string {
         return native.docExportObj(this.text, JSON.stringify(request));
+    }
+
+    /**
+     * Writes every visible placement as one binary glTF.
+     *
+     * Positions and node translations are metres, rotations and scales are
+     * untouched, and per-corner UVs are flipped because glTF's origin is top-left.
+     * The bytes are self-contained: no external buffer, image or texture.
+     */
+    exportGlb(options: GlbOptions = {}): Uint8Array {
+        const answer = JSON.parse(native.docExportGlb(this.text, JSON.stringify(options))) as { glb: string };
+        return Buffer.from(answer.glb, 'base64');
     }
 
     /**
