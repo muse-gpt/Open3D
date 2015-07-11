@@ -14,7 +14,8 @@ use std::collections::BTreeMap;
 
 use geometry::{Affine3, Mat3, Quat, Vec3};
 use media_mesh::{
-    Axis, DOCUMENT_SCHEMA, DefinitionId, Edge, FaceSelection, Mesh, MeshDocument, ObjectId, ObjOptions, VertexId, to_obj_with,
+    Axis, DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, ObjectId, ObjOptions,
+    UnwrapOptions, VertexId, to_obj_with,
 };
 use media_types::Error;
 use serde::de::DeserializeOwned;
@@ -269,6 +270,74 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.set_definition_mesh(id, mesh)?;
             Ok(json!({ "definition": id.0, "faces": faces.len(), "preview": preview(document, id)? }))
         }
+        "mark-seams" => {
+            let command: MarkSeams = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let mut mesh = document
+                .definition_mesh(id)
+                .ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?
+                .clone();
+            let edges = match (command.edges, command.edges_of) {
+                (Some(pairs), None) => pairs.into_iter().map(|[a, b]| Edge::new(VertexId(a), VertexId(b))).collect::<Vec<_>>(),
+                (None, Some(selection)) => boundary_edges(&mesh, &selection)?,
+                _ => return Err(Error::invalid_input("mark-seams takes either `edges` or `edgesOf`, not both")),
+            };
+            mesh.mark_seams(&edges)?;
+            document.set_definition_mesh(id, mesh)?;
+            Ok(json!({ "definition": id.0, "seams": edges.len(), "preview": preview(document, id)? }))
+        }
+        "unwrap" => {
+            let command: Unwrap = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let mut mesh = document
+                .definition_mesh(id)
+                .ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?
+                .clone();
+            let options = UnwrapOptions {
+                padding: command.padding.unwrap_or(4.0),
+                resolution: command.resolution.unwrap_or(1024),
+            };
+            let report = mesh.unwrap(&options)?;
+            document.set_definition_mesh(id, mesh)?;
+            Ok(json!({
+                "definition": id.0,
+                "islands": report.islands,
+                "faces": report.faces,
+                "missing": report.missing,
+                "outside": report.outside,
+                "flipped": report.flipped,
+                "overlapCells": report.overlap_cells,
+                "resolution": report.resolution,
+                "preview": preview(document, id)?,
+            }))
+        }
+        "set-uvs" => {
+            let command: SetUvs = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let mut mesh = document
+                .definition_mesh(id)
+                .ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?
+                .clone();
+            let samples: Vec<CornerUv> = command
+                .samples
+                .into_iter()
+                .map(|sample| CornerUv { face: FaceId(sample.face), corner: sample.corner, uv: sample.uv })
+                .collect();
+            mesh.set_corner_uvs(&samples)?;
+            document.set_definition_mesh(id, mesh)?;
+            Ok(json!({ "definition": id.0, "corners": samples.len(), "preview": preview(document, id)? }))
+        }
+        "clear-uvs" => {
+            let command: ClearUvs = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let mut mesh = document
+                .definition_mesh(id)
+                .ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?
+                .clone();
+            mesh.clear_corner_uvs();
+            document.set_definition_mesh(id, mesh)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
         "place" => {
             let command: Place = decode(command)?;
             let transform = command.transform.affine()?;
@@ -415,6 +484,10 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "loft" => &["kind", "name", "sections", "closedProfile", "capEnds"],
         "sweep" => &["kind", "name", "path", "profile", "up", "scales", "twist", "capEnds"],
         "bridge" => &["kind", "definition", "a", "b"],
+        "mark-seams" => &["kind", "definition", "edges", "edgesOf"],
+        "unwrap" => &["kind", "definition", "padding", "resolution"],
+        "set-uvs" => &["kind", "definition", "samples"],
+        "clear-uvs" => &["kind", "definition"],
         "place" => &["kind", "name", "definition", "transform"],
         "transform-object" => &["kind", "object", "transform"],
         "show-object" => &["kind", "object", "visible"],
@@ -619,6 +692,67 @@ struct Bridge {
     a: Vec<u32>,
     /// Second ordered ring, same length and facing the first.
     b: Vec<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarkSeams {
+    definition: u32,
+    /// Explicit endpoint pairs.
+    #[serde(default)]
+    edges: Option<Vec<[u32; 2]>>,
+    /// The boundary edges of a face region.
+    #[serde(default)]
+    edges_of: Option<FaceSelection>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Unwrap {
+    definition: u32,
+    /// Atlas padding in pixels at `resolution`.
+    #[serde(default)]
+    padding: Option<f32>,
+    /// Resolution the padding and the overlap check are measured at.
+    #[serde(default)]
+    resolution: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetUvs {
+    definition: u32,
+    samples: Vec<UvSample>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UvSample {
+    face: u32,
+    corner: u32,
+    uv: [f32; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClearUvs {
+    definition: u32,
+}
+
+/// The edges a face region uses exactly once: its own outline.
+fn boundary_edges(mesh: &Mesh, selection: &FaceSelection) -> Result<Vec<Edge>, Error> {
+    let mut counts: BTreeMap<Edge, usize> = BTreeMap::new();
+    for id in mesh.select_faces(selection)? {
+        let Some(face) = mesh.face(id)
+        else {
+            continue;
+        };
+        for corner in 0..face.vertices.len() {
+            let edge = Edge::new(face.vertices[corner], face.vertices[(corner + 1) % face.vertices.len()]);
+            *counts.entry(edge).or_default() += 1;
+        }
+    }
+    Ok(counts.into_iter().filter(|(_, count)| *count == 1).map(|(edge, _)| edge).collect())
 }
 
 #[derive(Deserialize)]
@@ -916,6 +1050,44 @@ mod tests {
         let envelope: Value = serde_json::from_str(&apply(&document, sweep, None).expect("sweep")).expect("json");
         assert_eq!(envelope["results"][0]["preview"]["name"].as_str(), Some("horn"));
         assert_eq!(envelope["results"][0]["preview"]["faces"].as_u64(), Some(10), "two bands of four and two caps");
+    }
+
+    #[test]
+    fn a_plane_unwraps_through_the_protocol_and_exports_texture_coordinates() {
+        let empty = new_document().expect("new");
+        let plane = r#"[{"kind":"add-mesh","name":"plane","positions":[[0,0,0],[10,0,0],[20,0,0],[20,10,0],[10,10,0],[0,10,0]],
+            "faces":[[0,1,4,5],[1,2,3,4]]}]"#;
+        let applied = apply(&empty, plane, None).expect("a plane");
+        let applied = apply(&applied, r#"[{"kind":"mark-seams","definition":0,"edges":[[1,4]]}]"#, None).expect("a seam");
+        let unwrapped = apply(&applied, r#"[{"kind":"unwrap","definition":0,"padding":2,"resolution":64}]"#, None)
+            .expect("an unwrap");
+        let envelope: Value = serde_json::from_str(&unwrapped).expect("json");
+        let report = &envelope["results"][0];
+        assert_eq!(report["islands"].as_u64(), Some(2), "the seam splits the plane in two");
+        assert_eq!(report["missing"].as_array().map(Vec::len), Some(0));
+        assert_eq!(report["overlapCells"].as_u64(), Some(0));
+        assert_eq!(report["preview"]["uvCorners"].as_u64(), Some(8), "two quads with four corners each");
+        let obj = export_obj(&unwrapped, r#"{"definition":0}"#).expect("an obj");
+        assert_eq!(obj.lines().filter(|line| line.starts_with("vt ")).count(), 8, "each island keeps its own corners");
+        assert!(
+            obj.lines().filter(|line| line.starts_with("f ")).all(|line| line.split_whitespace().skip(1).all(|token| token.contains('/'))),
+            "every face corner references a texture index"
+        );
+    }
+
+    #[test]
+    fn a_bad_uv_sample_leaves_the_definition_untouched() {
+        let empty = new_document().expect("new");
+        let applied = apply(&empty, r#"[{"kind":"add-boxy","name":"crate","size":[10,10,10]}]"#, None).expect("a box");
+        let error = apply(
+            &applied,
+            r#"[{"kind":"set-uvs","definition":0,"samples":[{"face":0,"corner":1,"uv":[0.5,0.5]},{"face":9,"corner":0,"uv":[0,0]}]}]"#,
+            None,
+        )
+        .expect_err("the second sample names no face");
+        assert!(error.message.contains("no face"), "{}", error.message);
+        let summary: Value = serde_json::from_str(&summary(&applied).expect("summary")).expect("json");
+        assert_eq!(summary["previews"][0]["uvCorners"].as_u64(), Some(0), "the refused batch wrote nothing");
     }
 
     #[test]

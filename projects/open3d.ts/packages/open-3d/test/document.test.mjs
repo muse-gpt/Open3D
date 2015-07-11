@@ -232,6 +232,42 @@ test('a lofted tube arrives closed and a bridge refuses uneven rings', () => {
     );
 });
 
+test('a seam and an unwrap produce texture coordinates the export carries', () => {
+    const empty = createDocument();
+    const { document } = empty.edit([
+        {
+            kind: 'add-mesh',
+            name: 'plane',
+            positions: [[0, 0, 0], [10, 0, 0], [20, 0, 0], [20, 10, 0], [10, 10, 0], [0, 10, 0]],
+            faces: [[0, 1, 4, 5], [1, 2, 3, 4]],
+        },
+    ]);
+    const { document: cut, results: seam } = document.edit([{ kind: 'mark-seams', definition: 0, edges: [[1, 4]] }]);
+    assert.equal(seam[0].seams, 1);
+    assert.equal(seam[0].preview.seams, 1, 'the preview reports the seam');
+    const { document: unwrapped, results: unwrap } = cut.edit([
+        { kind: 'unwrap', definition: 0, padding: 2, resolution: 64 },
+    ]);
+    assert.equal(unwrap[0].islands, 2, 'the seam splits the plane');
+    assert.deepEqual(unwrap[0].missing, []);
+    assert.equal(unwrap[0].overlapCells, 0);
+    assert.deepEqual(unwrap[0].flipped, []);
+    assert.equal(unwrap[0].preview.uvCorners, 8, 'two quads with four corners each');
+    const obj = unwrapped.exportObj({ definition: 0 });
+    assert.equal(obj.split('\n').filter((line) => line.startsWith('vt ')).length, 8);
+    assert.ok(
+        obj.split('\n').filter((line) => line.startsWith('f ')).every((line) => line.split(' ').slice(1).every((token) => token.includes('/'))),
+        'every face corner references a texture index',
+    );
+    assert.throws(
+        () => unwrapped.edit([{ kind: 'set-uvs', definition: 0, samples: [{ face: 9, corner: 0, uv: [0, 0] }] }]),
+        /no face/,
+        'a sample on a missing face is refused',
+    );
+    const { results: cleared } = unwrapped.edit([{ kind: 'clear-uvs', definition: 0 }]);
+    assert.equal(cleared[0].preview.uvCorners, 0);
+});
+
 test('a render answers one png per requested pass at the frame size', () => {
     const document = crate();
     const image = document.render({
