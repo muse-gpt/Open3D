@@ -313,6 +313,39 @@ test('a glb carries every placement and writes metre positions', () => {
     assert.throws(() => createDocument().exportGlb(), /no visible placement/, 'an empty scene is refused');
 });
 
+test('a checker pass follows the unwrapped atlas', () => {
+    const empty = createDocument();
+    const { document } = empty.edit([
+        {
+            kind: 'add-mesh',
+            name: 'quad',
+            positions: [[-10, -10, 0], [10, -10, 0], [10, 10, 0], [-10, 10, 0]],
+            faces: [[0, 1, 2, 3]],
+        },
+    ]);
+    const { document: placed } = document.edit([{ kind: 'place', name: 'quad', definition: 0 }]);
+    const { document: mapped } = placed.edit([
+        {
+            kind: 'set-uvs',
+            definition: 0,
+            samples: [
+                { face: 0, corner: 0, uv: [0, 0] },
+                { face: 0, corner: 1, uv: [1, 0] },
+                { face: 0, corner: 2, uv: [1, 1] },
+                { face: 0, corner: 3, uv: [0, 1] },
+            ],
+        },
+    ]);
+    const camera = { eye: [0, 0, 500], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 20 } };
+    const image = mapped.render({ camera, width: 80, height: 80, passes: ['checker', 'clay'] });
+    assert.ok(image.passes().includes('checker'));
+    assert.notEqual(
+        image.png('checker').toString('hex'),
+        image.png('clay').toString('hex'),
+        'the atlas changes the picture',
+    );
+});
+
 test('a render answers one png per requested pass at the frame size', () => {
     const document = crate();
     const image = document.render({
