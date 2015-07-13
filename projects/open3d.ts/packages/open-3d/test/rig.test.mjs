@@ -45,6 +45,17 @@ test('a posed child carries its vertices and a bad weight sum is refused', () =>
     );
 });
 
+test('a hinge limit clamps the pose and reports the joint it limited', () => {
+    const joint = { name: 'lid', head: [0, 0, 0], tail: [0, 0, 200], up: [0, 1, 0], hinge: { axis: [1, 0, 0], low: -30, high: 30 } };
+    const rotations = [{ joint: 'lid', axis: [1, 0, 0], degrees: 90 }];
+    const limited = poseSkeleton({ joints: [joint], rotations });
+    assert.deepEqual(limited.clamped, ['lid'], 'the hinge limited the lid');
+    assert.ok(Math.abs(limited.joints[0].tail[1] - 100) < 1e-2, `thirty degrees up: ${limited.joints[0].tail}`);
+    const raw = poseSkeleton({ joints: [joint], rotations }, { clamp: false });
+    assert.deepEqual(raw.clamped, [], 'switching the clamp off reports no limit');
+    assert.ok(Math.abs(raw.joints[0].tail[1] - 200) < 1e-2, `the raw turn stands: ${raw.joints[0].tail}`);
+});
+
 test('a rotation of an unknown joint is refused instead of ignored', () => {
     assert.throws(
         () => poseSkeleton({ joints: [lid], rotations: [{ joint: 'wing', axis: [1, 0, 0], degrees: 10 }] }),

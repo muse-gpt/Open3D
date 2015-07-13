@@ -27,6 +27,19 @@ struct JointDeclaration {
     head: Vec3,
     tail: Vec3,
     up: Vec3,
+    /// Optional hinge; the range is in degrees about an axis in the joint's
+    /// own rest space.
+    #[serde(default)]
+    hinge: Option<HingeDeclaration>,
+}
+
+/// The turn one joint is allowed about one axis.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HingeDeclaration {
+    axis: Vec3,
+    low: f32,
+    high: f32,
 }
 
 /// One turn about an axis in the joint's own rest space.
@@ -57,10 +70,13 @@ struct InfluenceDeclaration {
 
 /// A pose request.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct PoseRequest {
     #[serde(flatten)]
     skeleton: SkeletonDeclaration,
+    /// Clamp hinged joints to their range; defaults to true.
+    #[serde(default = "clamping")]
+    clamp: bool,
 }
 
 /// A skinning request; positions are in the node's local space.
@@ -69,10 +85,17 @@ struct PoseRequest {
 struct DeformRequest {
     #[serde(flatten)]
     skeleton: SkeletonDeclaration,
+    /// Clamp hinged joints to their range; defaults to true.
+    #[serde(default = "clamping")]
+    clamp: bool,
     #[serde(default)]
     node: Trs,
     positions: Vec<Vec3>,
     influences: Vec<Vec<InfluenceDeclaration>>,
+}
+
+fn clamping() -> bool {
+    true
 }
 
 /// A two-bone request; the three points define the bones, the pole the plane.
@@ -101,6 +124,9 @@ fn evaluate(declaration: &SkeletonDeclaration) -> Result<(Skeleton, Pose, BTreeM
             ),
         };
         let id = skeleton.add_joint(&joint.name, parent, joint.head, joint.tail, joint.up)?;
+        if let Some(hinge) = &joint.hinge {
+            skeleton.set_hinge(id, hinge.axis, hinge.low, hinge.high)?;
+        }
         ids.insert(joint.name.clone(), id);
     }
     let mut pose = Pose::rest(&skeleton);
@@ -118,7 +144,8 @@ fn evaluate(declaration: &SkeletonDeclaration) -> Result<(Skeleton, Pose, BTreeM
 /// Poses a declared skeleton and answers its joints' heads and tails.
 pub fn pose(request: &str) -> Result<String, Error> {
     let declaration: PoseRequest = serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
-    let (skeleton, pose, _) = evaluate(&declaration.skeleton)?;
+    let (skeleton, mut pose, _) = evaluate(&declaration.skeleton)?;
+    let clamped = if declaration.clamp { pose.clamp(&skeleton) } else { Vec::new() };
     let world = skeleton.world(&pose)?;
     let ends = skeleton.endpoints(&world);
     let joints: Vec<Value> = skeleton
@@ -134,14 +161,18 @@ pub fn pose(request: &str) -> Result<String, Error> {
             })
         })
         .collect();
-    Ok(json!({ "joints": joints }).to_string())
+    let limited: Vec<&str> = clamped.iter().filter_map(|id| skeleton.joint(*id).map(|joint| joint.name.as_str())).collect();
+    Ok(json!({ "joints": joints, "clamped": limited }).to_string())
 }
 
 /// Deforms positions with linear blend skinning under one declared pose.
 pub fn deform(request: &str) -> Result<String, Error> {
     let request: DeformRequest =
         serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
-    let (skeleton, pose, ids) = evaluate(&request.skeleton)?;
+    let (skeleton, mut pose, ids) = evaluate(&request.skeleton)?;
+    if request.clamp {
+        pose.clamp(&skeleton);
+    }
     let node = request.node.affine()?;
     let skin = Skin::bind(&skeleton, node)?;
     let mut influences = Vec::with_capacity(request.influences.len());
@@ -223,6 +254,23 @@ mod tests {
         .expect("json");
         assert_eq!(answer["reached"].as_bool(), Some(false));
         assert!((answer["residual"].as_f64().expect("residual") - 100.0).abs() < 1e-3, "{answer}");
+    }
+
+    #[test]
+    fn a_hinge_limit_arrives_through_the_protocol() {
+        let limited = r#"{"joints":[{"name":"lid","head":[0,0,0],"tail":[0,0,200],"up":[0,1,0],
+            "hinge":{"axis":[1,0,0],"low":-30,"high":30}}],
+            "rotations":[{"joint":"lid","axis":[1,0,0],"degrees":90}]}"#;
+        let answer: Value = serde_json::from_str(&pose(limited).expect("a pose")).expect("json");
+        assert_eq!(answer["clamped"], json!(["lid"]), "the hinge limited the lid");
+        let tail = &answer["joints"][0]["tail"];
+        assert!((tail[1].as_f64().expect("y") - 100.0).abs() < 1e-2, "thirty degrees up: {tail}");
+        assert!((tail[2].as_f64().expect("z") - 173.205).abs() < 1e-2, "{tail}");
+        // Switching the clamp off reports the raw turn instead.
+        let raw = limited.replace("\"rotations\"", "\"clamp\":false,\"rotations\"");
+        let answer: Value = serde_json::from_str(&pose(&raw).expect("a pose")).expect("json");
+        assert_eq!(answer["clamped"], json!([]));
+        assert!((answer["joints"][0]["tail"][1].as_f64().expect("y") - 200.0).abs() < 1e-2);
     }
 
     #[test]
