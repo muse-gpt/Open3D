@@ -279,8 +279,14 @@ export interface RenderCamera {
     readonly far?: number;
 }
 
+/** One bone a review may draw, in world millimetres. */
+export interface ReviewBone {
+    readonly head: Vec3;
+    readonly tail: Vec3;
+}
+
 /** One picture a render can produce. */
-export type RenderPass = 'clay' | 'wire' | 'normals' | 'depth' | 'objectId' | 'checker' | 'material';
+export type RenderPass = 'clay' | 'wire' | 'normals' | 'depth' | 'objectId' | 'checker' | 'material' | 'bones';
 
 /** Colours of the neutral clay pass; every member has a default. */
 export interface RenderShade {
@@ -302,6 +308,12 @@ export interface RenderOptions {
     readonly line?: Vec3;
     /** Wire thickness in pixels, rounded and clamped to 1..=4. */
     readonly lineWidth?: number;
+    /** Bones the `bones` pass draws over the body, through it on purpose. */
+    readonly bones?: readonly ReviewBone[];
+    /** Bone colour. */
+    readonly bone?: Vec3;
+    /** Bone thickness in pixels, rounded and clamped to 1..=4. */
+    readonly boneWidth?: number;
     /** Explicit depth range; the covered range is used when omitted. */
     readonly depthRange?: readonly [number, number];
 }

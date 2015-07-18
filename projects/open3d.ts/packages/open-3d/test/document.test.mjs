@@ -359,6 +359,26 @@ test('a material pass uses the slot colours', () => {
     );
 });
 
+test('a bones pass draws a declared bone through the body', () => {
+    const document = crate();
+    const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 2000 } };
+    const image = document.render({
+        camera,
+        width: 64,
+        height: 64,
+        passes: ['bones', 'clay'],
+        bones: [{ head: [-200, 0, 0], tail: [200, 0, 0] }],
+    });
+    assert.ok(image.passes().includes('bones'));
+    assert.notEqual(image.png('bones').toString('hex'), image.png('clay').toString('hex'), 'the bone reaches the picture');
+    const empty = document.render({ camera, width: 64, height: 64, passes: ['bones', 'clay'] });
+    assert.equal(
+        empty.png('bones').toString('hex'),
+        empty.png('clay').toString('hex'),
+        'no declared bones means the clay picture',
+    );
+});
+
 test('a render answers one png per requested pass at the frame size', () => {
     const document = crate();
     const image = document.render({
