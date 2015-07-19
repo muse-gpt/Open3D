@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use geometry::{Affine3, Mat3, Quat, Vec3};
 use media_mesh::{
     Axis, DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, Modifier, ObjectId,
-    ObjOptions, UnwrapOptions, VertexId, to_obj_with,
+    ObjOptions, UnwrapOptions, VertexId, WeightedVertex, to_obj_with,
 };
 use media_types::Error;
 use serde::de::DeserializeOwned;
@@ -150,6 +150,19 @@ pub fn diagnose(document: &str, request: &str) -> Result<String, Error> {
     }
     let closed = meshes.iter().all(|mesh| mesh["closed"].as_bool() == Some(true));
     Ok(json!({ "tolerance": tolerance, "closed": closed, "meshes": meshes }).to_string())
+}
+
+/// Lists the live vertices of one definition, so a host can bind weights by id.
+///
+/// Positions are local millimetres; the ids are the same stable ids the commands
+/// answer with, so a weight set written now keeps pointing at the same corners.
+pub fn vertices(document: &str, request: &str) -> Result<String, Error> {
+    let document = decode_document(document)?;
+    let request: VerticesRequest = decode_request(request)?;
+    let id = DefinitionId(request.definition);
+    let mesh = document.definition_mesh(id).ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?;
+    let vertices: Vec<Value> = mesh.vertices().map(|vertex| json!({ "id": vertex.id.0, "position": vertex.position })).collect();
+    Ok(json!({ "definition": id.0, "vertices": vertices }).to_string())
 }
 
 /// Static OBJ text of one definition, or of every visible placement merged.
@@ -359,6 +372,18 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.set_definition_mesh(id, mesh)?;
             Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
         }
+        "set-weights" => {
+            let command: SetWeights = decode(command)?;
+            let id = DefinitionId(command.definition);
+            document.set_weights(id, command.weights)?;
+            Ok(json!({ "definition": id.0, "weighted": document.weights(id).len(), "preview": preview(document, id)? }))
+        }
+        "clear-weights" => {
+            let command: ClearWeights = decode(command)?;
+            let id = DefinitionId(command.definition);
+            document.clear_weights(id)?;
+            Ok(json!({ "definition": id.0, "weighted": 0, "preview": preview(document, id)? }))
+        }
         "modifier-add" => {
             let command: ModifierAdd = decode(command)?;
             let id = DefinitionId(command.definition);
@@ -552,6 +577,8 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "unwrap" => &["kind", "definition", "padding", "resolution"],
         "set-uvs" => &["kind", "definition", "samples"],
         "clear-uvs" => &["kind", "definition"],
+        "set-weights" => &["kind", "definition", "weights"],
+        "clear-weights" => &["kind", "definition"],
         "modifier-add" => &["kind", "definition", "modifier"],
         "modifier-remove" => &["kind", "definition", "index"],
         "modifier-reorder" => &["kind", "definition", "from", "to"],
@@ -806,6 +833,27 @@ struct UvSample {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ClearUvs {
+    definition: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetWeights {
+    definition: u32,
+    /// One record per live vertex; the binding has to cover all of them.
+    weights: Vec<WeightedVertex>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClearWeights {
+    definition: u32,
+}
+
+/// One query: which definition to list vertices for.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VerticesRequest {
     definition: u32,
 }
 

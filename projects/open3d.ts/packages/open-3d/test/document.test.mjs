@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { inflateSync } from 'node:zlib';
 
 import { ModelDocument, createDocument } from '../dist/index.js';
 
@@ -313,6 +314,26 @@ test('a glb carries every placement and writes metre positions', () => {
     assert.throws(() => createDocument().exportGlb(), /no visible placement/, 'an empty scene is refused');
 });
 
+test('a definition binds weights to every vertex by stable id', () => {
+    const document = crate();
+    const ids = document.vertices(0).map((vertex) => vertex.id);
+    assert.equal(ids.length, 8, 'a crate has eight corners');
+    const weights = ids.map((vertex, index) => ({ vertex, influences: [{ joint: index < 4 ? 0 : 1, weight: 1 }] }));
+    const { document: bound, results } = document.edit([{ kind: 'set-weights', definition: 0, weights }]);
+    assert.equal(results[0].weighted, 8);
+    assert.equal(results[0].preview.skinned, true);
+    assert.equal(results[0].preview.weightedVertices, 8);
+    // A binding that misses a vertex is refused and the document keeps its state.
+    assert.throws(
+        () => bound.edit([{ kind: 'set-weights', definition: 0, weights: weights.slice(1) }]),
+        /no weights/,
+        'the binding has to cover every vertex',
+    );
+    const cleared = bound.edit([{ kind: 'clear-weights', definition: 0 }]).results[0];
+    assert.equal(cleared.preview.skinned, false);
+    assert.equal(cleared.preview.weightedVertices, 0);
+});
+
 test('a checker pass follows the unwrapped atlas', () => {
     const empty = createDocument();
     const { document } = empty.edit([
@@ -397,6 +418,21 @@ test('a render answers one png per requested pass at the frame size', () => {
     assert.equal(png.readUInt32BE(16), 32, 'IHDR width');
     assert.equal(png.readUInt32BE(20), 48, 'IHDR height');
     assert.throws(() => image.png('normals'), /no normals pass/, 'an unrequested pass has no bytes');
+    // An independent decoder must agree that every scanline is a filter byte and
+    // four bytes per pixel, so the picture is a real deflate stream and not a
+    // stored block that happens to start with a PNG signature.
+    let at = 8;
+    let payload;
+    while (at + 12 <= png.length) {
+        const length = png.readUInt32BE(at);
+        if (png.subarray(at + 4, at + 8).toString('latin1') === 'IDAT') {
+            payload = png.subarray(at + 8, at + 8 + length);
+            break;
+        }
+        at += 12 + length;
+    }
+    assert.ok(payload, 'the file has an IDAT chunk');
+    assert.equal(inflateSync(payload).length, 48 * (1 + 32 * 4), 'node inflates the same scanlines');
 });
 
 test('a hidden placement leaves the frame empty', () => {

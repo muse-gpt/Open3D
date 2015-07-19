@@ -43,6 +43,8 @@ export interface NativeBinding {
     docSummary(document: string): string;
     /** Measured topology as JSON text; the request defaults to `{}`. */
     docDiagnose(document: string, request?: string): string;
+    /** Live vertices of one definition as JSON text; the request is `{ definition }`. */
+    docVertices(document: string, request: string): string;
     /** OBJ text of one definition or of the merged visible placements. */
     docExportObj(document: string, request?: string): string;
     /** Renders the document; answers `{ width, height, coveredPixels, images }` as JSON text. */
