@@ -8,6 +8,7 @@
  * `translation · pivot · rotation · scale · -pivot`.
  */
 import { native } from './native.js';
+import type { SkeletonDeclaration } from './rig.js';
 
 /** A three-component vector; millimetres wherever it names a position. */
 export type Vec3 = readonly [number, number, number];
@@ -329,6 +330,12 @@ export interface RenderShade {
     readonly ambient?: number;
 }
 
+/** A pose applied to skinned definitions for one review picture. */
+export interface RenderPose extends SkeletonDeclaration {
+    /** Clamp hinged joints to their range; defaults to true. */
+    readonly clamp?: boolean;
+}
+
 /** One render request: a camera, a frame and the passes to produce. */
 export interface RenderOptions {
     readonly camera: RenderCamera;
@@ -347,6 +354,8 @@ export interface RenderOptions {
     readonly bone?: Vec3;
     /** Bone thickness in pixels, rounded and clamped to 1..=4. */
     readonly boneWidth?: number;
+    /** Deforms skinned definitions for this picture alone; the document is untouched. */
+    readonly pose?: RenderPose;
     /** Explicit depth range; the covered range is used when omitted. */
     readonly depthRange?: readonly [number, number];
 }
