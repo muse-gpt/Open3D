@@ -368,6 +368,24 @@ test('a weights pass reads the joint a host asks for', () => {
     assert.equal(unbound.png('weights').length > 0, true, 'an unskinned body still answers a picture');
 });
 
+test('a weight brush blends a second joint into a bound crate', () => {
+    const document = crate();
+    const corner = document.vertices(0)[0];
+    const weights = document
+        .vertices(0)
+        .map((vertex) => ({ vertex: vertex.id, influences: [{ joint: 0, weight: 1 }] }));
+    const bound = document.edit([{ kind: 'set-weights', definition: 0, weights }]).document;
+    const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 2000 } };
+    const before = bound.render({ camera, width: 64, height: 64, passes: ['weights'], weightJoint: 1 });
+    const { document: painted, results } = bound.edit([
+        { kind: 'paint-weights', definition: 0, joint: 1, point: corner.position, radius: 120, weight: 1 },
+    ]);
+    assert.ok(results[0].painted > 0, 'the near corners take the second joint');
+    const after = painted.render({ camera, width: 64, height: 64, passes: ['weights'], weightJoint: 1 });
+    assert.notEqual(after.png('weights').toString('hex'), before.png('weights').toString('hex'), 'the stroke reaches the map');
+    assert.throws(() => crate().edit([{ kind: 'paint-weights', definition: 0, joint: 1, point: [0, 0, 0], radius: 50, weight: 1 }]), /no weights/);
+});
+
 test('a checker pass follows the unwrapped atlas', () => {
     const empty = createDocument();
     const { document } = empty.edit([

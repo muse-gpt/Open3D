@@ -452,6 +452,12 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.clear_weights(id)?;
             Ok(json!({ "definition": id.0, "weighted": 0, "preview": preview(document, id)? }))
         }
+        "paint-weights" => {
+            let command: PaintWeights = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let painted = document.paint_weights(id, command.joint, command.point, command.radius, command.weight)?;
+            Ok(json!({ "definition": id.0, "painted": painted, "preview": preview(document, id)? }))
+        }
         "modifier-add" => {
             let command: ModifierAdd = decode(command)?;
             let id = DefinitionId(command.definition);
@@ -647,6 +653,7 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "clear-uvs" => &["kind", "definition"],
         "set-weights" => &["kind", "definition", "weights"],
         "clear-weights" => &["kind", "definition"],
+        "paint-weights" => &["kind", "definition", "joint", "point", "radius", "weight"],
         "modifier-add" => &["kind", "definition", "modifier"],
         "modifier-remove" => &["kind", "definition", "index"],
         "modifier-reorder" => &["kind", "definition", "from", "to"],
@@ -916,6 +923,21 @@ struct SetWeights {
 #[serde(rename_all = "camelCase")]
 struct ClearWeights {
     definition: u32,
+}
+
+/// One brush stroke in the definition's own space.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PaintWeights {
+    definition: u32,
+    /// Joint whose weight the stroke writes.
+    joint: u32,
+    /// Brush centre, in local millimetres.
+    point: Vec3,
+    /// Reach of the stroke, in millimetres.
+    radius: f32,
+    /// Target weight at the centre, from 0 to 1.
+    weight: f32,
 }
 
 /// One query: which definition to list vertices for.
