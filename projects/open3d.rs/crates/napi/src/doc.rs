@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use geometry::{Affine3, Mat3, Quat, Vec3};
 use media_mesh::{
-    Axis, DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, Modifier, ObjectId,
+    Axis, DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, Modifier, Morph, ObjectId,
     ObjOptions, UnwrapOptions, VertexId, WeightedVertex, to_obj_with,
 };
 use media_rig::{Influence, JointId, Skin};
@@ -458,6 +458,24 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             let painted = document.paint_weights(id, command.joint, command.point, command.radius, command.weight)?;
             Ok(json!({ "definition": id.0, "painted": painted, "preview": preview(document, id)? }))
         }
+        "morph-add" => {
+            let command: MorphAdd = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let index = document.add_morph(id, command.morph)?;
+            Ok(json!({ "definition": id.0, "index": index, "preview": preview(document, id)? }))
+        }
+        "morph-weight" => {
+            let command: MorphWeight = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let weight = document.set_morph_weight(id, &command.name, command.weight)?;
+            Ok(json!({ "definition": id.0, "weight": weight, "preview": preview(document, id)? }))
+        }
+        "morph-remove" => {
+            let command: MorphRemove = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let removed = document.remove_morph(id, &command.name)?;
+            Ok(json!({ "definition": id.0, "name": removed.name, "preview": preview(document, id)? }))
+        }
         "modifier-add" => {
             let command: ModifierAdd = decode(command)?;
             let id = DefinitionId(command.definition);
@@ -654,6 +672,9 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "set-weights" => &["kind", "definition", "weights"],
         "clear-weights" => &["kind", "definition"],
         "paint-weights" => &["kind", "definition", "joint", "point", "radius", "weight"],
+        "morph-add" => &["kind", "definition", "morph"],
+        "morph-weight" => &["kind", "definition", "name", "weight"],
+        "morph-remove" => &["kind", "definition", "name"],
         "modifier-add" => &["kind", "definition", "modifier"],
         "modifier-remove" => &["kind", "definition", "index"],
         "modifier-reorder" => &["kind", "definition", "from", "to"],
@@ -938,6 +959,29 @@ struct PaintWeights {
     radius: f32,
     /// Target weight at the centre, from 0 to 1.
     weight: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MorphAdd {
+    definition: u32,
+    /// The shape key to append.
+    morph: Morph,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MorphWeight {
+    definition: u32,
+    name: String,
+    weight: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MorphRemove {
+    definition: u32,
+    name: String,
 }
 
 /// One query: which definition to list vertices for.
