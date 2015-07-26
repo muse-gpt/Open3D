@@ -27,6 +27,7 @@ export type {
     DocumentCounts,
     DocumentObjectSummary,
     DocumentSummary,
+    DocumentVertex,
     EditOptions,
     ExportRequest,
     FaceSelection,
@@ -36,6 +37,7 @@ export type {
     MeshPreview,
     Modifier,
     ModifierResult,
+    Morph,
     ObjectResult,
     Projection,
     Quaternion,
@@ -50,6 +52,7 @@ export type {
     UvSample,
     UvWriteResult,
     Vec3,
+    VertexOffset,
     WorldPointResult,
 } from './document.js';
 export { ModelDocument, RenderImage, createDocument } from './document.js';
