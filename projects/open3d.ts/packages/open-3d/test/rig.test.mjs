@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { deformSkin, poseSkeleton, solveTwoBone } from '../dist/index.js';
+import { deformSkin, poseSkeleton, sampleClip, solveTwoBone } from '../dist/index.js';
 
 const lid = { name: 'lid', head: [0, 0, 0], tail: [0, 0, 200], up: [0, 1, 0] };
 
@@ -60,5 +60,52 @@ test('a rotation of an unknown joint is refused instead of ignored', () => {
     assert.throws(
         () => poseSkeleton({ joints: [lid], rotations: [{ joint: 'wing', axis: [1, 0, 0], degrees: 10 }] }),
         /unknown joint/,
+    );
+});
+
+const wave = {
+    name: 'wave',
+    length: 12,
+    tracks: [{ joint: 'lid', keys: [{ at: 0, axis: [1, 0, 0], degrees: 0 }, { at: 6, axis: [1, 0, 0], degrees: 90 }] }],
+};
+
+test('a clip samples the turn between its keys and hands it back as a pose', () => {
+    const half = sampleClip({ joints: [lid], clip: wave, frame: 3 });
+    assert.equal(half.frame, 3);
+    assert.equal(half.length, 12);
+    assert.equal(half.rotations.length, 1, 'only the keyed joint turns');
+    assert.equal(half.rotations[0].joint, 'lid');
+    assert.ok(Math.abs(half.rotations[0].degrees - 45) < 1e-3, `half the span is half the angle: ${half.rotations[0].degrees}`);
+    // The answer is the same shape a pose takes, so it goes straight back in.
+    const posed = poseSkeleton({ joints: [lid], rotations: half.rotations });
+    assert.ok(Math.abs(posed.joints[0].tail[1] - 141.42) < 1e-2, `forty-five degrees lifts the tail: ${posed.joints[0].tail}`);
+    assert.deepEqual(poseSkeleton({ joints: [lid], rotations: sampleClip({ joints: [lid], clip: wave, frame: 0 }).rotations }).joints[0].tail.map(Math.round), [0, 0, 200],
+        'the first key is the rest pose');
+});
+
+test('a looping clip closes on its first pose', () => {
+    const looping = sampleClip({ joints: [lid], clip: { ...wave, looping: true }, frame: 9 });
+    assert.equal(looping.looping, true);
+    assert.ok(Math.abs(looping.rotations[0].degrees - 45) < 1e-3, `the last key walks back to the first: ${looping.rotations[0].degrees}`);
+    const seam = sampleClip({ joints: [lid], clip: { ...wave, looping: true }, frame: 12 });
+    assert.deepEqual(seam.rotations, [], 'the last frame is the first pose again');
+    const beyond = sampleClip({ joints: [lid], clip: wave, frame: 40 });
+    assert.ok(Math.abs(beyond.rotations[0].degrees - 90) < 1e-3, `a single pass holds its last key: ${beyond.rotations[0].degrees}`);
+});
+
+test('a clip is refused when it cannot be evaluated', () => {
+    assert.throws(
+        () => sampleClip({ joints: [lid], clip: wave, frame: 3, rotations: [] }),
+        /unknown field/,
+        'a static rotation is refused instead of quietly ignored',
+    );
+    assert.throws(() => sampleClip({ joints: [lid], clip: { ...wave, tracks: [{ joint: 'wing', keys: [] }] }, frame: 0 }), /unknown joint/);
+    // A frame that is not a number never reaches the core: JSON has no NaN and
+    // the wire refuses the null it becomes instead of sampling frame zero.
+    assert.throws(() => sampleClip({ joints: [lid], clip: wave, frame: Number.NaN }), /request: invalid type/);
+    assert.throws(
+        () => sampleClip({ joints: [lid], clip: { ...wave, tracks: [{ joint: 'lid', keys: [{ at: 13, axis: [1, 0, 0], degrees: 10 }] }] }, frame: 0 }),
+        /outside/,
+        'a key past the clip is refused',
     );
 });
