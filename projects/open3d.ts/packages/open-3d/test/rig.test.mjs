@@ -83,14 +83,22 @@ test('a clip samples the turn between its keys and hands it back as a pose', () 
         'the first key is the rest pose');
 });
 
-test('a looping clip closes on its first pose', () => {
-    const looping = sampleClip({ joints: [lid], clip: { ...wave, looping: true }, frame: 9 });
-    assert.equal(looping.looping, true);
-    assert.ok(Math.abs(looping.rotations[0].degrees - 45) < 1e-3, `the last key walks back to the first: ${looping.rotations[0].degrees}`);
-    const seam = sampleClip({ joints: [lid], clip: { ...wave, looping: true }, frame: 12 });
+test('a loop mode decides what happens after one pass', () => {
+    const repeating = sampleClip({ joints: [lid], clip: { ...wave, loopMode: 'repeat' }, frame: 9 });
+    assert.equal(repeating.loopMode, 'repeat');
+    assert.ok(Math.abs(repeating.rotations[0].degrees - 45) < 1e-3, `the last key walks back to the first: ${repeating.rotations[0].degrees}`);
+    const seam = sampleClip({ joints: [lid], clip: { ...wave, loopMode: 'repeat' }, frame: 12 });
     assert.deepEqual(seam.rotations, [], 'the last frame is the first pose again');
     const beyond = sampleClip({ joints: [lid], clip: wave, frame: 40 });
+    assert.equal(beyond.loopMode, 'once');
     assert.ok(Math.abs(beyond.rotations[0].degrees - 90) < 1e-3, `a single pass holds its last key: ${beyond.rotations[0].degrees}`);
+    // Ping-pong folds frame fifteen onto nine, so the arm is still up instead of
+    // snapping back to the first pose.
+    const mirrored = sampleClip({ joints: [lid], clip: { ...wave, loopMode: 'ping-pong' }, frame: 15 });
+    assert.equal(mirrored.loopMode, 'ping-pong');
+    assert.ok(Math.abs(mirrored.rotations[0].degrees - 90) < 1e-3, `a retrace keeps the last key: ${mirrored.rotations[0].degrees}`);
+    const retraced = sampleClip({ joints: [lid], clip: { ...wave, loopMode: 'ping-pong' }, frame: 21 });
+    assert.ok(Math.abs(retraced.rotations[0].degrees - 45) < 1e-3, `frame twenty-one retraces frame three: ${retraced.rotations[0].degrees}`);
 });
 
 test('a key carries its own ease and a bad curve is refused', () => {

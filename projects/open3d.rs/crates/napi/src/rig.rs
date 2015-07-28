@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use geometry::{Ease, Quat, Vec3};
-use media_rig::{Clip, Curve, Influence, JointId, Key, Pose, Skeleton, Skin, solve_two_bone};
+use media_rig::{Clip, Curve, Influence, JointId, Key, LoopMode, Pose, Skeleton, Skin, solve_two_bone};
 use media_types::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -142,8 +142,9 @@ struct ClipDeclaration {
     name: String,
     /// Clip length in frames.
     length: i32,
+    /// What happens after one pass; defaults to `once`.
     #[serde(default)]
-    looping: bool,
+    loop_mode: LoopMode,
     tracks: Vec<TrackDeclaration>,
 }
 
@@ -307,7 +308,7 @@ pub fn sample(request: &str) -> Result<String, Error> {
         serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
     let (skeleton, ids) = build(&request.joints)?;
     let mut clip = Clip::new(&request.clip.name, request.clip.length)?;
-    clip.set_looping(request.clip.looping);
+    clip.set_loop_mode(request.clip.loop_mode);
     for track in &request.clip.tracks {
         let joint = *ids
             .get(&track.joint)
@@ -335,7 +336,7 @@ pub fn sample(request: &str) -> Result<String, Error> {
         "clamped": limited,
         "frame": request.frame,
         "length": clip.length(),
-        "looping": clip.is_looping(),
+        "loopMode": clip.loop_mode(),
     })
     .to_string())
 }
@@ -448,14 +449,28 @@ mod tests {
     }
 
     #[test]
-    fn a_looping_clip_returns_to_the_first_pose() {
-        let closed = waving(9.0).replace("\"length\":12", "\"length\":12,\"looping\":true");
-        let answer: Value = serde_json::from_str(&sample(&closed).expect("a sample")).expect("json");
-        assert_eq!(answer["looping"].as_bool(), Some(true));
+    fn a_loop_mode_arrives_through_the_protocol() {
+        let repeating = waving(9.0).replace("\"length\":12", "\"length\":12,\"loopMode\":\"repeat\"");
+        let answer: Value = serde_json::from_str(&sample(&repeating).expect("a sample")).expect("json");
+        assert_eq!(answer["loopMode"].as_str(), Some("repeat"));
         let degrees = answer["rotations"][0]["degrees"].as_f64().expect("degrees");
         assert!((degrees - 45.0).abs() < 1e-3, "末键到片段结尾收回首姿势：{answer}");
-        let seam: Value = serde_json::from_str(&sample(&waving(12.0).replace("\"length\":12", "\"length\":12,\"looping\":true")).expect("a sample")).expect("json");
+        let seam: Value =
+            serde_json::from_str(&sample(&waving(12.0).replace("\"length\":12", "\"length\":12,\"loopMode\":\"repeat\""))
+                .expect("a sample"))
+            .expect("json");
         assert_eq!(seam["rotations"], json!([]), "末帧与首帧同为静止，没有非恒等旋转");
+        // 往复：第 15 帧折回第 9 帧，仍在末键上，不是跳回首姿势。
+        let mirrored: Value =
+            serde_json::from_str(&sample(&waving(15.0).replace("\"length\":12", "\"length\":12,\"loopMode\":\"ping-pong\""))
+                .expect("a sample"))
+            .expect("json");
+        assert_eq!(mirrored["loopMode"].as_str(), Some("ping-pong"));
+        let degrees = mirrored["rotations"][0]["degrees"].as_f64().expect("degrees");
+        assert!((degrees - 90.0).abs() < 1e-3, "往复原路退回：{mirrored}");
+        // 默认是停住。
+        let standing: Value = serde_json::from_str(&sample(&waving(9.0)).expect("a sample")).expect("json");
+        assert_eq!(standing["loopMode"].as_str(), Some("once"));
     }
 
     #[test]
