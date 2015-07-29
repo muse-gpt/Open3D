@@ -402,6 +402,42 @@ test('a shape key reshapes the evaluated mesh by its weight', () => {
     assert.throws(() => raised.edit([{ kind: 'morph-add', definition: 0, morph: { name: 'taller', offsets: [] } }]), /already has a morph/);
 });
 
+test('a shape key reaches the GLB as a morph target over a neutral base', () => {
+    const document = crate();
+    const placed = document.edit([{ kind: 'place', name: 'crate', definition: 0 }]).document;
+    const top = placed.vertices(0).filter((vertex) => vertex.position[1] > 0);
+    const offsets = top.map((vertex) => ({ vertex: vertex.id, offset: [0, 40, 0] }));
+    const keyed = placed
+        .edit([{ kind: 'morph-add', definition: 0, morph: { name: 'taller', weight: 1, offsets } }])
+        .document;
+    const glb = keyed.exportGlb({ generator: 'open3d-morph' });
+    const json = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString('utf8'));
+    const mesh = json.meshes[0];
+    const primitive = mesh.primitives[0];
+    assert.equal(mesh.weights.length, 1, 'the authored weight is written beside the targets');
+    assert.equal(mesh.weights[0], 1);
+    assert.equal(primitive.targets.length, 1, 'one key, one target');
+    const target = primitive.targets[0];
+    assert.ok(target.POSITION >= 0 && target.NORMAL >= 0, 'position and normal deltas are both written');
+    // The base positions must be the neutral cage: the delta is what lifts a corner.
+    const readFloats = (accessor) => {
+        const entry = json.accessors[accessor];
+        const view = json.bufferViews[entry.bufferView];
+        const start = 20 + glb.readUInt32LE(12) + 8 + view.byteOffset;
+        return Array.from({ length: entry.count * 3 }, (_, index) => glb.readFloatLE(start + index * 4));
+    };
+    const base = readFloats(primitive.attributes.POSITION);
+    assert.ok(Math.abs(Math.max(...base.filter((_, index) => index % 3 === 1)) - 0.05) < 1e-6, 'the base stays at the cage height in metres');
+    const deltas = readFloats(target.POSITION);
+    const lifted = deltas.filter((_, index) => index % 3 === 1 && Math.abs(deltas[index] - 0.04) < 1e-6).length;
+    assert.equal(lifted, 12, 'the top face and the top edges of the four sides lift: ' + lifted);
+    // A definition whose stack changes topology exports without targets.
+    const subdivided = keyed.edit([{ kind: 'modifier-add', definition: 0, modifier: { kind: 'subdivide', levels: 1 } }]).document;
+    const plain = subdivided.exportGlb();
+    const plainJson = JSON.parse(plain.subarray(20, 20 + plain.readUInt32LE(12)).toString('utf8'));
+    assert.equal(plainJson.meshes[0].primitives[0].targets, undefined, 'no deltas over a subdivided cage');
+});
+
 test('a checker pass follows the unwrapped atlas', () => {
     const empty = createDocument();
     const { document } = empty.edit([
