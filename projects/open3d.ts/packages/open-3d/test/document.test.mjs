@@ -471,6 +471,38 @@ test('a document skeleton bounds the weights and reaches the GLB as a skin', () 
     assert.equal(clear.summary().counts.joints, 0);
 });
 
+test('a clip is baked into the GLB as an animation channel', () => {
+    const document = crate();
+    const placed = document.edit([{ kind: 'place', name: 'crate', definition: 0 }]).document;
+    const joints = [{ name: 'root', head: [0, 0, 0], tail: [0, 50, 0], up: [0, 0, 1] }];
+    const rigged = placed.edit([{ kind: 'skeleton-set', joints }]).document;
+    const ids = rigged.vertices(0).map((vertex) => vertex.id);
+    const bound = rigged
+        .edit([{ kind: 'set-weights', definition: 0, weights: ids.map((vertex) => ({ vertex, influences: [{ joint: 0, weight: 1 }] })) }]).document;
+    const clip = {
+        name: 'wave',
+        length: 12,
+        tracks: [{ joint: 'root', keys: [{ at: 0, axis: [0, 0, 1], degrees: 0 }, { at: 6, axis: [0, 0, 1], degrees: 90 }, { at: 12, axis: [0, 0, 1], degrees: 90 }] }],
+    };
+    const glb = bound.exportGlb({ fps: 24, animations: [clip] });
+    const json = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString('utf8'));
+    assert.equal(json.animations.length, 1);
+    assert.equal(json.animations[0].name, 'wave');
+    assert.equal(json.animations[0].channels.length, 1);
+    assert.equal(json.animations[0].channels[0].target.path, 'rotation');
+    assert.equal(json.animations[0].channels[0].target.node, 0, 'the channel turns the joint node');
+    const sampler = json.animations[0].samplers[0];
+    assert.equal(sampler.interpolation, 'LINEAR', 'the easing is baked into the samples');
+    const input = json.accessors[sampler.input];
+    assert.equal(input.count, 13, 'one sample per whole frame plus the last one');
+    assert.ok(Math.abs(input.max[0] - 0.5) < 1e-6, `the clip lasts half a second at 24 fps: ${input.max[0]}`);
+    // The baked rotation at frame three is the 45 degree half turn, xyzw order.
+    const view = json.bufferViews[json.accessors[sampler.output].bufferView];
+    const start = 20 + glb.readUInt32LE(12) + 8 + view.byteOffset;
+    assert.ok(Math.abs(glb.readFloatLE(start + (3 * 4 + 2) * 4) - 0.3826834) < 1e-4, 'sin(22.5) about z');
+    assert.throws(() => bound.exportGlb({ animations: [{ ...clip, tracks: [{ joint: 'wing', keys: [] }] }] }), /unknown joint/);
+});
+
 test('a checker pass follows the unwrapped atlas', () => {
     const empty = createDocument();
     const { document } = empty.edit([

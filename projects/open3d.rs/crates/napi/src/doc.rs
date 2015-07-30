@@ -17,6 +17,7 @@ use media_mesh::{
     Axis, DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, Modifier, Morph, ObjectId,
     ObjOptions, UnwrapOptions, VertexId, WeightedVertex, to_obj_with,
 };
+use crate::rig::ClipDeclaration;
 use media_rig::{Influence, JointId, JointRecord, Skin};
 use media_types::Error;
 use serde::de::DeserializeOwned;
@@ -297,7 +298,11 @@ fn pose_document(document: &MeshDocument, request: &RenderPose) -> Result<MeshDo
 pub fn export_glb(document: &str, request: &str) -> Result<String, Error> {
     let document = decode_document(document)?;
     let request: GlbRequest = decode_request(request)?;
-    let options = media_gltf::GlbOptions { generator: request.generator };
+    let mut animations = Vec::with_capacity(request.animations.len());
+    for clip in &request.animations {
+        animations.push(crate::rig::glb_animation(clip, document.skeleton())?);
+    }
+    let options = media_gltf::GlbOptions { generator: request.generator, fps: request.fps, animations };
     let bytes = media_gltf::to_glb(&document, &options)?;
     Ok(json!({ "bytes": bytes.len(), "glb": base64(&bytes) }).to_string())
 }
@@ -1216,6 +1221,16 @@ struct ExportRequest {
 struct GlbRequest {
     /// Optional generator string stored in the glTF asset.
     generator: Option<String>,
+    /// Frames per second used to turn key frames into glTF seconds.
+    #[serde(default = "default_fps")]
+    fps: f32,
+    /// Clips to bake into the file; each one needs the document skeleton.
+    #[serde(default)]
+    animations: Vec<ClipDeclaration>,
+}
+
+fn default_fps() -> f32 {
+    24.0
 }
 
 /// One review request: a camera, a frame size and the passes to produce.

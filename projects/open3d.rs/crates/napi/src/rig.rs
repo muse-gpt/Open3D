@@ -114,38 +114,38 @@ struct IkRequest {
 /// One key of a joint track: a turn on a frame, with the ease that leads into it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct KeyDeclaration {
+pub(crate) struct KeyDeclaration {
     /// Frame the key lands on; frames are whole and keys ascend.
-    at: i32,
-    axis: Vec3,
-    degrees: f32,
+    pub(crate) at: i32,
+    pub(crate) axis: Vec3,
+    pub(crate) degrees: f32,
     /// Named ease from the previous key to this one; defaults to linear.
     #[serde(default)]
-    ease: Ease,
+    pub(crate) ease: Ease,
     /// Custom cubic bezier from the previous key, overriding `ease`.
     #[serde(default)]
-    curve: Option<Curve>,
+    pub(crate) curve: Option<Curve>,
 }
 
 /// One joint's keys.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TrackDeclaration {
-    joint: String,
-    keys: Vec<KeyDeclaration>,
+pub(crate) struct TrackDeclaration {
+    pub(crate) joint: String,
+    pub(crate) keys: Vec<KeyDeclaration>,
 }
 
 /// A clip: keyed joints over a length in frames.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ClipDeclaration {
-    name: String,
+pub(crate) struct ClipDeclaration {
+    pub(crate) name: String,
     /// Clip length in frames.
-    length: i32,
+    pub(crate) length: i32,
     /// What happens after one pass; defaults to `once`.
     #[serde(default)]
-    loop_mode: LoopMode,
-    tracks: Vec<TrackDeclaration>,
+    pub(crate) loop_mode: LoopMode,
+    pub(crate) tracks: Vec<TrackDeclaration>,
 }
 
 /// A sampling request: the skeleton, the clip and the frame to evaluate.
@@ -294,6 +294,28 @@ pub fn ik(request: &str) -> Result<String, Error> {
         "residual": solution.residual,
     })
     .to_string())
+}
+
+/// Turns a wire clip into the animation a GLB can carry.
+///
+/// Keys arrive as axis and angle in the joint's own rest space, which is the same
+/// convention the pose protocol uses; the file wants local quaternions, so the
+/// conversion happens here once and the evaluator stays untouched.
+pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>) -> Result<media_gltf::GlbAnimation, Error> {
+    if skeleton.is_none() {
+        return Err(Error::invalid_input("glb: animations need a document skeleton"));
+    }
+    let mut tracks = Vec::with_capacity(clip.tracks.len());
+    for track in &clip.tracks {
+        let mut keys = Vec::with_capacity(track.keys.len());
+        for key in &track.keys {
+            let rotation = Quat::from_axis_angle(key.axis, key.degrees)
+                .ok_or_else(|| Error::invalid_input(format!("the key at frame {} of `{}` has no axis", key.at, track.joint)))?;
+            keys.push(Key { at: key.at, value: rotation, ease: key.ease, curve: key.curve });
+        }
+        tracks.push(media_gltf::GlbTrack { joint: track.joint.clone(), keys });
+    }
+    Ok(media_gltf::GlbAnimation { name: clip.name.clone(), length: clip.length, loop_mode: clip.loop_mode, tracks })
 }
 
 /// Samples a keyed clip at one frame and answers the turns it produced.
