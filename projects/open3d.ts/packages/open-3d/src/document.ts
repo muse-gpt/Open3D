@@ -218,6 +218,20 @@ export type Command =
       }
     | { readonly kind: 'skeleton-clear' }
     | {
+          readonly kind: 'texture-add';
+          readonly name: string;
+          /** Media type; only `image/png` is written and that is the default. */
+          readonly mediaType?: string;
+          /** The file bytes as standard base64. */
+          readonly data: string;
+      }
+    | {
+          readonly kind: 'texture-assign';
+          readonly slot: number;
+          /** Texture index, or `null` to go back to the plain colour. */
+          readonly texture: number | null;
+      }
+    | {
           readonly kind: 'assign-material';
           readonly definition: number;
           readonly point: Vec3;
@@ -460,7 +474,24 @@ export type CommandResult =
     | UvWriteResult
     | UnwrapResult
     | ModifierResult
-    | SkeletonResult;
+    | SkeletonResult
+    | TextureResult
+    | TextureAssignResult;
+
+/** One embedded texture after it was stored. */
+export interface TextureResult {
+    /** Texture index inside the document. */
+    readonly texture: number;
+    readonly name: string;
+    /** Decoded byte count, so a host can confirm the payload arrived whole. */
+    readonly bytes: number;
+}
+
+/** Which texture a material slot points at now, or `null` for none. */
+export interface TextureAssignResult {
+    readonly slot: number;
+    readonly texture: number | null;
+}
 
 /** The document skeleton after a change. */
 export interface SkeletonResult {
@@ -488,6 +519,8 @@ export interface DocumentCounts {
     readonly vertices: number;
     readonly faces: number;
     readonly materials: number;
+    /** Embedded textures; a material may point at one. */
+    readonly textures: number;
     /** Joints of the document skeleton; zero when it has none. */
     readonly joints: number;
 }
@@ -506,7 +539,8 @@ export interface DocumentSummary {
     readonly revision: number;
     readonly counts: DocumentCounts;
     readonly previews: readonly MeshPreview[];
-    readonly materials: readonly { readonly name: string; readonly color: string }[];
+    /** Materials; `texture` is absent when the slot has no map. */
+    readonly materials: readonly { readonly name: string; readonly color: string; readonly texture?: number | null }[];
     readonly objects: readonly DocumentObjectSummary[];
     readonly worldBounds: Bounds;
 }
