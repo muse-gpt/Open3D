@@ -146,6 +146,63 @@ pub(crate) struct ClipDeclaration {
     #[serde(default)]
     pub(crate) loop_mode: LoopMode,
     pub(crate) tracks: Vec<TrackDeclaration>,
+    /// Joint translations, offset from each joint's rest translation.
+    #[serde(default)]
+    pub(crate) translations: Vec<TranslationDeclaration>,
+    /// Shape-key weights, addressed by definition and morph name.
+    #[serde(default)]
+    pub(crate) morphs: Vec<MorphTrackDeclaration>,
+}
+
+/// One translation key: an offset in millimetres on a frame.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TranslationKeyDeclaration {
+    /// Frame the key lands on; frames are whole and keys ascend.
+    pub(crate) at: i32,
+    /// Offset from the joint's rest local translation, in millimetres.
+    pub(crate) offset: Vec3,
+    /// Named ease from the previous key to this one; defaults to linear.
+    #[serde(default)]
+    pub(crate) ease: Ease,
+    /// Custom cubic bezier from the previous key, overriding `ease`.
+    #[serde(default)]
+    pub(crate) curve: Option<Curve>,
+}
+
+/// One joint's translation keys.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TranslationDeclaration {
+    pub(crate) joint: String,
+    pub(crate) keys: Vec<TranslationKeyDeclaration>,
+}
+
+/// One weight key: a shape-key weight on a frame.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WeightKeyDeclaration {
+    /// Frame the key lands on; frames are whole and keys ascend.
+    pub(crate) at: i32,
+    /// Weight in `0..=1`; the document's authored weight applies between keys.
+    pub(crate) weight: f32,
+    /// Named ease from the previous key to this one; defaults to linear.
+    #[serde(default)]
+    pub(crate) ease: Ease,
+    /// Custom cubic bezier from the previous key, overriding `ease`.
+    #[serde(default)]
+    pub(crate) curve: Option<Curve>,
+}
+
+/// One shape key's weight over time.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MorphTrackDeclaration {
+    /// Definition the shape key belongs to.
+    pub(crate) definition: u32,
+    /// Morph name inside that definition.
+    pub(crate) morph: String,
+    pub(crate) keys: Vec<WeightKeyDeclaration>,
 }
 
 /// A sampling request: the skeleton, the clip and the frame to evaluate.
@@ -302,7 +359,7 @@ pub fn ik(request: &str) -> Result<String, Error> {
 /// convention the pose protocol uses; the file wants local quaternions, so the
 /// conversion happens here once and the evaluator stays untouched.
 pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>) -> Result<media_gltf::GlbAnimation, Error> {
-    if skeleton.is_none() {
+    if skeleton.is_none() && !(clip.tracks.is_empty() && clip.translations.is_empty()) {
         return Err(Error::invalid_input("glb: animations need a document skeleton"));
     }
     let mut tracks = Vec::with_capacity(clip.tracks.len());
@@ -315,7 +372,23 @@ pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>)
         }
         tracks.push(media_gltf::GlbTrack { joint: track.joint.clone(), keys });
     }
-    Ok(media_gltf::GlbAnimation { name: clip.name.clone(), length: clip.length, loop_mode: clip.loop_mode, tracks })
+    let mut translations = Vec::with_capacity(clip.translations.len());
+    for track in &clip.translations {
+        let mut keys = Vec::with_capacity(track.keys.len());
+        for key in &track.keys {
+            keys.push(Key { at: key.at, value: key.offset, ease: key.ease, curve: key.curve });
+        }
+        translations.push(media_gltf::GlbTranslation { joint: track.joint.clone(), keys });
+    }
+    let mut morphs = Vec::with_capacity(clip.morphs.len());
+    for track in &clip.morphs {
+        let mut keys = Vec::with_capacity(track.keys.len());
+        for key in &track.keys {
+            keys.push(Key { at: key.at, value: key.weight, ease: key.ease, curve: key.curve });
+        }
+        morphs.push(media_gltf::GlbMorphTrack { definition: track.definition, morph: track.morph.clone(), keys });
+    }
+    Ok(media_gltf::GlbAnimation { name: clip.name.clone(), length: clip.length, loop_mode: clip.loop_mode, tracks, translations, morphs })
 }
 
 /// Samples a keyed clip at one frame and answers the turns it produced.
@@ -328,6 +401,11 @@ pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>)
 pub fn sample(request: &str) -> Result<String, Error> {
     let request: SampleRequest =
         serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
+    if !request.clip.translations.is_empty() || !request.clip.morphs.is_empty() {
+        // The answer is a pose, so a clip that also moves joints or shape keys
+        // would lose that part silently. It belongs in `exportGlb`.
+        return Err(Error::invalid_input("sample answers rotations only, so a clip with translations or morphs goes to the GLB export"));
+    }
     let (skeleton, ids) = build(&request.joints)?;
     let mut clip = Clip::new(&request.clip.name, request.clip.length)?;
     clip.set_loop_mode(request.clip.loop_mode);

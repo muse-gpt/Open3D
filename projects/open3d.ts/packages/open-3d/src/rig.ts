@@ -139,10 +139,47 @@ export interface JointTrack {
     readonly keys: readonly ClipKey[];
 }
 
+/** One translation key: an offset from the joint's rest translation, in millimetres. */
+export interface TranslationKey {
+    /** Frame the key lands on; frames are whole and keys ascend. */
+    readonly at: number;
+    readonly offset: Vec3;
+    /** Ease from the previous key into this one; defaults to linear. */
+    readonly ease?: ClipEase;
+    /** Custom curve from the previous key, overriding `ease`. */
+    readonly curve?: ClipCurve;
+}
+
+/** One joint's translation offsets over a clip. */
+export interface TranslationTrack {
+    readonly joint: string;
+    readonly keys: readonly TranslationKey[];
+}
+
+/** One weight key: a shape-key weight in `0..=1` at a frame. */
+export interface WeightKey {
+    /** Frame the key lands on; frames are whole and keys ascend. */
+    readonly at: number;
+    readonly weight: number;
+    /** Ease from the previous key into this one; defaults to linear. */
+    readonly ease?: ClipEase;
+    /** Custom curve from the previous key, overriding `ease`. */
+    readonly curve?: ClipCurve;
+}
+
+/** One shape key's weight over a clip, addressed by definition and morph name. */
+export interface MorphTrack {
+    /** Definition the shape key belongs to. */
+    readonly definition: number;
+    /** Morph name inside that definition. */
+    readonly morph: string;
+    readonly keys: readonly WeightKey[];
+}
+
 /** What happens after one pass of a clip. */
 export type ClipLoopMode = 'once' | 'repeat' | 'ping-pong';
 
-/** Keyed joints over a length in frames. */
+/** Keyed joints, joint offsets and shape-key weights over a length in frames. */
 export interface Clip {
     readonly name: string;
     /** Clip length in frames; a repeating clip returns to its first pose here. */
@@ -150,6 +187,10 @@ export interface Clip {
     /** Hold the last key, repeat from the start, or retrace; defaults to once. */
     readonly loopMode?: ClipLoopMode;
     readonly tracks: readonly JointTrack[];
+    /** Joint offsets; a GLB export writes them as `translation` channels. */
+    readonly translations?: readonly TranslationTrack[];
+    /** Shape-key weights; a GLB export writes them as `weights` channels. */
+    readonly morphs?: readonly MorphTrack[];
 }
 
 /** A skeleton, a clip and the frame to evaluate. */

@@ -503,6 +503,56 @@ test('a clip is baked into the GLB as an animation channel', () => {
     assert.throws(() => bound.exportGlb({ animations: [{ ...clip, tracks: [{ joint: 'wing', keys: [] }] }] }), /unknown joint/);
 });
 
+test('a clip moves a joint and a shape key through the GLB', () => {
+    const document = crate();
+    const joints = [{ name: 'root', head: [0, -50, 0], tail: [0, 50, 0], up: [0, 0, 1] }];
+    const rigged = document.edit([{ kind: 'skeleton-set', joints }]).document;
+    const ids = rigged.vertices(0).map((vertex) => vertex.id);
+    const shaped = rigged
+        .edit([
+            { kind: 'set-weights', definition: 0, weights: ids.map((vertex) => ({ vertex, influences: [{ joint: 0, weight: 1 }] })) },
+            {
+                kind: 'morph-add',
+                definition: 0,
+                morph: { name: 'puff', weight: 0.25, offsets: ids.slice(0, 2).map((vertex) => ({ vertex, offset: [0, 10, 0] })) },
+            },
+        ]).document;
+    const clip = {
+        name: 'nod',
+        length: 4,
+        tracks: [],
+        translations: [{ joint: 'root', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 4, offset: [0, 250, 0] }] }],
+        morphs: [{ definition: 0, morph: 'puff', keys: [{ at: 0, weight: 0 }, { at: 4, weight: 1 }] }],
+    };
+    const glb = shaped.exportGlb({ fps: 24, animations: [clip] });
+    const jsonLength = glb.readUInt32LE(12);
+    const json = JSON.parse(glb.subarray(20, 20 + jsonLength).toString('utf8'));
+    const paths = json.animations[0].channels.map((channel) => channel.target.path);
+    assert.deepEqual(paths, ['translation', 'weights'], 'one channel per keyed property');
+    assert.deepEqual(
+        json.animations[0].channels.map((channel) => channel.target.node),
+        [0, 1],
+        'the joint node and the placement node',
+    );
+    const floats = (index, components) => {
+        const sampler = json.animations[0].samplers[index];
+        const accessor = json.accessors[sampler.output];
+        const view = json.bufferViews[accessor.bufferView];
+        const start = 20 + jsonLength + 8 + (view.byteOffset ?? 0);
+        return Array.from({ length: accessor.count * components }, (_, offset) => glb.readFloatLE(start + offset * 4));
+    };
+    // The rest translation is half a decimetre below the origin; 250 mm lift.
+    const translation = floats(0, 3);
+    assert.equal(translation.length, 5 * 3);
+    assert.ok(Math.abs(translation[1] + 0.05) < 1e-6, `frame zero keeps the rest translation: ${translation}`);
+    assert.ok(Math.abs(translation[4 * 3 + 1] - 0.2) < 1e-6, `the last key lifts a quarter of a metre: ${translation}`);
+    const weights = floats(1, 1);
+    assert.equal(weights.length, 5, 'one weight per frame for the single target');
+    assert.ok(Math.abs(weights[0]) < 1e-6 && Math.abs(weights[4] - 1) < 1e-6, `the key closes and opens: ${weights}`);
+    // A typo is refused instead of becoming a channel that names nothing.
+    assert.throws(() => shaped.exportGlb({ animations: [{ ...clip, morphs: [{ definition: 0, morph: 'shut', keys: [{ at: 0, weight: 0 }] }] }] }), /unknown morph/);
+});
+
 test('an embedded texture reaches the GLB as an image', () => {
     const document = crate();
     const placed = document.edit([{ kind: 'place', name: 'crate', definition: 0 }]).document;

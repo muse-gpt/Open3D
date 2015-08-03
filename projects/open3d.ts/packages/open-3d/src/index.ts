@@ -77,10 +77,14 @@ export type {
     JointDeclaration,
     JointRotation,
     JointTrack,
+    MorphTrack,
     PoseOptions,
     PoseResult,
     PosedJoint,
     SkeletonDeclaration,
+    TranslationKey,
+    TranslationTrack,
+    WeightKey,
 } from './rig.js';
 export { deformSkin, poseSkeleton, sampleClip, solveTwoBone } from './rig.js';
 
