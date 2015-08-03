@@ -308,8 +308,10 @@ test('a glb carries every placement and writes metre positions', () => {
     assert.equal(json.asset.version, '2.0');
     assert.equal(json.asset.generator, 'open3d-test');
     assert.equal(json.nodes.length, 2, 'one node per placement');
-    assert.equal(json.nodes[1].matrix[12], 1, 'the second placement is one metre away');
-    assert.equal(json.nodes[0].matrix[12], 0);
+    assert.equal(json.nodes[1].translation[0], 1, 'the second placement is one metre away');
+    assert.equal(json.nodes[0].translation[0], 0);
+    assert.deepEqual(json.nodes[0].scale, [1, 1, 1], 'a placement is TRS so an animation can move it');
+    assert.equal(json.nodes[0].matrix, undefined, 'a node never carries a matrix');
     assert.equal(json.meshes[0].primitives[0].mode, 4);
     assert.throws(() => createDocument().exportGlb(), /no visible placement/, 'an empty scene is refused');
 });

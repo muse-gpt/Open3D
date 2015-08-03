@@ -1782,6 +1782,7 @@ mod tests {
             "window": { "start": 12, "len": 4, "loopMode": "once" },
             "tracks": [],
             "translations": [{ "joint": "root", "keys": [{ "at": 0, "offset": [0, 0, 0] }, { "at": 4, "offset": [0, 100, 0] }] }],
+            "objects": [{ "object": "crate", "keys": [{ "at": 0, "offset": [0, 0, 0] }, { "at": 4, "offset": [0, 25, 0] }] }],
             "morphs": [{ "definition": 0, "morph": "puff", "keys": [{ "at": 0, "weight": 0 }, { "at": 4, "weight": 1 }] }]
         });
         let commands = json!([
@@ -1810,7 +1811,7 @@ mod tests {
             .iter()
             .map(|channel| channel["target"]["path"].as_str().expect("a path"))
             .collect();
-        assert_eq!(paths, vec!["translation", "weights"], "a stored clip exports the same channels");
+        assert_eq!(paths, vec!["translation", "translation", "weights"], "a stored clip exports every channel");
         // An unknown name and a duplicate clip are refused, and removal clears it.
         let error = export_glb(&stored, r#"{"clips":["swing"]}"#).expect_err("no such clip");
         assert!(error.message.contains("no clip `swing`"), "{}", error.message);

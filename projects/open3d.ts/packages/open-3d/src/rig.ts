@@ -176,6 +176,24 @@ export interface MorphTrack {
     readonly keys: readonly WeightKey[];
 }
 
+/** One placement's translation key: an offset from its rest position, in millimetres. */
+export interface ObjectKey {
+    /** Frame the key lands on; frames are whole and keys ascend. */
+    readonly at: number;
+    readonly offset: Vec3;
+    /** Ease from the previous key into this one; defaults to linear. */
+    readonly ease?: ClipEase;
+    /** Custom curve from the previous key, overriding `ease`. */
+    readonly curve?: ClipCurve;
+}
+
+/** One placement's translation offsets over a clip. */
+export interface ObjectTrack {
+    /** Placement name, which the document keeps unique. */
+    readonly object: string;
+    readonly keys: readonly ObjectKey[];
+}
+
 /** Where a clip sits on the project clock, and how it repeats there. */
 export interface ClipWindow {
     /** First project frame in the window. */
@@ -201,6 +219,8 @@ export interface Clip {
     readonly tracks: readonly JointTrack[];
     /** Joint offsets; a GLB export writes them as `translation` channels. */
     readonly translations?: readonly TranslationTrack[];
+    /** Placement offsets; a GLB export writes them on the mesh nodes. */
+    readonly objects?: readonly ObjectTrack[];
     /** Shape-key weights; a GLB export writes them as `weights` channels. */
     readonly morphs?: readonly MorphTrack[];
 }
