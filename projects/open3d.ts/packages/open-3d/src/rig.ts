@@ -176,6 +176,16 @@ export interface MorphTrack {
     readonly keys: readonly WeightKey[];
 }
 
+/** Where a clip sits on the project clock, and how it repeats there. */
+export interface ClipWindow {
+    /** First project frame in the window. */
+    readonly start: number;
+    /** Window length in frames; a stored clip's length must equal this. */
+    readonly len: number;
+    /** What happens after the window's own length has elapsed. */
+    readonly loopMode?: ClipLoopMode;
+}
+
 /** What happens after one pass of a clip. */
 export type ClipLoopMode = 'once' | 'repeat' | 'ping-pong';
 
@@ -186,6 +196,8 @@ export interface Clip {
     readonly length: number;
     /** Hold the last key, repeat from the start, or retrace; defaults to once. */
     readonly loopMode?: ClipLoopMode;
+    /** Where the clip sits on the project clock; absent means frame zero. */
+    readonly window?: ClipWindow;
     readonly tracks: readonly JointTrack[];
     /** Joint offsets; a GLB export writes them as `translation` channels. */
     readonly translations?: readonly TranslationTrack[];

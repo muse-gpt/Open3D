@@ -101,10 +101,12 @@ pub fn summary(document: &str) -> Result<String, Error> {
             "faces": counts.faces,
             "materials": counts.materials,
             "textures": counts.textures,
+            "clips": counts.clips,
             "joints": document.skeleton().map_or(0, media_rig::Skeleton::len),
         },
         "previews": document.previews(),
         "materials": document.materials(),
+        "clips": document.clips().iter().map(|clip| clip.name.clone()).collect::<Vec<_>>(),
         "objects": objects,
         "worldBounds": document.evaluated_world_bounds()?,
     })
@@ -299,8 +301,17 @@ fn pose_document(document: &MeshDocument, request: &RenderPose) -> Result<MeshDo
 pub fn export_glb(document: &str, request: &str) -> Result<String, Error> {
     let document = decode_document(document)?;
     let request: GlbRequest = decode_request(request)?;
-    let mut animations = Vec::with_capacity(request.animations.len());
-    for clip in &request.animations {
+    let mut clips: Vec<&ClipDeclaration> = request.animations.iter().collect();
+    for name in &request.clips {
+        // A stored clip is looked up by name, so the same document that saved it
+        // exports it without the host restating every key.
+        let clip = document
+            .clip(name)
+            .ok_or_else(|| Error::invalid_input(format!("the document has no clip `{name}`")))?;
+        clips.push(clip);
+    }
+    let mut animations = Vec::with_capacity(clips.len());
+    for clip in clips {
         animations.push(crate::rig::glb_animation(clip, document.skeleton())?);
     }
     let options = media_gltf::GlbOptions { generator: request.generator, fps: request.fps, animations };
@@ -608,6 +619,17 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.assign_texture_usage(command.slot, command.texture, command.usage.into())?;
             Ok(json!({ "slot": command.slot, "texture": command.texture, "usage": command.usage.as_str() }))
         }
+        "clip-add" => {
+            let command: ClipAdd = decode(command)?;
+            let name = command.clip.name.clone();
+            document.add_clip(command.clip)?;
+            Ok(json!({ "name": name, "clips": document.clips().len() }))
+        }
+        "clip-remove" => {
+            let command: ClipRemove = decode(command)?;
+            document.remove_clip(&command.name)?;
+            Ok(json!({ "removed": command.name, "clips": document.clips().len() }))
+        }
         "assign-material" => {
             let command: AssignMaterial = decode(command)?;
             let (mesh, face) = face_of(document, command.definition, command.point, command.tolerance)?;
@@ -725,6 +747,8 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "skeleton-clear" => &["kind"],
         "texture-add" => &["kind", "name", "mediaType", "data"],
         "texture-assign" => &["kind", "slot", "texture", "usage"],
+        "clip-add" => &["kind", "clip"],
+        "clip-remove" => &["kind", "name"],
         "assign-material" => &["kind", "definition", "point", "slot", "tolerance"],
         "select-faces" => &["kind", "definition", "by"],
         "group-faces" => &["kind", "definition", "name", "by"],
@@ -1200,6 +1224,19 @@ struct TextureAssign {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ClipAdd {
+    /// The clip as the document stores it.
+    clip: ClipDeclaration,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipRemove {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AssignMaterial {
     definition: u32,
     point: Vec3,
@@ -1303,6 +1340,9 @@ struct GlbRequest {
     /// Clips to bake into the file; each one needs the document skeleton.
     #[serde(default)]
     animations: Vec<ClipDeclaration>,
+    /// Names of clips stored in the document to bake as well.
+    #[serde(default)]
+    clips: Vec<String>,
 }
 
 fn default_fps() -> f32 {
@@ -1729,6 +1769,57 @@ mod tests {
         .to_string();
         let error = export_glb(&shaped, &typo).expect_err("no such morph");
         assert!(error.message.contains("unknown morph"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_clip_is_stored_in_the_document_and_exported_by_name() {
+        let document = boxed();
+        let bound = (0..8).map(|vertex| json!({ "vertex": vertex, "influences": [{ "joint": 0, "weight": 1 }] })).collect::<Vec<_>>();
+        let clip = json!({
+            "name": "nod",
+            "length": 4,
+            "loopMode": "once",
+            "window": { "start": 12, "len": 4, "loopMode": "once" },
+            "tracks": [],
+            "translations": [{ "joint": "root", "keys": [{ "at": 0, "offset": [0, 0, 0] }, { "at": 4, "offset": [0, 100, 0] }] }],
+            "morphs": [{ "definition": 0, "morph": "puff", "keys": [{ "at": 0, "weight": 0 }, { "at": 4, "weight": 1 }] }]
+        });
+        let commands = json!([
+            { "kind": "place", "name": "crate", "definition": 0 },
+            { "kind": "skeleton-set", "joints": [{ "name": "root", "head": [0, 0, 0], "tail": [0, 50, 0], "up": [0, 0, 1] }] },
+            { "kind": "set-weights", "definition": 0, "weights": bound },
+            { "kind": "morph-add", "definition": 0, "morph": { "name": "puff", "weight": 0.0, "offsets": [{ "vertex": 0, "offset": [0, 10, 0] }] } },
+            { "kind": "clip-add", "clip": clip.clone() }
+        ])
+        .to_string();
+        let stored = apply(&document, &commands, None).expect("a stored clip");
+        let answer: Value = serde_json::from_str(&stored).expect("json");
+        assert_eq!(answer["results"][4]["name"], "nod");
+        assert_eq!(answer["results"][4]["clips"].as_u64(), Some(1));
+        let summary_json: Value = serde_json::from_str(&summary(&stored).expect("summary")).expect("json");
+        assert_eq!(summary_json["counts"]["clips"].as_u64(), Some(1));
+        assert_eq!(summary_json["clips"], json!(["nod"]), "the summary names the clips");
+        // The file can name the stored clip instead of restating its keys.
+        let glb: Value = serde_json::from_str(&export_glb(&stored, r#"{"clips":["nod"]}"#).expect("a glb")).expect("json");
+        let bytes = media_mesh::base64::decode(glb["glb"].as_str().expect("payload")).expect("decode");
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().expect("length")) as usize;
+        let header: Value = serde_json::from_slice(&bytes[20..20 + json_len]).expect("json chunk");
+        let paths: Vec<&str> = header["animations"][0]["channels"]
+            .as_array()
+            .expect("channels")
+            .iter()
+            .map(|channel| channel["target"]["path"].as_str().expect("a path"))
+            .collect();
+        assert_eq!(paths, vec!["translation", "weights"], "a stored clip exports the same channels");
+        // An unknown name and a duplicate clip are refused, and removal clears it.
+        let error = export_glb(&stored, r#"{"clips":["swing"]}"#).expect_err("no such clip");
+        assert!(error.message.contains("no clip `swing`"), "{}", error.message);
+        let error = apply(&stored, &json!([{ "kind": "clip-add", "clip": clip }]).to_string(), None).expect_err("the clip name is taken");
+        assert!(error.message.contains("declared twice"), "{}", error.message);
+        let removed = apply(&stored, r#"[{"kind":"clip-remove","name":"nod"}]"#, None).expect("remove");
+        let summary_json: Value = serde_json::from_str(&summary(&removed).expect("summary")).expect("json");
+        assert_eq!(summary_json["counts"]["clips"].as_u64(), Some(0));
+        assert!(summary_json["clips"].as_array().is_some_and(Vec::is_empty));
     }
 
     #[test]

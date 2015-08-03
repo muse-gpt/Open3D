@@ -112,98 +112,11 @@ struct IkRequest {
 }
 
 /// One key of a joint track: a turn on a frame, with the ease that leads into it.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct KeyDeclaration {
-    /// Frame the key lands on; frames are whole and keys ascend.
-    pub(crate) at: i32,
-    pub(crate) axis: Vec3,
-    pub(crate) degrees: f32,
-    /// Named ease from the previous key to this one; defaults to linear.
-    #[serde(default)]
-    pub(crate) ease: Ease,
-    /// Custom cubic bezier from the previous key, overriding `ease`.
-    #[serde(default)]
-    pub(crate) curve: Option<Curve>,
-}
-
-/// One joint's keys.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct TrackDeclaration {
-    pub(crate) joint: String,
-    pub(crate) keys: Vec<KeyDeclaration>,
-}
-
-/// A clip: keyed joints over a length in frames.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ClipDeclaration {
-    pub(crate) name: String,
-    /// Clip length in frames.
-    pub(crate) length: i32,
-    /// What happens after one pass; defaults to `once`.
-    #[serde(default)]
-    pub(crate) loop_mode: LoopMode,
-    pub(crate) tracks: Vec<TrackDeclaration>,
-    /// Joint translations, offset from each joint's rest translation.
-    #[serde(default)]
-    pub(crate) translations: Vec<TranslationDeclaration>,
-    /// Shape-key weights, addressed by definition and morph name.
-    #[serde(default)]
-    pub(crate) morphs: Vec<MorphTrackDeclaration>,
-}
-
-/// One translation key: an offset in millimetres on a frame.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct TranslationKeyDeclaration {
-    /// Frame the key lands on; frames are whole and keys ascend.
-    pub(crate) at: i32,
-    /// Offset from the joint's rest local translation, in millimetres.
-    pub(crate) offset: Vec3,
-    /// Named ease from the previous key to this one; defaults to linear.
-    #[serde(default)]
-    pub(crate) ease: Ease,
-    /// Custom cubic bezier from the previous key, overriding `ease`.
-    #[serde(default)]
-    pub(crate) curve: Option<Curve>,
-}
-
-/// One joint's translation keys.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct TranslationDeclaration {
-    pub(crate) joint: String,
-    pub(crate) keys: Vec<TranslationKeyDeclaration>,
-}
-
-/// One weight key: a shape-key weight on a frame.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct WeightKeyDeclaration {
-    /// Frame the key lands on; frames are whole and keys ascend.
-    pub(crate) at: i32,
-    /// Weight in `0..=1`; the document's authored weight applies between keys.
-    pub(crate) weight: f32,
-    /// Named ease from the previous key to this one; defaults to linear.
-    #[serde(default)]
-    pub(crate) ease: Ease,
-    /// Custom cubic bezier from the previous key, overriding `ease`.
-    #[serde(default)]
-    pub(crate) curve: Option<Curve>,
-}
-
-/// One shape key's weight over time.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct MorphTrackDeclaration {
-    /// Definition the shape key belongs to.
-    pub(crate) definition: u32,
-    /// Morph name inside that definition.
-    pub(crate) morph: String,
-    pub(crate) keys: Vec<WeightKeyDeclaration>,
-}
+///
+/// Clips are stored exactly as the document writes them, so the wire shape has a
+/// single owner: `media_mesh::ClipRecord`. Its rotation tracks use axis and angle
+/// in the joint's own rest space, the same convention a pose request takes.
+pub(crate) use media_mesh::ClipRecord as ClipDeclaration;
 
 /// A sampling request: the skeleton, the clip and the frame to evaluate.
 ///
