@@ -420,6 +420,8 @@ export interface RenderOptions {
     readonly weightJoint?: number;
     /** Deforms skinned definitions for this picture alone; the document is untouched. */
     readonly pose?: RenderPose;
+    /** A stored clip sampled at a project frame, mapped through its window. */
+    readonly clip?: { readonly name: string; readonly frame: number };
     /** Explicit depth range; the covered range is used when omitted. */
     readonly depthRange?: readonly [number, number];
 }

@@ -594,6 +594,43 @@ test('a clip stored in the document exports by name', () => {
     assert.equal(removed.summary().counts.clips, 0);
 });
 
+test('a render samples a stored clip through its window', () => {
+    const document = crate();
+    const joints = [{ name: 'root', head: [0, 0, 0], tail: [0, 50, 0], up: [0, 0, 1] }];
+    const rigged = document.edit([{ kind: 'skeleton-set', joints }]).document;
+    const ids = rigged.vertices(0).map((vertex) => vertex.id);
+    const bound = rigged
+        .edit([{ kind: 'set-weights', definition: 0, weights: ids.map((vertex) => ({ vertex, influences: [{ joint: 0, weight: 1 }] })) }]).document;
+    const clip = {
+        name: 'wave',
+        length: 4,
+        loopMode: 'once',
+        window: { start: 10, len: 4, loopMode: 'once' },
+        tracks: [{ joint: 'root', keys: [{ at: 0, axis: [0, 0, 1], degrees: 0 }, { at: 4, axis: [0, 0, 1], degrees: 90 }] }],
+    };
+    const stored = bound.edit([{ kind: 'clip-add', clip }]).document;
+    const camera = { eye: [0, 0, 500], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 200 } };
+    // Project frame twelve is local frame two under the window, so the crate is
+    // turned forty-five degrees; an explicit pose has to reach the same picture.
+    const byClip = stored.render({ camera, width: 32, height: 32, passes: ['clay'], clip: { name: 'wave', frame: 12 } });
+    const byPose = stored.render({
+        camera,
+        width: 32,
+        height: 32,
+        passes: ['clay'],
+        pose: { joints, rotations: [{ joint: 'root', axis: [0, 0, 1], degrees: 45 }] },
+    });
+    assert.deepEqual(byClip.png('clay'), byPose.png('clay'), 'the clip and the pose reach the same picture');
+    assert.throws(() => stored.render({ camera, width: 32, height: 32, clip: { name: 'wave', frame: 9 } }), /outside the window/);
+    assert.throws(
+        () => stored.render({ camera, width: 32, height: 32, clip: { name: 'wave', frame: 12 }, pose: { joints: [] } }),
+        /not both/,
+    );
+    const hop = { name: 'hop', length: 4, tracks: [], objects: [{ object: 'crate-a', keys: [{ at: 0, offset: [0, 10, 0] }] }] };
+    const withHop = stored.edit([{ kind: 'clip-add', clip: hop }]).document;
+    assert.throws(() => withHop.render({ camera, width: 32, height: 32, clip: { name: 'hop', frame: 1 } }), /does not apply/);
+});
+
 test('an embedded texture reaches the GLB as an image', () => {
     const document = crate();
     const placed = document.edit([{ kind: 'place', name: 'crate', definition: 0 }]).document;
