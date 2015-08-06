@@ -462,11 +462,12 @@ test('a document skeleton bounds the weights and reaches the GLB as a skin', () 
     // In the file the same skeleton is a skin with inverse bind matrices.
     const glb = bound.exportGlb();
     const json = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString('utf8'));
-    assert.equal(json.skins.length, 1);
+    assert.equal(json.skins.length, 2, 'one skin per skinned placement');
     assert.deepEqual(json.skins[0].joints, [0, 1], 'one node per joint, in skeleton order');
     assert.equal(json.skins[0].skeleton, 0, 'the root joint is the skeleton root');
-    const node = json.nodes.find((candidate) => candidate.mesh !== undefined);
-    assert.equal(node.skin, 0, 'the placed crate is drawn through the skin');
+    const skinnedNodes = json.nodes.filter((candidate) => candidate.mesh !== undefined);
+    assert.deepEqual(skinnedNodes.map((candidate) => candidate.skin), [0, 1], 'each placement names its own skin');
+    assert.ok(skinnedNodes.every((candidate) => candidate.translation === undefined && candidate.rotation === undefined && candidate.scale === undefined), 'a skinned node keeps no local transform');
     const attributes = json.meshes[0].primitives[0].attributes;
     assert.ok(attributes.JOINTS_0 >= 0 && attributes.WEIGHTS_0 >= 0, 'the primitive carries the binding');
     const clear = bound.edit([{ kind: 'clear-weights', definition: 0 }, { kind: 'skeleton-clear' }]).document;
@@ -628,12 +629,17 @@ test('a render samples a stored clip through its window', () => {
     );
     const hop = { name: 'hop', length: 4, tracks: [], objects: [{ object: 'crate-a', keys: [{ at: 0, offset: [0, 10, 0] }] }] };
     const withHop = stored.edit([{ kind: 'clip-add', clip: hop }]).document;
-    assert.throws(() => withHop.render({ camera, width: 32, height: 32, clip: { name: 'hop', frame: 1 } }), /does not apply/);
+    const lifted = withHop.render({ camera, width: 32, height: 32, passes: ['clay'], clip: { name: 'hop', frame: 1 } });
+    const stay = stored.render({ camera, width: 32, height: 32, passes: ['clay'] });
+    assert.notDeepEqual(lifted.png('clay'), stay.png('clay'), 'a placement channel reaches the picture');
 });
 
 test('an embedded texture reaches the GLB as an image', () => {
     const document = crate();
-    const placed = document.edit([{ kind: 'place', name: 'crate', definition: 0 }]).document;
+    const placed = document.edit([
+        { kind: 'place', name: 'crate', definition: 0 },
+        { kind: 'unwrap', definition: 0, resolution: 64 },
+    ]).document;
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
     const { document: textured, results } = placed.edit([{ kind: 'texture-add', name: 'checker', data: png.toString('base64') }]);
     assert.equal(results[0].texture, 0);
@@ -662,7 +668,10 @@ test('an embedded texture reaches the GLB as an image', () => {
 
 test('a material names a base, a normal and a metallic-roughness map', () => {
     const document = crate();
-    const placed = document.edit([{ kind: 'place', name: 'crate', definition: 0 }]).document;
+    const placed = document.edit([
+        { kind: 'place', name: 'crate', definition: 0 },
+        { kind: 'unwrap', definition: 0, resolution: 64 },
+    ]).document;
     const png = (tag) => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, tag]);
     const { document: textured } = placed.edit([
         { kind: 'texture-add', name: 'clay', data: png(1).toString('base64') },
@@ -824,4 +833,232 @@ test('a hidden placement leaves the frame empty', () => {
         passes: ['clay'],
     });
     assert.equal(image.coveredPixels, 0);
+});
+
+/** Decodes the RGBA8 PNGs the viewport writes back into a pixel reader. */
+function decodePng(bytes) {
+    let at = 8;
+    let width = 0;
+    let height = 0;
+    const idat = [];
+    while (at + 12 <= bytes.length) {
+        const length = bytes.readUInt32BE(at);
+        const type = bytes.subarray(at + 4, at + 8).toString('latin1');
+        const data = bytes.subarray(at + 8, at + 8 + length);
+        if (type === 'IHDR') {
+            width = data.readUInt32BE(0);
+            height = data.readUInt32BE(4);
+        }
+        else if (type === 'IDAT') {
+            idat.push(data);
+        }
+        at += 12 + length;
+    }
+    const raw = inflateSync(Buffer.concat(idat));
+    const stride = width * 4;
+    const out = Buffer.alloc(height * stride);
+    for (let y = 0; y < height; y += 1) {
+        const filter = raw[y * (stride + 1)];
+        const row = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+        for (let x = 0; x < stride; x += 1) {
+            const left = x >= 4 ? out[y * stride + x - 4] : 0;
+            const up = y > 0 ? out[(y - 1) * stride + x] : 0;
+            const upperLeft = x >= 4 && y > 0 ? out[(y - 1) * stride + x - 4] : 0;
+            let value = row[x];
+            if (filter === 1) value += left;
+            else if (filter === 2) value += up;
+            else if (filter === 3) value += Math.floor((left + up) / 2);
+            else if (filter === 4) {
+                const p = left + up - upperLeft;
+                const pa = Math.abs(p - left);
+                const pb = Math.abs(p - up);
+                const pc = Math.abs(p - upperLeft);
+                value += pa <= pb && pa <= pc ? left : pb <= pc ? up : upperLeft;
+            }
+            out[y * stride + x] = value & 0xff;
+        }
+    }
+    return {
+        width,
+        height,
+        pixel(x, y) {
+            const index = (y * width + x) * 4;
+            return [out[index], out[index + 1], out[index + 2], out[index + 3]];
+        },
+    };
+}
+
+/** The viewport's stable object-id colour for one object. */
+function objectIdColor(id) {
+    let hash = Math.imul(id, 2654435761) >>> 0;
+    hash = (hash ^ (hash >>> 13)) >>> 0;
+    hash = Math.imul(hash, 0x5bd1e995) >>> 0;
+    hash = (hash ^ (hash >>> 15)) >>> 0;
+    return [(hash & 0xff) | 0x40, ((hash >>> 8) & 0xff) | 0x40, ((hash >>> 16) & 0xff) | 0x40];
+}
+
+/** A 100 mm crate bound to one joint with a shape key, plus a 20 mm prop. */
+function stagedDocument() {
+    const document = createDocument();
+    const { document: built } = document.edit([
+        { kind: 'add-boxy', name: 'part', size: [100, 100, 100] },
+        { kind: 'add-boxy', name: 'prop', size: [20, 20, 20] },
+        { kind: 'place', name: 'part', definition: 0 },
+        { kind: 'place', name: 'prop', definition: 1, transform: { translation: [300, 0, 0] } },
+    ]);
+    const joints = [{ name: 'root', head: [0, 0, 0], tail: [0, 100, 0], up: [0, 0, 1] }];
+    const vertices = built.vertices(0);
+    const top = vertices.find((vertex) => vertex.position[1] > 0);
+    assert.ok(top, 'the crate has a top corner');
+    const { document: rigged } = built.edit([
+        { kind: 'skeleton-set', joints },
+        { kind: 'set-weights', definition: 0, weights: vertices.map((entry) => ({ vertex: entry.id, influences: [{ joint: 0, weight: 1 }] })) },
+        {
+            kind: 'morph-add',
+            definition: 0,
+            morph: {
+                name: 'lift',
+                weight: 0,
+                offsets: vertices.filter((vertex) => vertex.position[1] > 0).map((vertex) => ({ vertex: vertex.id, offset: [0, 10, 0] })),
+            },
+        },
+    ]);
+    return { document: rigged, joints, topId: top.id };
+}
+
+test('a stored clip evaluates rotation, translation, morph and placement on one clock', () => {
+    const { document, joints, topId } = stagedDocument();
+    const clip = {
+        name: 'mix',
+        length: 8,
+        loopMode: 'once',
+        window: { start: 10, len: 8, loopMode: 'once' },
+        tracks: [{ joint: 'root', keys: [{ at: 0, axis: [0, 0, 1], degrees: 0 }, { at: 8, axis: [0, 0, 1], degrees: 90 }] }],
+        translations: [{ joint: 'root', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 8, offset: [0, 0, 80] }] }],
+        objects: [{ object: 'prop', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 8, offset: [20, 0, 0] }] }],
+        morphs: [{ definition: 0, morph: 'lift', keys: [{ at: 0, weight: 0 }, { at: 8, weight: 1 }] }],
+    };
+    const { document: withClip, results } = document.edit([{ kind: 'clip-add', clip }]);
+    assert.equal(results[0].clips, 1);
+    // Project frame 14 is local frame 4 under the window: every channel halfway.
+    const evaluated = withClip.evaluate({ clip: { name: 'mix', frame: 14 }, fps: 24 });
+    assert.equal(evaluated.revision, withClip.revision);
+    assert.equal(evaluated.frame, 14);
+    assert.equal(evaluated.fps, 24);
+    assert.ok(Math.abs(evaluated.timeSeconds - 14 / 24) < 1e-6);
+    assert.equal(evaluated.joints.length, 1);
+    const joint = evaluated.joints[0];
+    assert.equal(joint.name, 'root');
+    assert.ok(Math.abs(joint.rotation[2] - Math.sin(Math.PI / 8)) < 1e-5, `45 degrees: ${joint.rotation}`);
+    assert.ok(Math.abs(joint.rotation[3] - Math.cos(Math.PI / 8)) < 1e-5);
+    assert.deepEqual(joint.translation, [0, 0, 40]);
+    assert.ok(Math.abs(joint.head[2] - 40) < 1e-4 && Math.abs(joint.tail[1] - 100 * Math.cos(Math.PI / 4)) < 1e-3, `${joint.head} -> ${joint.tail}`);
+    assert.equal(evaluated.morphs.length, 1);
+    assert.equal(evaluated.morphs[0].morph, 'lift');
+    assert.ok(Math.abs(evaluated.morphs[0].weight - 0.5) < 1e-5);
+    const part = evaluated.objects.find((object) => object.name === 'part');
+    const prop = evaluated.objects.find((object) => object.name === 'prop');
+    assert.equal(part.id, 0);
+    assert.equal(prop.id, 1);
+    assert.equal(prop.sourceDefinition, 1);
+    assert.deepEqual(prop.offset, [10, 0, 0]);
+    assert.ok(Math.abs(prop.transform[12] - 310) < 1e-4, `placement transform carries the offset: ${prop.transform}`);
+    // The crate's first corner is local (-50,-50,-50); the root turns it 45°
+    // about +Z and lifts it 40 mm, and the shape key leaves that corner alone.
+    const corner = part.vertices.find((vertex) => vertex.id === 0);
+    const cos = Math.cos(Math.PI / 4);
+    const sin = Math.sin(Math.PI / 4);
+    assert.ok(Math.abs(corner.position[0] - (-50 * cos + 50 * sin)) < 1e-3, `${corner.position}`);
+    assert.ok(Math.abs(corner.position[1] - (-50 * sin - 50 * cos)) < 1e-3, `${corner.position}`);
+    assert.ok(Math.abs(corner.position[2] + 10) < 1e-3, `${corner.position}`);
+    // A top corner carries half of the 10 mm key before the same skin.
+    const top = part.vertices.find((vertex) => vertex.id === topId);
+    const local = [50, 55, -50];
+    assert.ok(Math.abs(top.position[0] - (local[0] * cos - local[1] * sin)) < 1e-3, `${top.position}`);
+    assert.ok(Math.abs(top.position[1] - (local[0] * sin + local[1] * cos)) < 1e-3, `${top.position}`);
+    // The picture follows: a clip frame differs from the rest picture.
+    const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 1000 } };
+    const rest = withClip.render({ camera, width: 48, height: 48, passes: ['clay'] });
+    const framed = withClip.render({ camera, width: 48, height: 48, passes: ['clay'], clip: { name: 'mix', frame: 14 } });
+    assert.notDeepEqual(framed.png('clay'), rest.png('clay'), 'every channel reaches the picture');
+    // Errors name what is wrong instead of clamping.
+    assert.throws(() => withClip.evaluate({ clip: { name: 'mix', frame: 9 } }), /outside the window/);
+    assert.throws(() => withClip.evaluate({ clip: { name: 'nope', frame: 14 } }), /no clip/);
+    assert.throws(() => withClip.evaluate({ clip: { name: 'mix', frame: 14 }, pose: { joints } }), /not both/);
+    assert.deepEqual(withClip.summary().clips, ['mix']);
+    // The rest state answers every joint at rest and no morph override.
+    const still = withClip.evaluate({ fps: 12 });
+    assert.equal(still.frame, null);
+    assert.equal(still.timeSeconds, null);
+    assert.equal(still.joints.length, 1);
+    assert.deepEqual(still.joints[0].translation, [0, 0, 0]);
+    assert.ok(Math.abs(still.morphs[0].weight) < 1e-6);
+    // A repeating channel returns to its first key at the seam: both keys sit
+    // inside the clip so the last half eases back to the first key.
+    const loopClip = {
+        name: 'loop',
+        length: 8,
+        loopMode: 'repeat',
+        translations: [{ joint: 'root', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 4, offset: [0, 0, 80] }] }],
+        morphs: [{ definition: 0, morph: 'lift', keys: [{ at: 0, weight: 0 }, { at: 4, weight: 1 }] }],
+    };
+    const repeated = document.edit([{ kind: 'clip-add', clip: loopClip }]).document;
+    const seam = repeated.evaluate({ clip: { name: 'loop', frame: 8 } });
+    assert.deepEqual(seam.joints[0].translation, [0, 0, 0]);
+    assert.ok(Math.abs(seam.morphs[0].weight) < 1e-6);
+    const back = repeated.evaluate({ clip: { name: 'loop', frame: 6 } });
+    assert.ok(Math.abs(back.joints[0].translation[2] - 40) < 1e-3, `${back.joints[0].translation}`);
+    assert.ok(Math.abs(back.morphs[0].weight - 0.5) < 1e-3);
+});
+
+test('posed material and object-id passes keep the original slot and object', () => {
+    const document = crate();
+    const materialAdded = document.edit([{ kind: 'add-material', name: 'ember', color: '#ff0000' }]).document;
+    const assigned = materialAdded.edit([{ kind: 'assign-material', definition: 0, point: [0, 0, 50], slot: 1 }]).document;
+    const clip = {
+        name: 'slide',
+        length: 4,
+        tracks: [],
+        objects: [{ object: 'crate-a', keys: [{ at: 0, offset: [100, 0, 0] }, { at: 4, offset: [100, 0, 0] }] }],
+    };
+    const posed = assigned.edit([{ kind: 'clip-add', clip }]).document;
+    const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 200 } };
+    const rest = assigned.render({ camera, width: 128, height: 64, passes: ['material', 'objectId'] });
+    const moved = posed.render({ camera, width: 128, height: 64, passes: ['material', 'objectId'], clip: { name: 'slide', frame: 2 } });
+    // The 200 mm vertical size over 64 px is 3.125 mm per pixel. At rest the
+    // crate's front face sits on the frame centre (64, 32); the clip moves it
+    // 100 mm = 32 px right, so the old centre is background and (96, 32) is red.
+    const restMaterial = decodePng(rest.png('material'));
+    const movedMaterial = decodePng(moved.png('material'));
+    const restCentre = restMaterial.pixel(64, 32);
+    const movedCentre = movedMaterial.pixel(64, 32);
+    const movedFace = movedMaterial.pixel(96, 32);
+    assert.ok(restCentre[0] > restCentre[1] + 40 && restCentre[0] > restCentre[2] + 40, `rest centre is the red slot: ${restCentre}`);
+    assert.ok(movedFace[0] > movedFace[1] + 40 && movedFace[0] > movedFace[2] + 40, `moved face keeps its slot colour: ${movedFace}`);
+    assert.ok(!(movedCentre[0] > movedCentre[1] + 40), `the old centre is background: ${movedCentre}`);
+    const restIds = decodePng(rest.png('objectId'));
+    const movedIds = decodePng(moved.png('objectId'));
+    const expected = objectIdColor(0);
+    assert.deepEqual(restIds.pixel(64, 32).slice(0, 3), expected, 'rest pick names object 0');
+    assert.deepEqual(movedIds.pixel(96, 32).slice(0, 3), expected, 'posed pick still names object 0');
+    assert.notDeepEqual(movedIds.pixel(64, 32).slice(0, 3), expected, 'the old centre is empty after the move');
+});
+
+test('assign-material fills a face selection and reports the faces', () => {
+    const document = crate();
+    const { document: withSlot } = document.edit([{ kind: 'add-material', name: 'brass', color: '#cc9933' }]);
+    const byBounds = withSlot.edit([
+        { kind: 'assign-material', definition: 0, by: { kind: 'bounds', min: [-1e6, -1e6, -1e6], max: [1e6, 1e6, 1e6] }, slot: 1 },
+    ]);
+    assert.deepEqual(byBounds.results[0].faces, [0, 1, 2, 3, 4, 5], 'every face takes the slot');
+    const obj = byBounds.document.exportObj({ definition: 0 });
+    assert.ok(obj.includes('usemtl brass'), 'all six faces name brass');
+    assert.ok(!obj.includes('usemtl default'), 'no face keeps the default slot');
+    assert.equal(obj.split('\n').filter((line) => line.startsWith('f ')).length, 6, 'all six faces survive');
+    const single = withSlot.edit([{ kind: 'assign-material', definition: 0, point: [0, 0, 50], slot: 1 }]);
+    assert.deepEqual(single.results[0].faces, [single.results[0].face], 'one face when addressed by point');
+    assert.throws(
+        () => withSlot.edit([{ kind: 'assign-material', definition: 0, point: [0, 0, 50], by: { kind: 'ids', ids: [0] }, slot: 1 }]),
+        /either `point` or `by`/,
+    );
 });

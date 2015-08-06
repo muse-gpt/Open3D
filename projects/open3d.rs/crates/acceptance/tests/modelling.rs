@@ -5,7 +5,7 @@
 //! same one the Node surface forwards, so a green run here means the emitted
 //! addon performs the same edit, not a parallel implementation of it.
 
-use open3d_napi::doc::{apply, diagnose, export_obj, new_document, stamp, summary};
+use open3d_napi::doc::{apply, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary};
 use serde_json::Value;
 
 /// Runs a batch and returns the new document text plus the per-command results.
@@ -282,4 +282,226 @@ fn an_edit_based_on_an_old_revision_is_refused_whole() {
     assert_eq!(accepted["revision"].as_u64(), Some(2), "an accepted batch moves the revision once");
     assert_eq!(accepted["document"]["revision"].as_u64(), Some(2), "the document carries the revision it was saved at");
     assert_eq!(counts(&accepted["document"].to_string())["definitions"].as_u64(), Some(2));
+}
+
+/// A rigged crate (object 0) with a shape key plus an unskinned prop (object 1)
+/// and one clip that moves every channel.
+fn staged_document() -> String {
+    let document = boxed();
+    let (document, _) = run(
+        &document,
+        r#"[
+            {"kind":"place","name":"part","definition":0},
+            {"kind":"add-boxy","name":"prop","size":[20,20,20]},
+            {"kind":"place","name":"prop","definition":1,"transform":{"translation":[300,0,0]}},
+            {"kind":"skeleton-set","joints":[{"name":"root","head":[0,0,0],"tail":[0,100,0],"up":[0,0,1]}]},
+            {"kind":"set-weights","definition":0,"weights":[
+                {"vertex":0,"influences":[{"joint":0,"weight":1}]},
+                {"vertex":1,"influences":[{"joint":0,"weight":1}]},
+                {"vertex":2,"influences":[{"joint":0,"weight":1}]},
+                {"vertex":3,"influences":[{"joint":0,"weight":1}]},
+                {"vertex":4,"influences":[{"joint":0,"weight":1}]},
+                {"vertex":5,"influences":[{"joint":0,"weight":1}]},
+                {"vertex":6,"influences":[{"joint":0,"weight":1}]},
+                {"vertex":7,"influences":[{"joint":0,"weight":1}]}
+            ]},
+            {"kind":"morph-add","definition":0,"morph":{"name":"lift","weight":0,"offsets":[
+                {"vertex":4,"offset":[0,10,0]},{"vertex":5,"offset":[0,10,0]},
+                {"vertex":6,"offset":[0,10,0]},{"vertex":7,"offset":[0,10,0]}
+            ]}},
+            {"kind":"clip-add","clip":{
+                "name":"mix","length":8,"loopMode":"once","window":{"start":10,"len":8,"loopMode":"once"},
+                "tracks":[{"joint":"root","keys":[
+                    {"at":0,"axis":[0,0,1],"degrees":0},{"at":8,"axis":[0,0,1],"degrees":90}
+                ]}],
+                "translations":[{"joint":"root","keys":[
+                    {"at":0,"offset":[0,0,0]},{"at":8,"offset":[0,0,80]}
+                ]}],
+                "objects":[{"object":"prop","keys":[
+                    {"at":0,"offset":[0,0,0]},{"at":8,"offset":[20,0,0]}
+                ]}],
+                "morphs":[{"definition":0,"morph":"lift","keys":[
+                    {"at":0,"weight":0},{"at":8,"weight":1}
+                ]}]
+            }}
+        ]"#,
+    );
+    document
+}
+
+#[test]
+fn a_stored_clip_evaluates_rotation_translation_morph_and_placement() {
+    let document = staged_document();
+    let revision = serde_json::from_str::<Value>(&document).expect("json")["revision"].as_u64().expect("revision");
+    let report: Value =
+        serde_json::from_str(&evaluate(&document, r#"{"clip":{"name":"mix","frame":14},"fps":24}"#).expect("an evaluation")).expect("json");
+    assert_eq!(report["revision"].as_u64(), Some(revision), "an evaluation never edits the document");
+    assert_eq!(report["frame"].as_f64(), Some(14.0));
+    assert_eq!(report["fps"].as_f64(), Some(24.0));
+    assert!(near(&report["timeSeconds"], 14.0 / 24.0, 1e-5));
+    let joint = &report["joints"][0];
+    assert_eq!(joint["name"].as_str(), Some("root"));
+    // Window frame 14 is local frame 4: 45 degrees, 40 mm up, half morph, 10 mm slide.
+    assert!(near(&joint["rotation"][2], (std::f32::consts::FRAC_PI_8).sin() as f64, 1e-5), "{joint}");
+    assert!(near(&joint["rotation"][3], (std::f32::consts::FRAC_PI_8).cos() as f64, 1e-5));
+    assert!(near(&joint["translation"][2], 40.0, 1e-4), "{joint}");
+    assert!(near(&joint["head"][2], 40.0, 1e-4), "the translation lifts the joint: {joint}");
+    assert!(near(&joint["tail"][0], -70.710_68, 1e-3) && near(&joint["tail"][1], 70.710_68, 1e-3), "{joint}");
+    let morph = &report["morphs"][0];
+    assert_eq!(morph["definition"].as_u64(), Some(0));
+    assert_eq!(morph["morph"].as_str(), Some("lift"));
+    assert!(near(&morph["weight"], 0.5, 1e-5), "{morph}");
+    let prop = report["objects"].as_array().expect("objects").iter().find(|entry| entry["name"] == "prop").expect("prop");
+    assert_eq!(prop["id"].as_u64(), Some(1));
+    assert_eq!(prop["sourceDefinition"].as_u64(), Some(1));
+    assert!(near(&prop["offset"][0], 10.0, 1e-5), "{prop}");
+    assert!(near(&prop["transform"][12], 310.0, 1e-4), "placement transform carries the offset: {prop}");
+    let part = report["objects"].as_array().expect("objects").iter().find(|entry| entry["name"] == "part").expect("part");
+    assert_eq!(part["id"].as_u64(), Some(0));
+    let corner = part["vertices"].as_array().expect("vertices").iter().find(|vertex| vertex["id"] == 0).expect("vertex 0");
+    // Local (-50,-50,-50), turned 45 degrees about +Z, lifted 40 mm.
+    assert!(near(&corner["position"][0], 0.0, 1e-3), "{corner}");
+    assert!(near(&corner["position"][1], -70.710_68, 1e-3), "{corner}");
+    assert!(near(&corner["position"][2], -10.0, 1e-3), "{corner}");
+    // A rest evaluation answers the same joints at rest and no morph override.
+    let rest: Value = serde_json::from_str(&evaluate(&document, "{}").expect("a rest evaluation")).expect("json");
+    assert_eq!(rest["frame"], Value::Null);
+    assert_eq!(rest["joints"].as_array().map(Vec::len), Some(1));
+    assert_eq!(rest["joints"][0]["translation"], serde_json::json!([0.0, 0.0, 0.0]));
+    assert!(near(&rest["morphs"][0]["weight"], 0.0, 1e-6));
+    // Errors name the problem instead of clamping or dropping channels.
+    let outside = evaluate(&document, r#"{"clip":{"name":"mix","frame":9}}"#).expect_err("before the window");
+    assert!(outside.message.contains("outside the window"), "{}", outside.message);
+    let both = evaluate(
+        &document,
+        r#"{"clip":{"name":"mix","frame":14},"pose":{"joints":[],"rotations":[]}}"#,
+    )
+    .expect_err("a pose and a clip are exclusive");
+    assert!(both.message.contains("not both"), "{}", both.message);
+}
+
+#[test]
+fn a_clip_render_applies_every_channel_and_matches_the_pose_entry() {
+    let document = staged_document();
+    let camera = serde_json::json!({
+        "eye": [0, 0, 5000],
+        "target": [0, 0, 0],
+        "projection": { "kind": "orthographic", "verticalSize": 1000 }
+    });
+    let rest: Value = serde_json::from_str(
+        &render(&document, &serde_json::json!({ "camera": camera, "width": 48, "height": 48, "passes": ["clay"] }).to_string())
+            .expect("a rest render"),
+    )
+    .expect("json");
+    let posed: Value = serde_json::from_str(
+        &render(
+            &document,
+            &serde_json::json!({
+                "camera": camera, "width": 48, "height": 48, "passes": ["clay"],
+                "clip": { "name": "mix", "frame": 14 }
+            })
+            .to_string(),
+        )
+        .expect("a clip render"),
+    )
+    .expect("json");
+    assert_eq!(posed["revision"].as_u64(), rest["revision"].as_u64(), "a picture never edits the document");
+    assert!(posed["coveredPixels"].as_u64().unwrap_or(0) > 0);
+    assert_ne!(posed["images"]["clay"], rest["images"]["clay"], "every channel reaches the picture");
+    // A rotation-only stored clip and the explicit pose entry reach one picture.
+    let (rotated, _) = run(
+        &document,
+        r#"[{"kind":"clip-add","clip":{"name":"wave","length":4,"loopMode":"once",
+            "window":{"start":10,"len":4,"loopMode":"once"},
+            "tracks":[{"joint":"root","keys":[
+                {"at":0,"axis":[0,0,1],"degrees":0},{"at":4,"axis":[0,0,1],"degrees":90}]}]}}]"#,
+    );
+    let by_clip: Value = serde_json::from_str(
+        &render(
+            &rotated,
+            &serde_json::json!({
+                "camera": camera, "width": 48, "height": 48, "passes": ["clay"],
+                "clip": { "name": "wave", "frame": 12 }
+            })
+            .to_string(),
+        )
+        .expect("a clip render"),
+    )
+    .expect("json");
+    let by_pose: Value = serde_json::from_str(
+        &render(
+            &rotated,
+            &serde_json::json!({
+                "camera": camera, "width": 48, "height": 48, "passes": ["clay"],
+                "pose": {
+                    "joints": [{"name":"root","head":[0,0,0],"tail":[0,100,0],"up":[0,0,1]}],
+                    "rotations": [{"joint":"root","axis":[0,0,1],"degrees":45}]
+                }
+            })
+            .to_string(),
+        )
+        .expect("a pose render"),
+    )
+    .expect("json");
+    assert_eq!(by_clip["images"]["clay"], by_pose["images"]["clay"], "clip and pose share one evaluation");
+}
+
+#[test]
+fn a_posed_view_keeps_material_slots_textures_and_object_ids() {
+    let document = staged_document();
+    let (document, _) = run(
+        &document,
+        r##"[
+            {"kind":"add-material","name":"ember","color":"#c04040"},
+            {"kind":"assign-material","definition":1,"by":{"kind":"bounds","min":[-1e6,-1e6,-1e6],"max":[1e6,1e6,1e6]},"slot":1},
+            {"kind":"texture-add","name":"clay","data":"iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAFklEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC"},
+            {"kind":"texture-assign","slot":1,"texture":0}
+        ]"##,
+    );
+    let parsed = media_mesh::MeshDocument::from_json(&document).expect("a neutral document");
+    let state = parsed.evaluate_clip("mix", 14.0).expect("a state");
+    let view = parsed.evaluated_view(&state).expect("a posed view");
+    assert_eq!(view.objects().len(), parsed.objects().iter().filter(|object| object.visible).count());
+    let part = view.objects().iter().find(|object| object.name == "part").expect("part");
+    let prop = view.objects().iter().find(|object| object.name == "prop").expect("prop");
+    assert_eq!((part.id.0, prop.id.0), (0, 1), "object ids survive evaluation");
+    assert_eq!(part.transform, geometry::Affine3::IDENTITY, "posed geometry is world-baked");
+    assert_eq!(view.materials(), parsed.materials(), "every material slot and its texture index survives");
+    assert_eq!(view.textures(), parsed.textures(), "embedded bytes survive");
+    assert_eq!(view.materials()[1].texture, Some(0), "the assigned map is still on slot one");
+    // The neutral viewport reads the original ids and material slots through the
+    // posed view: the prop moved 10 mm yet still picks as object 1 on slot 1.
+    let camera = media_viewport::Camera::orthographic([300.0, 0.0, 5000.0], [300.0, 0.0, 0.0], [0.0, 1.0, 0.0], 200.0).expect("a camera");
+    let picture = media_viewport::render_document_with(&view, &camera, 64, 64, None).expect("a render");
+    assert!(picture.covered > 0, "the prop is in frame");
+    assert!(picture.object_ids.iter().any(|id| *id == 1), "picked pixels name the original object id");
+    assert!(picture.object_ids.iter().all(|id| *id != 0), "the crate turned and slid out of this tight frame");
+    assert!(picture.materials.iter().any(|slot| *slot == 1), "drawn pixels keep the original material slot");
+}
+
+#[test]
+fn a_stored_clip_exports_as_a_valid_glb_animation() {
+    let document = staged_document();
+    let answer: Value =
+        serde_json::from_str(&export_glb(&document, r#"{"clips":["mix"],"fps":24,"generator":"acceptance"}"#).expect("an export"))
+            .expect("json");
+    let bytes = media_mesh::base64::decode(answer["glb"].as_str().expect("glb text")).expect("base64");
+    assert_eq!(&bytes[0..4], b"glTF");
+    let json_len = u32::from_le_bytes(bytes[12..16].try_into().expect("length")) as usize;
+    let header: Value = serde_json::from_slice(&bytes[20..20 + json_len]).expect("glTF json");
+    assert_eq!(header["asset"]["generator"], "acceptance");
+    assert_eq!(header["scenes"][0]["nodes"], serde_json::json!([0, 1, 2]), "root joint and two placements");
+    let animation = &header["animations"][0];
+    assert_eq!(animation["name"], "mix");
+    let paths: Vec<&str> =
+        animation["channels"].as_array().expect("channels").iter().map(|channel| channel["target"]["path"].as_str().expect("path")).collect();
+    assert_eq!(paths, ["rotation", "translation", "translation", "weights"], "one channel per keyed property");
+    // Every animation input accessor has single-component bounds and no buffer target.
+    for sampler in animation["samplers"].as_array().expect("samplers") {
+        let input = &header["accessors"][sampler["input"].as_u64().expect("input") as usize];
+        assert_eq!(input["min"].as_array().map(Vec::len), Some(1), "scalar bounds: {input}");
+        assert_eq!(input["max"].as_array().map(Vec::len), Some(1), "scalar bounds: {input}");
+        let view = &header["bufferViews"][input["bufferView"].as_u64().expect("view") as usize];
+        assert_eq!(view.get("target"), None, "animation input carries no buffer target");
+    }
 }

@@ -18,7 +18,7 @@ use media_mesh::{
     ObjOptions, UnwrapOptions, VertexId, WeightedVertex, to_obj_with,
 };
 use crate::rig::ClipDeclaration;
-use media_rig::{Influence, JointId, JointRecord, Pose, Skeleton, Skin};
+use media_rig::JointRecord;
 use media_types::Error;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -240,107 +240,136 @@ pub fn render(document: &str, request: &str) -> Result<String, Error> {
 ///
 /// The pose is applied to the control cage, then the definition's modifier stack
 /// runs on the deformed cage, so a review is the same shape a host would export.
-/// The copy's object ids are its own, which is why a posed picture reviews the
-/// shape and not the document's identity.
+/// The neutral evaluator keeps object ids, material slots and embedded textures,
+/// so material and object-id passes still name the original objects.
 fn pose_document(document: &MeshDocument, request: &RenderPose) -> Result<MeshDocument, Error> {
     let (skeleton, pose) = crate::rig::posed(&request.skeleton, request.clamp)?;
-    deformed_document(document, &skeleton, &pose)
-}
-
-/// A copy of the document posed by one clip stored in it.
-///
-/// The project frame goes through the clip's `TimeWindow`, so the picture shows
-/// the frame the window covers rather than assuming the clip starts at zero.
-/// A clip that also moves placements or shape keys is refused: this path answers
-/// rotations, and dropping the rest silently would make the picture lie.
-fn clip_document(document: &MeshDocument, request: &RenderClip) -> Result<MeshDocument, Error> {
-    let skeleton = document
-        .skeleton()
-        .cloned()
-        .ok_or_else(|| Error::invalid_input("a clip render needs a document skeleton"))?;
-    let record = document
-        .clip(&request.name)
-        .ok_or_else(|| Error::invalid_input(format!("the document has no clip `{}`", request.name)))?;
-    if !record.translations.is_empty() || !record.objects.is_empty() || !record.morphs.is_empty() {
-        return Err(Error::invalid_input(format!(
-            "clip `{}` also moves joints, placements or shape keys, which a render does not apply",
-            request.name
-        )));
-    }
-    let frame = match &record.window {
-        Some(window) => window.local(request.frame).ok_or_else(|| {
-            Error::invalid_input(format!("frame {} is outside the window of `{}`", request.frame, request.name))
-        })?,
-        None => request.frame,
+    let state = media_mesh::EvaluatedState {
+        skeleton: Some(skeleton),
+        pose,
+        object_offsets: BTreeMap::new(),
+        morph_weights: BTreeMap::new(),
     };
-    let mut clip = media_rig::Clip::new(&record.name, record.length)?;
-    clip.set_loop_mode(record.loop_mode);
-    for track in &record.tracks {
-        let joint = skeleton
-            .joint_by_name(&track.joint)
-            .ok_or_else(|| Error::invalid_input(format!("clip `{}` names the unknown joint `{}`", record.name, track.joint)))?;
-        for key in &track.keys {
-            let rotation = Quat::from_axis_angle(key.axis, key.degrees)
-                .ok_or_else(|| Error::invalid_input(format!("the key at frame {} of `{}` has no axis", key.at, track.joint)))?;
-            clip.insert_key(joint, media_rig::Key { at: key.at, value: rotation, ease: key.ease, curve: key.curve })?;
-        }
-    }
-    let pose = clip.sample(frame)?.fitted(&skeleton);
-    deformed_document(document, &skeleton, &pose)
+    document.evaluated_view(&state)
 }
 
-/// The document with every visible placement deformed by one solved pose.
-fn deformed_document(document: &MeshDocument, skeleton: &Skeleton, pose: &Pose) -> Result<MeshDocument, Error> {
-    let world = skeleton.world(pose)?;
-    let skin = Skin::bind(skeleton, Affine3::IDENTITY)?;
-    let mut posed = MeshDocument::new();
-    for slot in document.materials().iter().skip(1) {
-        posed.add_material(&slot.name, &slot.color)?;
+/// A copy of the document evaluated at one frame of a stored clip.
+///
+/// Every channel the clip carries is applied on one clock: joint turns and
+/// translations, placement offsets and shape-key weights, mapped through the
+/// clip's time window and loop mode by the neutral evaluator.
+fn clip_document(document: &MeshDocument, request: &RenderClip) -> Result<MeshDocument, Error> {
+    let state = document.evaluate_clip(&request.name, request.frame)?;
+    document.evaluated_view(&state)
+}
+
+/// Evaluates the document at one instant and answers the complete state.
+///
+/// A request carries either a declared pose, a stored clip with its project
+/// frame, or nothing for the rest state. The answer names the revision, joint
+/// world transforms and endpoints, the effective morph weights, the placement
+/// transforms and every visible placement's deformed world-space vertices, so a
+/// host compares joints and vertices instead of trusting a screenshot. Matrix
+/// columns are column-major 4×4 arrays, the same layout glTF uses.
+pub fn evaluate(document: &str, request: &str) -> Result<String, Error> {
+    let document = decode_document(document)?;
+    let request: EvaluateRequest = decode_request(request)?;
+    let fps = request.fps.unwrap_or_else(default_fps);
+    if !(fps.is_finite() && fps > 0.0) {
+        return Err(Error::invalid_input(format!("evaluate: {fps} frames per second is not a rate")));
     }
+    let (state, frame) = match (&request.pose, &request.clip) {
+        (Some(_), Some(_)) => return Err(Error::invalid_input("evaluate takes a pose or a clip, not both")),
+        (Some(pose), None) => {
+            let (skeleton, solved) = crate::rig::posed(&pose.skeleton, pose.clamp)?;
+            (
+                media_mesh::EvaluatedState {
+                    skeleton: Some(skeleton),
+                    pose: solved,
+                    object_offsets: BTreeMap::new(),
+                    morph_weights: BTreeMap::new(),
+                },
+                None,
+            )
+        }
+        (None, Some(clip)) => (document.evaluate_clip(&clip.name, clip.frame)?, Some(clip.frame)),
+        (None, None) => {
+            let skeleton = document.skeleton().cloned();
+            let pose = skeleton.as_ref().map_or_else(media_rig::Pose::default, media_rig::Pose::rest);
+            (media_mesh::EvaluatedState { skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }, None)
+        }
+    };
+    let view = document.evaluated_view(&state)?;
+    let mut joints = Vec::new();
+    if let Some(skeleton) = &state.skeleton {
+        let world = skeleton.world(&state.pose)?;
+        let ends = skeleton.endpoints(&world);
+        for (index, joint) in skeleton.joints().iter().enumerate() {
+            let rotation = state.pose.rotation(joint.id);
+            joints.push(json!({
+                "name": joint.name,
+                "parent": joint.parent.and_then(|parent| skeleton.joint(parent)).map(|parent| parent.name.clone()),
+                "head": ends[index].head,
+                "tail": ends[index].tail,
+                "length": joint.length(),
+                "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
+                "translation": state.pose.translation(joint.id),
+                "world": matrix_columns(&world[index]),
+            }));
+        }
+    }
+    let mut morphs = Vec::new();
+    for definition in document.definitions() {
+        for morph in &definition.morphs {
+            let weight = state.morph_weights.get(&(definition.id, morph.name.clone())).copied().unwrap_or(morph.weight);
+            morphs.push(json!({ "definition": definition.id.0, "morph": morph.name, "weight": weight }));
+        }
+    }
+    let mut objects = Vec::with_capacity(document.objects().len());
     for object in document.objects() {
-        if !object.visible {
-            continue;
-        }
-        let definition = document
-            .definition(object.definition)
-            .ok_or_else(|| Error::invalid_input(format!("object {} names missing definition {}", object.id.0, object.definition.0)))?;
-        let mut cage = definition.mesh.clone();
-        let ids: Vec<VertexId> = cage.vertices().map(|vertex| vertex.id).collect();
-        let positions: Vec<Vec3> = cage.vertices().map(|vertex| object.transform.apply_point(vertex.position)).collect();
-        let moved = if definition.weights.is_empty() {
-            positions
-        }
-        else {
-            let mut by_vertex: BTreeMap<u32, Vec<Influence>> = BTreeMap::new();
-            for weighted in &definition.weights {
-                let mut influences = Vec::with_capacity(weighted.influences.len());
-                for influence in &weighted.influences {
-                    let joint = usize::try_from(influence.joint)
-                        .ok()
-                        .filter(|joint| *joint < skeleton.len())
-                        .ok_or_else(|| {
-                            Error::invalid_input(format!(
-                                "vertex {} names joint {} of {}",
-                                weighted.vertex.0,
-                                influence.joint,
-                                skeleton.len()
-                            ))
-                        })?;
-                    influences.push(Influence { joint: JointId(joint as u32), weight: influence.weight });
-                }
-                by_vertex.insert(weighted.vertex.0, influences);
+        let mut entry = json!({
+            "id": object.id.0,
+            "name": object.name,
+            "sourceDefinition": object.definition.0,
+            "visible": object.visible,
+        });
+        if let Some(viewed) = view.object(object.id) {
+            entry["definition"] = json!(viewed.definition.0);
+            let offset = state.object_offsets.get(&object.id).copied().unwrap_or([0.0, 0.0, 0.0]);
+            let placed = Affine3 { m: object.transform.m, t: [object.transform.t[0] + offset[0], object.transform.t[1] + offset[1], object.transform.t[2] + offset[2]] };
+            entry["transform"] = json!(matrix_columns(&placed));
+            entry["offset"] = json!(offset);
+            if let Some(mesh) = view.definition_mesh(viewed.definition) {
+                let vertices: Vec<Value> =
+                    mesh.vertices().map(|vertex| json!({ "id": vertex.id.0, "position": vertex.position })).collect();
+                entry["vertices"] = json!(vertices);
             }
-            let influences: Vec<Vec<Influence>> = ids.iter().map(|id| by_vertex.remove(&id.0).unwrap_or_default()).collect();
-            skin.deform(&positions, &influences, &world, &Affine3::IDENTITY)?
-        };
-        for (index, id) in ids.iter().enumerate() {
-            cage.set_position(*id, moved[index])?;
         }
-        let evaluated = cage.evaluate(&definition.modifiers)?;
-        let temp = posed.add_definition(&object.name, evaluated)?;
-        posed.add_object(&object.name, temp, Affine3::IDENTITY)?;
+        objects.push(entry);
     }
-    Ok(posed)
+    let materials = serde_json::to_value(view.materials()).map_err(|error| Error::invalid_input(format!("materials: {error}")))?;
+    let time = frame.map(|frame| frame / fps);
+    Ok(json!({
+        "revision": document.revision,
+        "frame": frame,
+        "fps": fps,
+        "timeSeconds": time,
+        "joints": joints,
+        "morphs": morphs,
+        "materials": materials,
+        "objects": objects,
+    })
+    .to_string())
+}
+
+/// A 4×4 column-major matrix for a JSON answer, matching glTF's layout.
+fn matrix_columns(transform: &Affine3) -> Vec<f32> {
+    let mut out = Vec::with_capacity(16);
+    for column in transform.basis() {
+        out.extend_from_slice(&[column[0], column[1], column[2], 0.0]);
+    }
+    out.extend_from_slice(&[transform.t[0], transform.t[1], transform.t[2], 1.0]);
+    out
 }
 
 /// Writes the visible scene as one binary glTF and answers `{ bytes, glb }`.
@@ -681,12 +710,20 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
         }
         "assign-material" => {
             let command: AssignMaterial = decode(command)?;
-            let (mesh, face) = face_of(document, command.definition, command.point, command.tolerance)?;
-            let mut edited = mesh.clone();
-            edited.set_material(face, command.slot)?;
             let id = DefinitionId(command.definition);
+            let mesh = mesh_of(document, id)?;
+            let faces: Vec<FaceId> = match (&command.point, &command.by) {
+                (Some(point), None) => vec![face_of(document, command.definition, *point, command.tolerance)?.1],
+                (None, Some(by)) => mesh.select_faces(by)?,
+                _ => return Err(Error::invalid_input("assign-material takes either `point` or `by`, not both")),
+            };
+            let mut edited = mesh.clone();
+            for face in &faces {
+                edited.set_material(*face, command.slot)?;
+            }
             document.set_definition_mesh(id, edited)?;
-            Ok(json!({ "definition": id.0, "face": face.0, "slot": command.slot }))
+            let ids: Vec<u32> = faces.iter().map(|face| face.0).collect();
+            Ok(json!({ "definition": id.0, "face": ids.first(), "faces": ids, "slot": command.slot }))
         }
         "select-faces" => {
             let command: SelectFaces = decode(command)?;
@@ -798,7 +835,7 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "texture-assign" => &["kind", "slot", "texture", "usage"],
         "clip-add" => &["kind", "clip"],
         "clip-remove" => &["kind", "name"],
-        "assign-material" => &["kind", "definition", "point", "slot", "tolerance"],
+        "assign-material" => &["kind", "definition", "point", "by", "slot", "tolerance"],
         "select-faces" => &["kind", "definition", "by"],
         "group-faces" => &["kind", "definition", "name", "by"],
         "ungroup-faces" => &["kind", "definition", "name"],
@@ -1288,7 +1325,11 @@ struct ClipRemove {
 #[serde(rename_all = "camelCase")]
 struct AssignMaterial {
     definition: u32,
-    point: Vec3,
+    /// A local point inside the face to assign, or a face selection.
+    #[serde(default)]
+    point: Option<Vec3>,
+    #[serde(default)]
+    by: Option<FaceSelection>,
     slot: u16,
     #[serde(default)]
     tolerance: Option<f32>,
@@ -1437,6 +1478,20 @@ struct RenderPose {
     /// Clamp hinged joints to their range; defaults to true.
     #[serde(default = "clamping")]
     clamp: bool,
+}
+
+/// One evaluation request: a declared pose, a stored clip at a project frame,
+/// or neither for the rest state.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EvaluateRequest {
+    #[serde(default)]
+    pose: Option<RenderPose>,
+    #[serde(default)]
+    clip: Option<RenderClip>,
+    /// Frames per second used for `timeSeconds`; defaults to 24.
+    #[serde(default)]
+    fps: Option<f32>,
 }
 
 fn clamping() -> bool {
