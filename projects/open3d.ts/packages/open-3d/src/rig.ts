@@ -32,10 +32,17 @@ export interface JointRotation {
     readonly degrees: number;
 }
 
+/** One joint translation in its parent's local frame, in millimetres. */
+export interface JointTranslation {
+    readonly joint: string;
+    readonly offset: Vec3;
+}
+
 /** Joints plus the pose to solve; an omitted pose is the rest pose. */
 export interface SkeletonDeclaration {
     readonly joints: readonly JointDeclaration[];
     readonly rotations?: readonly JointRotation[];
+    readonly translations?: readonly JointTranslation[];
 }
 
 /** One joint after the pose, in skeleton space. */
