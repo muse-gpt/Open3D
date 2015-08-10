@@ -54,7 +54,69 @@ assert.equal(json.asset.generator, 'open-3d-install-probe', 'the generator survi
 const reopened = Project.open(project.current().text);
 assert.equal(reopened.revision, revision, 'a saved document reopens at its revision');
 reopened.close();
-console.log(\`installed probe: revision \${revision}, \${image.coveredPixels} pixels, \${glb.length} glb bytes\`);
+
+// A rigged, keyed crate from the installed copy: skeleton, blended weights, a
+// shape key and one clip with a turn, a translation and a morph weight.
+const rigProject = Project.create();
+const base = rigProject.edit([
+    { kind: 'add-boxy', name: 'arm', size: [100, 100, 100] },
+    { kind: 'place', name: 'arm', definition: 0 },
+    {
+        kind: 'skeleton-set',
+        joints: [
+            { name: 'root', head: [0, 0, 0], tail: [0, 50, 0], up: [0, 0, 1] },
+            { name: 'tip', parent: 'root', head: [0, 50, 0], tail: [0, 100, 0], up: [0, 0, 1] },
+        ],
+    },
+]).document;
+const ids = base.vertices(0).map((vertex) => vertex.id);
+const rigged = base.edit([
+    {
+        kind: 'set-weights',
+        definition: 0,
+        weights: ids.map((vertex) => ({
+            vertex,
+            influences: [{ joint: 0, weight: 0.75 }, { joint: 1, weight: 0.25 }],
+        })),
+    },
+    {
+        kind: 'morph-add',
+        definition: 0,
+        morph: { name: 'puff', weight: 0, offsets: ids.slice(0, 2).map((vertex) => ({ vertex, offset: [0, 10, 0] })) },
+    },
+    {
+        kind: 'clip-add',
+        clip: {
+            name: 'mix',
+            length: 4,
+            loopMode: 'once',
+            tracks: [{ joint: 'root', keys: [{ at: 0, axis: [0, 0, 1], degrees: 0 }, { at: 4, axis: [0, 0, 1], degrees: 90 }] }],
+            translations: [{ joint: 'root', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 4, offset: [0, 0, 40] }] }],
+            morphs: [{ definition: 0, morph: 'puff', keys: [{ at: 0, weight: 0 }, { at: 4, weight: 1 }] }],
+        },
+    },
+]).document;
+const evaluated = rigged.evaluate({ clip: { name: 'mix', frame: 2 }, fps: 24 });
+assert.equal(evaluated.joints.length, 2, 'the evaluation answers every joint');
+assert.ok(Math.abs(evaluated.morphs[0].weight - 0.5) < 1e-4, 'the clip drives the shape key');
+assert.ok(Math.abs(evaluated.joints[0].translation[2] - 20) < 1e-3, 'the clip lifts the root 20 mm at frame two');
+assert.equal(evaluated.objects[0].vertices.length, 8, 'the deformed crate answers a world vertex per cage corner');
+const clipCamera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 400 } };
+const clipImage = rigged.render({ camera: clipCamera, width: 64, height: 64, passes: ['clay'], clip: { name: 'mix', frame: 2 } });
+assert.ok(clipImage.coveredPixels > 0, 'a stored clip reaches the installed renderer');
+const animated = rigged.exportGlb({ generator: 'open-3d-install-rig', fps: 24, clips: ['mix'] });
+const animatedJson = JSON.parse(animated.subarray(20, 20 + animated.readUInt32LE(12)).toString('utf8'));
+assert.equal(animatedJson.animations.length, 1, 'the stored clip exports as one animation');
+assert.deepEqual(
+    animatedJson.animations[0].channels.map((channel) => channel.target.path),
+    ['rotation', 'translation', 'weights'],
+    'joint turn, joint translation and shape key travel as channels',
+);
+const inputIndex = animatedJson.animations[0].samplers[0].input;
+const inputAccessor = animatedJson.accessors[inputIndex];
+assert.equal(inputAccessor.min.length, 1, 'time bounds are single-component scalars');
+assert.equal(animatedJson.bufferViews[inputAccessor.bufferView].target, undefined, 'animation input has no buffer target');
+console.log(\`installed probe: revision \${revision}, \${image.coveredPixels} pixels, \${glb.length} glb bytes, rig clip ok\`);
 `;
 
 function run(command, args, cwd) {
