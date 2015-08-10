@@ -774,6 +774,37 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
                 .ok_or_else(|| Error::invalid_input(format!("no object {}", id.0)))?;
             Ok(json!({ "object": id.0, "point": point }))
         }
+        "move-vertices" => {
+            let command: MoveVertices = decode(command)?;
+            if !command.delta.iter().all(|value| value.is_finite()) {
+                return Err(Error::invalid_input("move-vertices: the delta is not a finite vector"));
+            }
+            let id = DefinitionId(command.definition);
+            let mut mesh = mesh_of(document, id)?.clone();
+            for vertex in &command.vertices {
+                let position = mesh
+                    .position(VertexId(*vertex))
+                    .ok_or_else(|| Error::invalid_input(format!("vertex {vertex} does not exist")))?;
+                mesh.set_position(
+                    VertexId(*vertex),
+                    [position[0] + command.delta[0], position[1] + command.delta[1], position[2] + command.delta[2]],
+                )?;
+            }
+            document.set_definition_mesh(id, mesh)?;
+            Ok(json!({ "definition": id.0, "moved": command.vertices.len(), "preview": preview(document, id)? }))
+        }
+        "delete-vertices" => {
+            let command: DeleteVertices = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let mut mesh = mesh_of(document, id)?.clone();
+            for vertex in &command.vertices {
+                mesh.remove_vertex(VertexId(*vertex))?;
+            }
+            // A topology change that drops a vertex still referenced by a
+            // binding or a shape key is refused whole by the definition check.
+            document.set_definition_mesh(id, mesh)?;
+            Ok(json!({ "definition": id.0, "deleted": command.vertices.len(), "preview": preview(document, id)? }))
+        }
         "bevel" => {
             let command: Bevel = decode(command)?;
             let id = DefinitionId(command.definition);
@@ -853,6 +884,8 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "ungroup-faces" => &["kind", "definition", "name"],
         "bevel" => &["kind", "definition", "width", "segments", "edges", "edgesOf"],
         "world-point" => &["kind", "object", "point"],
+        "move-vertices" => &["kind", "definition", "vertices", "delta"],
+        "delete-vertices" => &["kind", "definition", "vertices"],
         _ => return None,
     })
 }
@@ -1407,6 +1440,23 @@ struct WorldPoint {
     object: u32,
     /// Point in the object's own local space, in millimetres.
     point: Vec3,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MoveVertices {
+    definition: u32,
+    /// Live vertex ids; every one moves by `delta`.
+    vertices: Vec<u32>,
+    delta: Vec3,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteVertices {
+    definition: u32,
+    /// Live vertex ids to remove together with the faces that use them.
+    vertices: Vec<u32>,
 }
 
 #[derive(Deserialize, Default)]

@@ -1070,6 +1070,34 @@ test('a modifier layer is replaced in place and a merged OBJ keeps its material 
     assert.equal(merged.split('\n').filter((line) => line.startsWith('f ')).length, 2 * 96, 'two placements of the updated stack');
 });
 
+test('vertices move by a shared delta and dropping referenced vertices is refused whole', () => {
+    const document = crate();
+    const vertices = document.vertices(0);
+    const top = vertices.filter((vertex) => vertex.position[1] > 0).map((vertex) => vertex.id);
+    const { document: raised, results } = document.edit([{ kind: 'move-vertices', definition: 0, vertices: top, delta: [0, 10, 0] }]);
+    assert.equal(results[0].moved, 4, 'four top corners move');
+    assert.equal(raised.diagnose().meshes[0].bounds.max[1], 60, 'the top face rises by ten millimetres');
+    assert.equal(raised.vertices(0).find((vertex) => vertex.id === top[0]).position[1], 60);
+    assert.throws(() => document.edit([{ kind: 'move-vertices', definition: 0, vertices: [99], delta: [0, 1, 0] }]), /does not exist/);
+    assert.throws(() => document.edit([{ kind: 'move-vertices', definition: 0, vertices: [top[0]], delta: [NaN, 0, 0] }]), /finite|null/);
+    // A shape key names stable vertex ids, so the base shape can change under it.
+    const keyed = document
+        .edit([{ kind: 'morph-add', definition: 0, morph: { name: 'lift', weight: 1, offsets: top.map((vertex) => ({ vertex, offset: [0, 20, 0] })) } }])
+        .document;
+    const reshaped = keyed
+        .edit([{ kind: 'move-vertices', definition: 0, vertices: top, delta: [0, 5, 0] }])
+        .document;
+    assert.equal(reshaped.diagnose().meshes[0].bounds.max[1], 75, 'the key rides the moved base vertex');
+    // Deleting a vertex a shape key still names is refused whole.
+    assert.throws(() => keyed.edit([{ kind: 'delete-vertices', definition: 0, vertices: [top[0]] }]), /not alive/, 'the key blocks the delete');
+    assert.equal(keyed.summary().previews[0].faces, 6, 'the refused delete keeps every face');
+    // An unreferenced vertex can be removed with the faces around it.
+    const trimmed = document.edit([{ kind: 'delete-vertices', definition: 0, vertices: [top[0]] }]);
+    assert.equal(trimmed.results[0].deleted, 1);
+    assert.equal(trimmed.document.summary().previews[0].faces, 3, 'the three faces around the corner go with it');
+    assert.throws(() => trimmed.document.edit([{ kind: 'move-vertices', definition: 0, vertices: [top[0]], delta: [0, 1, 0] }]), /does not exist/);
+});
+
 test('assign-material fills a face selection and reports the faces', () => {
     const document = crate();
     const { document: withSlot } = document.edit([{ kind: 'add-material', name: 'brass', color: '#cc9933' }]);
