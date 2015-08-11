@@ -51,6 +51,8 @@ export interface NativeBinding {
     docRender(document: string, request: string): string;
     /** Evaluates the document at one instant; answers joints, morphs and deformed vertices. */
     docEvaluate(document: string, request?: string): string;
+    /** Checks the document at rest and at one instant; answers the health report. */
+    docCheck(document: string, request?: string): string;
     /** Writes the visible scene as one binary glTF; answers `{ bytes, glb }`. */
     docExportGlb(document: string, request?: string): string;
     /** Poses a declared skeleton; answers `{ joints }` as JSON text. */

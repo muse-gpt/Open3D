@@ -1098,6 +1098,76 @@ test('vertices move by a shared delta and dropping referenced vertices is refuse
     assert.throws(() => trimmed.document.edit([{ kind: 'move-vertices', definition: 0, vertices: [top[0]], delta: [0, 1, 0] }]), /does not exist/);
 });
 
+test('a check reports rest reconstruction, strain, hinge limits and anchor slide', () => {
+    const empty = createDocument();
+    const base = empty.edit([
+        { kind: 'add-boxy', name: 'crate', size: [100, 100, 100] },
+        { kind: 'place', name: 'crate', definition: 0, transform: { translation: [300, 0, 0], rotation: [0, 0, Math.sin(Math.PI / 12), Math.cos(Math.PI / 12)] } },
+        {
+            kind: 'skeleton-set',
+            joints: [
+                { name: 'root', head: [0, 0, 0], tail: [0, 100, 0], up: [0, 0, 1], hinge: { axis: [0, 0, 1], low: -10, high: 10 } },
+                { name: 'child', parent: 'root', head: [0, 100, 0], tail: [0, 200, 0], up: [0, 0, 1] },
+            ],
+        },
+    ]).document;
+    const corner = base.vertices(0)[0].id;
+    const rigged = base.edit([
+        { kind: 'set-weights', definition: 0, weights: base.vertices(0).map((vertex) => ({ vertex: vertex.id, influences: [{ joint: 0, weight: 0.5 }, { joint: 1, weight: 0.5 }] })) },
+        { kind: 'morph-add', definition: 0, morph: { name: 'lift', weight: 0, offsets: [{ vertex: base.vertices(0).find((vertex) => vertex.position[1] > 0).id, offset: [0, 10, 0] }] } },
+        {
+            kind: 'clip-add',
+            clip: {
+                name: 'wave', length: 4, loopMode: 'once', window: { start: 10, len: 4, loopMode: 'once' },
+                tracks: [{ joint: 'root', keys: [{ at: 0, axis: [0, 0, 1], degrees: 0 }, { at: 4, axis: [0, 0, 1], degrees: 30 }] }],
+                translations: [{ joint: 'root', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 4, offset: [0, 0, 20] }] }],
+                morphs: [{ definition: 0, morph: 'lift', keys: [{ at: 0, weight: 0 }, { at: 4, weight: 1 }] }],
+            },
+        },
+    ]).document;
+    const anchors = [{ name: 'corner', object: 'crate', vertex: corner }];
+    const rest = rigged.check({ anchors });
+    assert.equal(rest.ok, true, `rest findings: ${JSON.stringify(rest.findings)}`);
+    assert.ok(rest.rest.maxErrorMm < 1e-3, `non-identity placement restores: ${rest.rest.maxErrorMm}`);
+    assert.equal(rest.rest.objects, 1);
+    assert.equal(rest.topology.length, 1);
+    assert.equal(rest.topology[0].closed, true);
+    assert.equal(rest.weights.valid, true);
+    assert.equal(rest.weights.boundVertices, 8);
+    assert.equal(rest.weights.maxInfluences, 2);
+    assert.ok(rest.weights.maxSumError < 1e-6);
+    assert.equal(rest.morphs.length, 1);
+    assert.ok(Math.abs(rest.strain.maxStretch - 1) < 1e-5, `rest has no strain: ${rest.strain.maxStretch}`);
+    assert.equal(rest.strain.flippedFaces, 0);
+    assert.ok(rest.anchors[0].displacementMm < 1e-4);
+    // Project frame 12 is local frame 2: 15 degrees breaks the ±10 degree hinge,
+    // lifts the root 10 mm and half-opens the shape key.
+    const posed = rigged.check({ clip: { name: 'wave', frame: 12 }, anchors });
+    assert.equal(posed.ok, false);
+    assert.deepEqual(posed.limits.map((entry) => entry.joint), ['root']);
+    assert.ok(posed.findings.some((finding) => finding.code === 'joint_limit'));
+    assert.ok(posed.anchors[0].displacementMm > 10, `anchor slide: ${posed.anchors[0].displacementMm}`);
+    assert.ok(posed.strain.maxStretch > 1.001, `the half key strains edges: ${posed.strain.maxStretch}`);
+    assert.equal(posed.strain.flippedFaces, 0);
+    assert.equal(posed.strain.degenerateFaces, 0);
+    // A turn inside the hinge range passes and reports the same anchor identity.
+    const inside = rigged.check({
+        pose: {
+            joints: [
+                { name: 'root', head: [0, 0, 0], tail: [0, 100, 0], up: [0, 0, 1], hinge: { axis: [0, 0, 1], low: -10, high: 10 } },
+                { name: 'child', parent: 'root', head: [0, 100, 0], tail: [0, 200, 0], up: [0, 0, 1] },
+            ],
+            rotations: [{ joint: 'root', axis: [0, 0, 1], degrees: 5 }],
+        },
+        anchors,
+    });
+    assert.equal(inside.ok, true);
+    assert.deepEqual(inside.limits, []);
+    assert.ok(inside.anchors[0].displacementMm > 0.1);
+    assert.throws(() => rigged.check({ clip: { name: 'wave', frame: 12 }, pose: { joints: [] } }), /not both/);
+    assert.throws(() => rigged.check({ anchors: [{ name: 'x', object: 'ghost', vertex: 0 }] }), /missing placement/);
+});
+
 test('assign-material fills a face selection and reports the faces', () => {
     const document = crate();
     const { document: withSlot } = document.edit([{ kind: 'add-material', name: 'brass', color: '#cc9933' }]);

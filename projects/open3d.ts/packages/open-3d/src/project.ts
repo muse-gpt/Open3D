@@ -11,7 +11,7 @@
  * only, so a re-opened project starts with an empty undo branch.
  */
 import { ModelDocument } from './document.js';
-import type { Command, CommandResult, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
+import type { CheckReport, CheckRequest, Command, CommandResult, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
 import { native } from './native.js';
 
 /** What one accepted batch changed, by stable id. */
@@ -94,6 +94,11 @@ export class Project {
     /** Evaluates the current revision at one instant; the project stays editable. */
     evaluate(options: EvaluateRequest = {}): Evaluation {
         return this.current().evaluate(options);
+    }
+
+    /** Runs the health check on the current revision; the project stays editable. */
+    check(options: CheckRequest = {}): CheckReport {
+        return this.current().check(options);
     }
 
     /**

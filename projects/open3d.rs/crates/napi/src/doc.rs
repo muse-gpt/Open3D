@@ -372,6 +372,38 @@ fn matrix_columns(transform: &Affine3) -> Vec<f32> {
     out
 }
 
+/// Checks the document at rest and at one evaluated instant, answering a report.
+///
+/// The report carries topology, weights, morphs, rest-pose binding error, hinge
+/// limit violations, edge strain, flipped or collapsed faces and tracked anchor
+/// displacements. `findings` lists every problem; only `error` findings make
+/// `ok` false.
+pub fn check(document: &str, request: &str) -> Result<String, Error> {
+    let document = decode_document(document)?;
+    let request: CheckRequest = decode_request(request)?;
+    let state = match (&request.pose, &request.clip) {
+        (Some(_), Some(_)) => return Err(Error::invalid_input("check takes a pose or a clip, not both")),
+        (Some(pose), None) => {
+            let (skeleton, solved) = crate::rig::posed(&pose.skeleton, pose.clamp)?;
+            media_mesh::EvaluatedState {
+                skeleton: Some(skeleton),
+                pose: solved,
+                object_offsets: BTreeMap::new(),
+                morph_weights: BTreeMap::new(),
+            }
+        }
+        (None, Some(clip)) => document.evaluate_clip(&clip.name, clip.frame)?,
+        (None, None) => {
+            let skeleton = document.skeleton().cloned();
+            let pose = skeleton.as_ref().map_or_else(media_rig::Pose::default, media_rig::Pose::rest);
+            media_mesh::EvaluatedState { skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }
+        }
+    };
+    let tolerance = request.rest_tolerance_mm.unwrap_or(0.01);
+    let report = media_mesh::check_document(&document, &state, &request.anchors, tolerance)?;
+    serde_json::to_string(&report).map_err(|error| Error::invalid_input(format!("check: {error}")))
+}
+
 /// Writes the visible scene as one binary glTF and answers `{ bytes, glb }`.
 ///
 /// The file is self-contained: one JSON chunk, one binary chunk and positions in
@@ -1565,6 +1597,21 @@ struct EvaluateRequest {
     /// Frames per second used for `timeSeconds`; defaults to 24.
     #[serde(default)]
     fps: Option<f32>,
+}
+
+/// One health-check request: a pose, a stored clip or rest, plus anchors.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckRequest {
+    #[serde(default)]
+    pose: Option<RenderPose>,
+    #[serde(default)]
+    clip: Option<RenderClip>,
+    #[serde(default)]
+    anchors: Vec<media_mesh::AnchorSpec>,
+    /// Allowed rest-pose binding drift in millimetres; defaults to 0.01.
+    #[serde(default)]
+    rest_tolerance_mm: Option<f32>,
 }
 
 fn clamping() -> bool {
