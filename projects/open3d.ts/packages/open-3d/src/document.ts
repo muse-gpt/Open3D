@@ -250,6 +250,7 @@ export type Command =
           readonly slot: number;
           readonly tolerance?: number;
       }
+    | { readonly kind: 'override-material'; readonly object: number; readonly slot: number; readonly material?: number | null }
     | { readonly kind: 'select-faces'; readonly definition: number; readonly by: FaceSelection }
     | { readonly kind: 'group-faces'; readonly definition: number; readonly name: string; readonly by: FaceSelection }
     | { readonly kind: 'ungroup-faces'; readonly definition: number; readonly name: string }
@@ -297,6 +298,14 @@ export interface MaterialResult {
     readonly face?: number;
     /** Every face the assignment reached, in ascending id order. */
     readonly faces?: readonly number[];
+}
+
+/** One placement's material override after it was set or cleared. */
+export interface MaterialOverrideResult {
+    readonly object: number;
+    readonly slot: number;
+    /** Effective target slot, or `null` when the override was cleared. */
+    readonly material: number | null;
 }
 
 /** A definition was chamfered along the edges it named. */
@@ -655,6 +664,7 @@ export type CommandResult =
     | DefinitionResult
     | ObjectResult
     | MaterialResult
+    | MaterialOverrideResult
     | SelectionResult
     | BevelResult
     | WorldPointResult
@@ -741,6 +751,8 @@ export interface DocumentObjectSummary {
     readonly name: string;
     readonly definition: number;
     readonly visible: boolean;
+    /** Per-placement material slot overrides, in ascending source slot order. */
+    readonly materialOverrides: readonly { readonly slot: number; readonly material: number }[];
     readonly worldBounds: Bounds;
 }
 

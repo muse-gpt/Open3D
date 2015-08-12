@@ -515,6 +515,48 @@ fn a_health_check_reports_rest_error_strain_and_anchor_slide() {
 }
 
 #[test]
+fn a_placement_material_override_survives_summary_render_and_glb() {
+    let document = boxed();
+    let (document, _) = run(
+        &document,
+        r##"[
+            {"kind":"place","name":"crate-a","definition":0},
+            {"kind":"place","name":"crate-b","definition":0,"transform":{"translation":[300,0,0]}},
+            {"kind":"add-material","name":"ember","color":"#ff0000"}
+        ]"##,
+    );
+    let (overridden, results) = run(&document, r#"[{"kind":"override-material","object":1,"slot":0,"material":1}]"#);
+    assert_eq!(results[0]["material"].as_u64(), Some(1));
+    let summary_json: Value = serde_json::from_str(&summary(&overridden).expect("summary")).expect("json");
+    assert_eq!(summary_json["objects"][0]["materialOverrides"], serde_json::json!([]));
+    assert_eq!(summary_json["objects"][1]["materialOverrides"], serde_json::json!([{"slot":0,"material":1}]));
+    let camera = serde_json::json!({
+        "eye": [150, 0, 5000], "target": [150, 0, 0],
+        "projection": { "kind": "orthographic", "verticalSize": 200 }
+    });
+    let with_override: Value = serde_json::from_str(
+        &render(&overridden, &serde_json::json!({ "camera": camera, "width": 128, "height": 64, "passes": ["material"] }).to_string())
+            .expect("a render"),
+    )
+    .expect("json");
+    let cleared = apply(&overridden, r#"[{"kind":"override-material","object":1,"slot":0}]"#, None).expect("clear");
+    let cleared: Value = serde_json::from_str(&cleared).expect("json");
+    let without: Value = serde_json::from_str(
+        &render(&cleared["document"].to_string(), &serde_json::json!({ "camera": camera, "width": 128, "height": 64, "passes": ["material"] }).to_string())
+            .expect("a render"),
+    )
+    .expect("json");
+    assert_ne!(with_override["images"]["material"], without["images"]["material"], "the override paints only one placement");
+    let glb: Value = serde_json::from_str(&export_glb(&overridden, "{}").expect("a glb")).expect("json");
+    let bytes = media_mesh::base64::decode(glb["glb"].as_str().expect("payload")).expect("decode");
+    let json_len = u32::from_le_bytes(bytes[12..16].try_into().expect("length")) as usize;
+    let header: Value = serde_json::from_slice(&bytes[20..20 + json_len]).expect("json chunk");
+    assert_eq!(header["meshes"].as_array().map(Vec::len), Some(2), "the override gets a material variant mesh");
+    let error = apply(&overridden, r#"[{"kind":"override-material","object":1,"slot":0,"material":9}]"#, None).expect_err("no such slot");
+    assert!(error.message.contains("material slot 9"), "{}", error.message);
+}
+
+#[test]
 fn a_stored_clip_exports_as_a_valid_glb_animation() {
     let document = staged_document();
     let answer: Value =
