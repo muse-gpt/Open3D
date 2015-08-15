@@ -12,6 +12,8 @@
  */
 import { ModelDocument } from './document.js';
 import type { CheckReport, CheckRequest, Command, CommandResult, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
+import { modelInspect, modelInstances, modelPlace } from './model.js';
+import type { ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions } from './model.js';
 import { native } from './native.js';
 
 /** What one accepted batch changed, by stable id. */
@@ -99,6 +101,34 @@ export class Project {
     /** Runs the health check on the current revision; the project stays editable. */
     check(options: CheckRequest = {}): CheckReport {
         return this.current().check(options);
+    }
+
+    /** Places a reusable model module into the current revision. */
+    placeModel<P extends ModelParams>(definition: ModelDef<P>, options: ModelPlaceOptions<P> = {}): ModelInstanceRef {
+        return modelPlace(this, definition, options);
+    }
+
+    /** Looks up a placed module instance by its stable key path. */
+    inspectModel(path: string): ModelInstanceRef | undefined {
+        return modelInspect(this, path);
+    }
+
+    /** Lists every module instance placed in this project, in placement order. */
+    models(): readonly ModelInstanceRef[] {
+        return modelInstances(this);
+    }
+
+    /** Namespace-shaped view of the module authoring actions. */
+    get model(): {
+        place<P extends ModelParams>(definition: ModelDef<P>, options?: ModelPlaceOptions<P>): ModelInstanceRef;
+        inspect(path: string): ModelInstanceRef | undefined;
+        list(): readonly ModelInstanceRef[];
+    } {
+        return {
+            place: <P extends ModelParams>(definition: ModelDef<P>, options: ModelPlaceOptions<P> = {}) => modelPlace(this, definition, options),
+            inspect: (path: string) => modelInspect(this, path),
+            list: () => modelInstances(this),
+        };
     }
 
     /**

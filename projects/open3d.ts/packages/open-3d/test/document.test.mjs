@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inflateSync } from 'node:zlib';
 
-import { ModelDocument, createDocument } from '../dist/index.js';
+import { ModelDocument, Project, createDocument, defineModel, param } from '../dist/index.js';
 
 /** A document with one 100 mm crate placed at the origin. */
 function crate() {
@@ -1372,6 +1372,60 @@ test('an instance material override repaints only that placement in views and GL
         }
     }
     assert.ok(colored.length > 20, 'the rotated ember crate is painted in the pose render');
+});
+
+test('a model module places namespaced geometry and nested modules at ports', () => {
+    const Horn = defineModel({
+        key: 'creatures/horn',
+        params: { length: param.length({ default: 60, min: 10, max: 200 }) },
+        build(m, p) {
+            m.edit([
+                { kind: 'add-boxy', name: 'horn', size: [10, p.length, 10] },
+                { kind: 'place', name: 'horn', definition: 0, transform: { translation: [0, p.length / 2, 0] } },
+            ]);
+            return { ports: { tip: { point: [0, p.length, 0] } } };
+        },
+    });
+    const Character = defineModel({
+        key: 'characters/demo',
+        params: { scale: param.scalar({ default: 1, min: 0.1, max: 10 }) },
+        build(m, p) {
+            m.edit([
+                { kind: 'add-boxy', name: 'body', size: [100, 200, 100] },
+                { kind: 'place', name: 'body', definition: 0, transform: { translation: [0, 100 * p.scale, 0] } },
+            ]);
+            const base = m.port([0, 200 * p.scale, 0], { rotation: [0, 0, Math.sin(Math.PI / 4), Math.cos(Math.PI / 4)] });
+            const left = m.place(Horn, { key: 'horn.L', params: { length: 80 }, at: base, local: { translation: [40, 0, 0] } });
+            m.place(Horn, { key: 'horn.R', params: { length: 60 }, at: base, local: { translation: [-40, 0, 0] } });
+            return { ports: { leftTip: left.ports.tip } };
+        },
+    });
+    const project = Project.create();
+    const hero = project.model.place(Character, { key: 'hero', params: { scale: 2 } });
+    assert.equal(hero.path, 'hero');
+    assert.equal(hero.definitionKey, 'characters/demo');
+    assert.deepEqual(hero.params, { scale: 2 });
+    assert.equal(hero.objects.length, 3, 'one body and two horn placements');
+    assert.equal(project.models().length, 3, 'the registry tracks the root and both nested modules');
+    assert.equal(project.model.inspect('hero/horn.L').definitionKey, 'creatures/horn');
+    assert.deepEqual(project.inspectModel('hero/horn.R').params, { length: 60 });
+    const summary = project.current().summary();
+    assert.deepEqual(summary.objects.map((object) => object.name), ['hero/body', 'hero/horn.L/horn', 'hero/horn.R/horn']);
+    const bounds = (name) => summary.objects.find((object) => object.name === name).worldBounds;
+    const body = bounds('hero/body');
+    assert.deepEqual(body, { min: [-50, 100, -50], max: [50, 300, 50] }, 'scale two places the body at y = 200');
+    const left = bounds('hero/horn.L/horn');
+    const right = bounds('hero/horn.R/horn');
+    assert.ok(left.max[0] - left.min[0] > right.max[0] - right.min[0] + 10, 'the longer horn is longer along the port-turned axis');
+    assert.ok(left.max[1] > 350 && right.max[1] > 350, `horns attach above the body: ${left.max} ${right.max}`);
+    assert.ok(hero.ports.leftTip.point[1] > 400, `returned ports live in host space: ${hero.ports.leftTip.point}`);
+    // Validation and duplicate paths refuse without moving the project revision.
+    const revision = project.revision;
+    assert.throws(() => project.model.place(Character, { key: 'hero' }), /already exists/);
+    assert.throws(() => project.placeModel(Horn, { params: { length: 999 } }), /above 200/);
+    assert.throws(() => project.placeModel(Horn, { params: { bogus: 1 } }), /unknown parameter/);
+    assert.equal(project.revision, revision, 'a refused placement leaves the revision alone');
+    assert.equal(project.edit([{ kind: 'add-material', name: 'x', color: '#fff' }]).document.revision, revision + 1, 'the project keeps editing after refusals');
 });
 
 test('assign-material fills a face selection and reports the faces', () => {

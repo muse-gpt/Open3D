@@ -110,6 +110,19 @@ export type {
     WeightKey,
 } from './rig.js';
 export { deformSkin, poseSkeleton, sampleClip, solveTwoBone } from './rig.js';
+export type {
+    ModelBuildOutput,
+    ModelContext,
+    ModelDef,
+    ModelInstanceRef,
+    ModelParamSpec,
+    ModelParams,
+    ModelPlaceOptions,
+    ModelPort,
+    ModelSpecification,
+    ParamValues,
+} from './model.js';
+export { defineModel, modelInspect, modelInstances, modelPlace, param } from './model.js';
 
 /** Version of the addon that answered, for host compatibility gates. */
 export function version(): string {
