@@ -20,14 +20,18 @@ export type {
     AnchorSpec,
     BevelResult,
     Bounds,
+    ChangeSet,
     CheckFinding,
     CheckReport,
     CheckRequest,
+    ClipChange,
     ClipRemoveResult,
     ClipResult,
     Command,
     CommandResult,
     Commit,
+    DefinitionChange,
+    DefinitionChangeReason,
     DefinitionResult,
     DiagnoseReport,
     DiagnoseRequest,
@@ -44,7 +48,9 @@ export type {
     ExportRequest,
     FaceSelection,
     GlbOptions,
+    IdDelta,
     LimitCheck,
+    MaterialChange,
     MaterialOverrideResult,
     MaterialResult,
     MeshDiagnosis,
@@ -53,10 +59,15 @@ export type {
     ModifierResult,
     Morph,
     MorphCheck,
+    ObjectChange,
+    ObjectChangeReason,
     ObjectResult,
+    PresenceChange,
     RestCheck,
     StrainCheck,
+    TextureChange,
     TopologyCheck,
+    TopologyDelta,
     WeightsCheck,
     Projection,
     Quaternion,
@@ -78,7 +89,7 @@ export type {
     WorldPointResult,
 } from './document.js';
 export { ModelDocument, RenderImage, createDocument } from './document.js';
-export type { ChangeSet, ProjectCommit, Snapshot } from './project.js';
+export type { ProjectCommit, Snapshot } from './project.js';
 export { Project } from './project.js';
 export type {
     Clip,

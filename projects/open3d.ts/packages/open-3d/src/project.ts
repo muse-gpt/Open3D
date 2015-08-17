@@ -11,25 +11,18 @@
  * only, so a re-opened project starts with an empty undo branch.
  */
 import { ModelDocument } from './document.js';
-import type { CheckReport, CheckRequest, Command, CommandResult, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
+import type { ChangeSet, CheckReport, CheckRequest, Command, CommandResult, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
 import { modelInspect, modelInstances, modelPlace } from './model.js';
 import type { ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions } from './model.js';
 import { native } from './native.js';
 
-/** What one accepted batch changed, by stable id. */
-export interface ChangeSet {
-    /** Definitions that appeared, or whose preview moved. */
-    readonly definitions: readonly number[];
-    /** Placements that appeared. */
-    readonly objects: readonly number[];
-}
-
-/** The outcome of one accepted batch. */
+/** The outcome of one accepted batch, or of one undo or redo step. */
 export interface ProjectCommit {
     readonly document: ModelDocument;
     readonly results: readonly CommandResult[];
-    /** Revision the batch produced. */
+    /** Revision the step produced. */
     readonly revision: number;
+    /** The full invalidation set relative to the previous revision. */
     readonly changed: ChangeSet;
 }
 
@@ -140,39 +133,45 @@ export class Project {
      */
     edit(commands: readonly Command[], options: EditOptions = {}): ProjectCommit {
         this.ensureOpen();
+        if (options.signal?.aborted) {
+            throw new Error('cancelled: the edit was aborted before it started');
+        }
         const base = options.base ?? this.document.revision;
         this.ensureBase(base);
-        const before = this.document.summary();
-        const { document, results } = this.document.edit(commands, { base });
+        const { document, results, changed } = this.document.edit(commands, { base });
         this.document = document;
         this.history.length = this.cursor + 1;
         this.history.push(document);
         this.cursor = this.history.length - 1;
-        return { document, results, revision: document.revision, changed: diff(before, document.summary()) };
+        return { document, results, revision: document.revision, changed };
     }
 
-    /** Steps back one accepted batch and claims a newer revision. */
-    undo(base?: number): number {
+    /**
+     * Steps back one accepted batch and claims a newer revision.
+     *
+     * The answer carries the change set between the state being left and the
+     * restored one, computed the same way as a forward edit, so a host can
+     * refresh only what the undo moved.
+     */
+    undo(base?: number): ProjectCommit {
         this.ensureOpen();
         this.ensureBase(base);
         if (this.cursor === 0) {
             throw new Error('invalid_input: there is no batch to undo');
         }
         this.cursor -= 1;
-        this.restore(this.cursor);
-        return this.document.revision;
+        return this.restore(this.cursor);
     }
 
     /** Steps forward one undone batch and claims a newer revision. */
-    redo(base?: number): number {
+    redo(base?: number): ProjectCommit {
         this.ensureOpen();
         this.ensureBase(base);
         if (this.cursor + 1 >= this.history.length) {
             throw new Error('invalid_input: there is no undone batch to redo');
         }
         this.cursor += 1;
-        this.restore(this.cursor);
-        return this.document.revision;
+        return this.restore(this.cursor);
     }
 
     /** Pins the current revision; the project may keep editing afterwards. */
@@ -208,11 +207,14 @@ export class Project {
         this.history.length = 0;
     }
 
-    private restore(index: number): void {
+    private restore(index: number): ProjectCommit {
         const target = this.history[index];
         const revision = this.document.revision + 1;
         const text = native.docStamp(target.text, JSON.stringify({ revision }));
-        this.document = ModelDocument.open(text);
+        const previous = this.document;
+        const restored = ModelDocument.open(text);
+        this.document = restored;
+        return { document: restored, results: [], revision: restored.revision, changed: restored.changesSince(previous) };
     }
 
     private ensureBase(base: number | undefined): void {
@@ -226,14 +228,4 @@ export class Project {
             throw new Error('closed: the project was closed');
         }
     }
-}
-
-/** What one batch changed, read from the two summaries. */
-function diff(before: ReturnType<ModelDocument['summary']>, after: ReturnType<ModelDocument['summary']>): ChangeSet {
-    const previews = new Map(before.previews.map((preview) => [preview.definition, JSON.stringify(preview)]));
-    const definitions = after.previews
-        .filter((preview) => previews.get(preview.definition) !== JSON.stringify(preview))
-        .map((preview) => preview.definition);
-    const objects = new Set(before.objects.map((object) => object.id));
-    return { definitions, objects: after.objects.filter((object) => !objects.has(object.id)).map((object) => object.id) };
 }

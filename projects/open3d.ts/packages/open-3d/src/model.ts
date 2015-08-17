@@ -397,7 +397,7 @@ function runModel<P extends ModelParams>(
             // come from place), in host space.
             for (const host of definitionsInBatch) if (!outputDefinitions.includes(host)) outputDefinitions.push(host);
             for (const host of objectsInBatch) if (!outputObjects.includes(host)) outputObjects.push(host);
-            return { document: commit.document, results };
+            return { document: commit.document, results, changed: commit.changed };
         },
         port(point, options = {}) {
             return {
