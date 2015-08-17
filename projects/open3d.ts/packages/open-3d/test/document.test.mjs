@@ -1353,7 +1353,7 @@ test('an instance material override repaints only that placement in views and GL
         { kind: 'add-material', name: 'ember', color: '#ff0000' },
     ]).document;
     const { document: overridden, results } = placed.edit([{ kind: 'override-material', object: 1, slot: 0, material: 1 }]);
-    assert.deepEqual(results[0], { object: 1, slot: 0, material: 1 });
+    assert.deepEqual(results[0], { kind: 'override-material', object: 1, slot: 0, material: 1 });
     assert.deepEqual(overridden.summary().objects[0].materialOverrides, []);
     assert.deepEqual(overridden.summary().objects[1].materialOverrides, [{ slot: 0, material: 1 }]);
     const camera = { eye: [150, 0, 5000], target: [150, 0, 0], projection: { kind: 'orthographic', verticalSize: 200 } };
@@ -1369,7 +1369,7 @@ test('an instance material override repaints only that placement in views and GL
     assert.deepEqual(ids.pixel(112, 32).slice(0, 3), objectIdColor(1));
     // Clearing the override restores the shared grey material.
     const cleared = overridden.edit([{ kind: 'override-material', object: 1, slot: 0 }]);
-    assert.deepEqual(cleared.results[0], { object: 1, slot: 0, material: null });
+    assert.deepEqual(cleared.results[0], { kind: 'override-material', object: 1, slot: 0, material: null });
     const grey = decodePng(cleared.document.render({ camera, width: 128, height: 64, passes: ['material'] }).png('material'));
     const restored = grey.pixel(112, 32);
     assert.ok(Math.abs(restored[0] - restored[1]) < 20 && Math.abs(restored[1] - restored[2]) < 20, `the override is cleared: ${restored}`);
