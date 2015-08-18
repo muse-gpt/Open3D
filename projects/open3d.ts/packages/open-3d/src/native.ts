@@ -57,6 +57,14 @@ export interface NativeBinding {
     docCheck(document: string, request?: string): string;
     /** Writes the visible scene as one binary glTF; answers `{ bytes, glb }`. */
     docExportGlb(document: string, request?: string): string;
+    /** Opens the desktop workbench window; the options are JSON text. */
+    openGui(options: string): string;
+    /** Pumps one batch of window messages; false once the window is gone. */
+    pumpEvents(): boolean;
+    /** Closes the workbench window and releases its session. */
+    closeGui(): void;
+    /** Whether a workbench window is currently open. */
+    isGuiOpen(): boolean;
     /** Poses a declared skeleton; answers `{ joints }` as JSON text. */
     rigPose(request: string): string;
     /** Deforms local positions under a declared pose; answers `{ positions }`. */

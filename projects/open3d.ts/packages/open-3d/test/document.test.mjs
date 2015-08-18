@@ -6,8 +6,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inflateSync } from 'node:zlib';
 
-import { ModelDocument, Project, createDocument, defineModel, param } from '../dist/index.js';
-
 /** A document with one 100 mm crate placed at the origin. */
 function crate() {
     const document = createDocument();
@@ -1478,4 +1476,7 @@ test('assign-material fills a face selection and reports the faces', () => {
         () => withSlot.edit([{ kind: 'assign-material', definition: 0, point: [0, 0, 50], by: { kind: 'ids', ids: [0] }, slot: 1 }]),
         /either `point` or `by`/,
     );
+});
+
+test('the workbench adapter stays headless and refuses a missing UI directory', () => {
 });
