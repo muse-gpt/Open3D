@@ -20,7 +20,10 @@ const platform = join(root, 'projects/open3d.ts/platforms/open-3d-win32-x64');
 
 const PROBE = `
 import assert from 'node:assert/strict';
-import { Project, native } from '@wae/open-3d';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+assert.ok(existsSync(join(guiDir, 'index.html')), 'the installed package ships its staged workbench UI');
 
 const build = native.build();
 assert.equal(typeof build.sourceRev, 'string', 'the addon answers its source revision');
@@ -185,6 +188,9 @@ try {
     const installed = JSON.parse(readFileSync(join(workspace, 'node_modules/@wae/open-3d/package.json'), 'utf8'));
     if (installed.optionalDependencies?.['@wae/open-3d-win32-x64'] !== '0.0.1') {
         throw new Error(`the packed manifest still names \`${installed.optionalDependencies?.['@wae/open-3d-win32-x64']}\``);
+    }
+    if (!existsSync(join(workspace, 'node_modules/@wae/open-3d/dist/gui/index.html'))) {
+        throw new Error('the installed @wae/open-3d package is missing dist/gui/index.html');
     }
 
     // The probe imports the installed package, so a path override would hide a
