@@ -111,13 +111,13 @@ export default defineModel({
             { y: 94, rx: 62, rz: 61, zc: -4 },
             { y: 114, rx: 22, rz: 22, zc: -4 },
         ];
-        const sampled = sampleProfile(profileKeys, 35).map((row) => ({
+        const sampled = sampleProfile(profileKeys, 49).map((row) => ({
             y: row.y < 0 ? row.y * chin : row.y,
             rx: row.rx * fw,
             rz: row.rz,
             zc: row.zc,
         }));
-        const positiveAngles = Array.from({ length: 35 }, (_, index) => Math.PI * Math.pow(index / 34, 1.22));
+        const positiveAngles = Array.from({ length: 49 }, (_, index) => Math.PI * Math.pow(index / 48, 1.22));
         const angles = [...positiveAngles, ...positiveAngles.slice(1, -1).reverse().map((angle) => -angle)];
         const columns = angles.length;
 
@@ -200,13 +200,16 @@ export default defineModel({
         }
 
         // --- eyeballs and eyelids -------------------------------------------
-        const eyeCentre = (side: number): V3 => [side * eyeX, eyeY, 60];
+        // Eyes sit shallow in the sockets: the eyeball is a flattened dome so
+        // the face reads as a stylised anime face instead of goggle spheres.
+        const eyeCentre = (side: number): V3 => [side * eyeX, eyeY, 63];
         const eyeRadius = 21.5 * eyeScale;
-        const eyeL = ellipsoid(eyeCentre(1), eyeRadius, eyeRadius * 0.94, eyeRadius * 0.9, 12, 20);
-        const eyeR = ellipsoid(eyeCentre(-1), eyeRadius, eyeRadius * 0.94, eyeRadius * 0.9, 12, 20);
-        /** A clean raised spherical cap on the eyeball: iris or pupil disc. */
-        const sphericalCap = (centre: V3, radius: number, coneAngle: number, rings = 3, segments = 22): SurfaceMesh => {
-            const positions: V3[] = [[centre[0], centre[1], centre[2] + radius]];
+        const eyeDepth = 0.42;
+        const eyeL = ellipsoid(eyeCentre(1), eyeRadius, eyeRadius * 0.94, eyeRadius * eyeDepth, 14, 26);
+        const eyeR = ellipsoid(eyeCentre(-1), eyeRadius, eyeRadius * 0.94, eyeRadius * eyeDepth, 14, 26);
+        /** A clean raised cap on the flattened eyeball: iris or pupil disc. */
+        const sphericalCap = (centre: V3, radius: number, coneAngle: number, rings = 3, segments = 26): SurfaceMesh => {
+            const positions: V3[] = [[centre[0], centre[1], centre[2] + radius * eyeDepth]];
             for (let ring = 1; ring <= rings; ring += 1) {
                 const phi = (coneAngle * ring) / rings;
                 for (let segment = 0; segment < segments; segment += 1) {
@@ -214,7 +217,7 @@ export default defineModel({
                     positions.push([
                         centre[0] + radius * Math.sin(phi) * Math.cos(theta),
                         centre[1] + radius * Math.sin(phi) * Math.sin(theta),
-                        centre[2] + radius * Math.cos(phi),
+                        centre[2] + radius * eyeDepth * Math.cos(phi),
                     ]);
                 }
             }
@@ -242,8 +245,9 @@ export default defineModel({
             lashBlink: { vertex: number; offset: V3 }[];
         } => {
             const centre = eyeCentre(side);
-            const radiusOuter = eyeRadius + 3.2;
-            const radiusInner = eyeRadius + 0.6;
+            const radiusOuter = eyeRadius + 2.4;
+            const radiusInner = eyeRadius + 0.3;
+            const lidDepth = eyeDepth + 0.025;
             const thetaMax = 1.0;
             const columns = 15;
             const upperRowCount = 4;
@@ -263,7 +267,7 @@ export default defineModel({
                         points.push([
                             centre[0] + radius * Math.sin(theta) * Math.cos(elevation),
                             centre[1] + radius * Math.sin(elevation),
-                            centre[2] + radius * Math.cos(theta) * Math.cos(elevation),
+                            centre[2] + radius * Math.cos(theta) * Math.cos(elevation) * lidDepth,
                         ]);
                     }
                 }
@@ -295,11 +299,11 @@ export default defineModel({
             for (let column = 0; column < columns; column += 1) {
                 const theta = -thetaMax + (2 * thetaMax * column) / (columns - 1);
                 const elevation = upperEdge(theta) + 0.02;
-                const radius = radiusOuter + 1.1;
+                const radius = radiusOuter + 0.9;
                 lashPoints.push([
                     centre[0] + radius * Math.sin(theta) * Math.cos(elevation),
                     centre[1] + radius * Math.sin(elevation),
-                    centre[2] + radius * Math.cos(theta) * Math.cos(elevation),
+                    centre[2] + radius * Math.cos(theta) * Math.cos(elevation) * (lidDepth + 0.02),
                 ]);
             }
             const lashRadii = lashPoints.map((_, column) => {
@@ -341,13 +345,13 @@ export default defineModel({
         const ear = (side: number): SurfaceMesh =>
             tubeAlong(
                 [
-                    [side * 88 * fw, -14, -4],
-                    [side * 97 * fw, -2, -12],
-                    [side * 104 * fw, 12, -22],
-                    [side * 110 * fw, 28, -32],
+                    [side * 88 * fw, -18, -4],
+                    [side * 99 * fw, -4, -13],
+                    [side * 109 * fw, 12, -24],
+                    [side * 118 * fw, 32, -34],
                 ],
-                [12, 14.5, 9.5, 1.4],
-                { sides: 8, aspect: 0.3, up: [1, 0, 0] },
+                [15, 19, 12, 1.8],
+                { sides: 8, aspect: 0.32, up: [1, 0, 0] },
             );
         const earL = ear(1);
         const earR = ear(-1);
@@ -363,8 +367,8 @@ export default defineModel({
         ];
         for (const spec of capSpecs) {
             const ring: V3[] = [];
-            for (let index = 0; index < 26; index += 1) {
-                const angle = (Math.PI * 2 * index) / 26;
+            for (let index = 0; index < 40; index += 1) {
+                const angle = (Math.PI * 2 * index) / 40;
                 ring.push([Math.sin(angle) * spec.rx, spec.y, Math.cos(angle) * spec.rz + spec.zc]);
             }
             capRows.push(ring);
@@ -374,10 +378,12 @@ export default defineModel({
         const curtainAngles: number[] = [];
         for (let index = 0; index < 23; index += 1) curtainAngles.push(-1.9 + (3.8 * index) / 22);
         const curtainSpecs = [
-            { y: -104, rx: 82 * fw, rz: 88, zc: -9 },
-            { y: -66, rx: 96 * fw, rz: 103, zc: -9 },
-            { y: -22, rx: 103 * fw, rz: 109, zc: -9 },
-            { y: 22, rx: 104 * fw, rz: 110, zc: -9 },
+            { y: -168, rx: 96 * fw, rz: 80, zc: -16 },
+            { y: -138, rx: 104 * fw, rz: 90, zc: -14 },
+            { y: -100, rx: 108 * fw, rz: 98, zc: -12 },
+            { y: -62, rx: 108 * fw, rz: 104, zc: -10 },
+            { y: -20, rx: 105 * fw, rz: 110, zc: -9 },
+            { y: 24, rx: 104 * fw, rz: 110, zc: -9 },
             { y: 62, rx: 99 * fw, rz: 104, zc: -8 },
         ];
         const curtainGrid: V3[][] = curtainSpecs.map((row) =>
@@ -388,40 +394,40 @@ export default defineModel({
         const curtainMesh = { positions: curtainRaw.positions, faces: curtainRaw.faces.map((face) => [...face].reverse()) };
 
         const fringe: SurfaceMesh[] = [];
-        const bangCount = 8;
+        const bangCount = 11;
         for (let index = 0; index < bangCount; index += 1) {
             const t = index / (bangCount - 1);
             const bias = t - 0.5;
-            const xRoot = bias * 108 * fw;
-            const xTip = bias * 122 * fw + (index % 2 === 0 ? -3 : 4);
-            const drop = 48 + 10 * Math.pow(Math.abs(bias) * 2, 1.7) + (index === 3 || index === 4 ? 2 : 0);
+            const xRoot = bias * 112 * fw;
+            const xTip = bias * 124 * fw + (index % 2 === 0 ? -3 : 4);
+            const drop = 46 + 11 * Math.pow(Math.abs(bias) * 2, 1.7) + (Math.abs(bias) < 0.12 ? 2 : 0);
             fringe.push(
                 strand(
                     [xRoot * 0.9, 96, 62 + 16 * (1 - Math.abs(bias) * 2)],
                     [xRoot * 1.02, 84, 89 + 6 * (1 - Math.abs(bias) * 2)],
-                    [xTip * 0.99, 66, 98 + 2 * Math.cos(t * Math.PI)],
-                    [xTip, drop, 101 + 2 * Math.sin(index * 1.7)],
-                    { steps: 9, width: 13.0 + 3.0 * (1 - Math.abs(bias) * 2), thickness: 10.0, taperStart: 0.92, taperEnd: 0.10, up: [0, 0, 1] },
+                    [xTip * 0.99, 66, 99 + 2 * Math.cos(t * Math.PI)],
+                    [xTip, drop, 102 + 2 * Math.sin(index * 1.7)],
+                    { steps: 11, width: 15.5 + 3.5 * (1 - Math.abs(bias) * 2), thickness: 8.5, taperStart: 0.94, taperEnd: 0.10, up: [0, 0, 1] },
                 ),
             );
         }
         const sideLocks: SurfaceMesh[] = [];
         for (const side of [1, -1] as const) {
-            const longEnd = -214 * hairLength;
+            const longEnd = -172 * hairLength;
             sideLocks.push(
                 strand(
                     [side * 94 * fw, 68, 26],
                     [side * 104 * fw, 26, 56],
-                    [side * 100 * fw, -58, 62],
-                    [side * 84 * fw, longEnd, 26],
-                    { steps: 15, width: 19.0, thickness: 13.0, taperStart: 0.95, taperEnd: 0.14, up: [0, 0, 1] },
+                    [side * 101 * fw, -58, 64],
+                    [side * 88 * fw, longEnd, 34],
+                    { steps: 15, width: 27.0, thickness: 17.0, taperStart: 0.95, taperEnd: 0.30, up: [0, 0, 1] },
                 ),
                 strand(
                     [side * 88 * fw, 52, 6],
                     [side * 108 * fw, -6, 18],
-                    [side * 114 * fw, -82, 20],
-                    [side * 96 * fw, longEnd - 48 * hairLength, 2],
-                    { steps: 13, width: 16.0, thickness: 11.5, taperStart: 0.92, taperEnd: 0.12, up: [0, 0, 1] },
+                    [side * 113 * fw, -82, 20],
+                    [side * 100 * fw, longEnd - 24 * hairLength, 8],
+                    { steps: 13, width: 22.0, thickness: 15.0, taperStart: 0.92, taperEnd: 0.26, up: [0, 0, 1] },
                 ),
             );
         }
@@ -431,15 +437,15 @@ export default defineModel({
             const t = index / (backLockCount - 1);
             const bias = t - 0.5;
             const xRoot = bias * 108 * fw;
-            const xWave = bias * 160 * fw;
-            const tipY = (-186 - 66 * Math.sin(t * Math.PI)) * hairLength;
+            const xWave = bias * 150 * fw;
+            const tipY = (-146 - 44 * Math.sin(t * Math.PI)) * hairLength;
             backLocks.push(
                 strand(
                     [xRoot, 68, -96 - 10 * Math.cos(t * Math.PI)],
-                    [xWave * 1.02, -6, -110 - 8 * Math.sin(t * Math.PI)],
-                    [xWave * 1.18, -104 * hairLength, -104],
-                    [xWave * 1.24, tipY, -88 - 8 * Math.cos(t * Math.PI)],
-                    { steps: 13, width: 21 + 5 * Math.sin(t * Math.PI), thickness: 14, taperStart: 0.95, taperEnd: 0.05, up: [0, 0, 1] },
+                    [xWave * 1.02, -6, -112 - 8 * Math.sin(t * Math.PI)],
+                    [xWave * 1.14, -92 * hairLength, -106],
+                    [xWave * 1.18, tipY, -94 - 8 * Math.cos(t * Math.PI)],
+                    { steps: 13, width: 26 + 6 * Math.sin(t * Math.PI), thickness: 17, taperStart: 0.95, taperEnd: 0.16, up: [0, 0, 1] },
                 ),
             );
         }
