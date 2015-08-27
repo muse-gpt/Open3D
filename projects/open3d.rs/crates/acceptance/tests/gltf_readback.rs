@@ -466,3 +466,193 @@ fn an_independent_gltf_player_matches_joints_vertices_and_morphs_at_start_middle
     assert!(travel(&middle, &end) > 20.0, "the end frame moves on: {}", travel(&middle, &end));
     assert!(travel(&start, &end) > 40.0, "the hop actually displaces the mesh: {}", travel(&start, &end));
 }
+
+impl<'a> Player<'a> {
+    /// World-space vertices of an unskinned mesh node in millimetres.
+    fn rigid_vertices_mm(&self, node_index: usize, world: &[Mat4]) -> Vec<[f32; 3]> {
+        let node = &self.glb.json["nodes"][node_index];
+        let mesh = &self.glb.json["meshes"][node["mesh"].as_u64().expect("mesh") as usize];
+        let accessor = mesh["primitives"][0]["attributes"]["POSITION"].as_u64().expect("position") as usize;
+        let positions = self.glb.read_f32(accessor, 3);
+        (0..positions.len() / 3)
+            .map(|vertex| {
+                let point = transform_point(&world[node_index], [positions[vertex * 3], positions[vertex * 3 + 1], positions[vertex * 3 + 2]]);
+                [point[0] * 1000.0, point[1] * 1000.0, point[2] * 1000.0]
+            })
+            .collect()
+    }
+}
+
+/// A windowed single-lid blink with rotation, root lift, a textured lid and a
+/// rigid prop: the glTF player samples the clip's own frames while the SDK maps
+/// project frames through the clip window, and every source vertex, morph and
+/// image must arrive without loss.
+#[test]
+fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
+    let weights = r#"[{"vertex":0,"influences":[{"joint":0,"weight":1}]},{"vertex":1,"influences":[{"joint":0,"weight":1}]},{"vertex":2,"influences":[{"joint":0,"weight":1}]},{"vertex":3,"influences":[{"joint":0,"weight":1}]},{"vertex":4,"influences":[{"joint":0,"weight":1}]},{"vertex":5,"influences":[{"joint":0,"weight":1}]},{"vertex":6,"influences":[{"joint":0,"weight":1}]},{"vertex":7,"influences":[{"joint":0,"weight":1}]}]"#;
+    let blink = r#"[{"vertex":0,"offset":[0,-10,0]},{"vertex":1,"offset":[0,-10,0]},{"vertex":2,"offset":[0,-10,0]},{"vertex":3,"offset":[0,-10,0]},{"vertex":4,"offset":[0,-10,0]},{"vertex":5,"offset":[0,-10,0]},{"vertex":6,"offset":[0,-10,0]},{"vertex":7,"offset":[0,-10,0]}]"#;
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let commands = format!(
+        r##"[
+            {{"kind":"add-boxy","name":"body","size":[100,100,100]}},
+            {{"kind":"place","name":"body","definition":0,"transform":{{"translation":[200,0,0],"rotation":[0.258819,0,0,0.965926]}}}},
+            {{"kind":"add-boxy","name":"lid.L","size":[20,8,4]}},
+            {{"kind":"place","name":"lid.L","definition":1,"transform":{{"translation":[220,24,52]}}}},
+            {{"kind":"add-boxy","name":"lid.R","size":[20,8,4]}},
+            {{"kind":"place","name":"lid.R","definition":2,"transform":{{"translation":[180,24,52]}}}},
+            {{"kind":"add-boxy","name":"prop","size":[10,10,10]}},
+            {{"kind":"place","name":"prop","definition":3,"transform":{{"translation":[0,80,0]}}}},
+            {{"kind":"mark-seams","definition":1,"edgesOf":{{"kind":"group","name":"+y"}}}},
+            {{"kind":"unwrap","definition":1,"resolution":64}},
+            {{"kind":"add-material","name":"paint","color":"#cc9933"}},
+            {{"kind":"texture-add","name":"swatch","mediaType":"image/png","data":"{png}"}},
+            {{"kind":"texture-assign","slot":1,"texture":0}},
+            {{"kind":"assign-material","definition":1,"by":{{"kind":"bounds","min":[-100,-100,-100],"max":[100,100,100]}},"slot":1}},
+            {{"kind":"skeleton-set","joints":[{{"name":"root","head":[0,0,0],"tail":[0,100,0],"up":[0,0,1]}}]}},
+            {{"kind":"set-weights","definition":0,"weights":{weights}}},
+            {{"kind":"set-weights","definition":1,"weights":{weights}}},
+            {{"kind":"set-weights","definition":2,"weights":{weights}}},
+            {{"kind":"morph-add","definition":1,"morph":{{"name":"blink","weight":0,"offsets":{blink}}}}},
+            {{"kind":"morph-add","definition":2,"morph":{{"name":"blink","weight":0,"offsets":{blink}}}}},
+            {{"kind":"clip-add","clip":{{
+                "name":"wink","length":8,"loopMode":"once","window":{{"start":12,"len":8,"loopMode":"once"}},
+                "tracks":[{{"joint":"root","keys":[{{"at":0,"axis":[0,0,1],"degrees":0}},{{"at":8,"axis":[0,0,1],"degrees":40}}]}}],
+                "translations":[{{"joint":"root","keys":[{{"at":0,"offset":[0,0,0]}},{{"at":8,"offset":[0,0,30]}}]}}],
+                "morphs":[{{"definition":1,"morph":"blink","keys":[{{"at":0,"weight":0}},{{"at":8,"weight":1}}]}}]
+            }}}}
+        ]"##
+    );
+    let empty = new_document().expect("new");
+    let envelope: Value = serde_json::from_str(&apply(&empty, &commands, None).expect("a fixture")).expect("json");
+    let document = envelope["document"].to_string();
+    let answer: Value = serde_json::from_str(&export_glb(&document, r#"{"clips":["wink"],"fps":24}"#).expect("a glb")).expect("json");
+    let bytes = decode_base64(answer["glb"].as_str().expect("payload"));
+    let glb = Glb::parse(&bytes);
+
+    // The file carries the animation, one image and a textured material.
+    assert_eq!(glb.json["animations"].as_array().map(Vec::len), Some(1));
+    assert_eq!(glb.json["images"].as_array().map(Vec::len), Some(1), "the swatch travels inside the GLB");
+    let image = &glb.json["images"][0];
+    let view = &glb.json["bufferViews"][image["bufferView"].as_u64().expect("image view") as usize];
+    let start = view["byteOffset"].as_u64().unwrap_or(0) as usize;
+    let length = view["byteLength"].as_u64().expect("image length") as usize;
+    assert_eq!(&glb.bin[start..start + 8], &[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'], "the embedded image is the PNG swatch");
+    let textured = glb.json["materials"]
+        .as_array()
+        .expect("materials")
+        .iter()
+        .any(|material| material["pbrMetallicRoughness"]["baseColorTexture"].is_object());
+    assert!(textured, "a material keeps its base colour texture");
+
+    // Time samples cover the clip's own frames at 24 fps; the project window is
+    // applied by the SDK, not baked into the file's time axis.
+    let animation = &glb.json["animations"][0];
+    assert_eq!(animation["name"], "wink");
+    let nodes = glb.json["nodes"].as_array().expect("nodes");
+    let node_by_name = |name: &str| nodes.iter().position(|node| node["name"] == name).unwrap_or_else(|| panic!("node `{name}` is in the file"));
+    let body = node_by_name("body");
+    let lid_l = node_by_name("lid.L");
+    let lid_r = node_by_name("lid.R");
+    let prop = node_by_name("prop");
+    assert!(nodes[lid_l].get("skin").is_some(), "the lids are skinned");
+    assert!(nodes[prop].get("skin").is_none(), "the rigid prop is not skinned");
+    let translation = animation["channels"]
+        .as_array()
+        .expect("channels")
+        .iter()
+        .find(|channel| channel["target"]["path"] == "translation")
+        .expect("a translation channel");
+    let sampler = &animation["samplers"][translation["sampler"].as_u64().expect("sampler") as usize];
+    let times = glb.read_f32(sampler["input"].as_u64().expect("input") as usize, 1);
+    assert_eq!(times.len(), 9, "frames 0 through 8");
+    close(times[0], 0.0, 1e-6, "first time sample");
+    close(times[8], 8.0 / 24.0, 1e-6, "last time sample");
+    let samples = glb.read_f32(sampler["output"].as_u64().expect("output") as usize, 3);
+    close(samples[8 * 3 + 2] - samples[2], 0.03, 1e-5, "root lift at the clip end in metres");
+
+    // Rigid prop: identical world vertices at every sample and equal to the SDK.
+    let rest_prop = {
+        let player = Player { glb: &glb, animation: Some(0), frame: 0 };
+        let world = player.world_matrices();
+        player.rigid_vertices_mm(prop, &world)
+    };
+    let mut missing: Vec<String> = Vec::new();
+    let mut mapped_corners = 0usize;
+    let mut source_vertices = 0usize;
+    for local in [0usize, 2, 4, 6, 7] {
+        let project_frame = 12 + local;
+        let player = Player { glb: &glb, animation: Some(0), frame: local };
+        let world = player.world_matrices();
+        let expected: Value = serde_json::from_str(
+            &evaluate(&document, &format!(r#"{{"clip":{{"name":"wink","frame":{project_frame}}},"fps":24}}"#)).expect("expected evaluation"),
+        )
+        .expect("json");
+        assert_eq!(expected["frame"].as_f64(), Some(project_frame as f64), "the SDK samples the project frame inside the window");
+        // The left lid's key follows the window while the right lid stays open.
+        let left_weight = player.morph_weights(lid_l, 1);
+        let right_weight = player.morph_weights(lid_r, 1);
+        close(left_weight[0], local as f32 / 8.0, 1e-4, "left lid blink weight");
+        assert_eq!(right_weight[0], 0.0, "the right lid stays open at local frame {local}");
+        let expected_morphs = expected["morphs"].as_array().expect("morphs");
+        let expected_left = expected_morphs
+            .iter()
+            .find(|morph| morph["definition"] == 1)
+            .and_then(|morph| morph["weight"].as_f64())
+            .expect("left lid weight");
+        close(left_weight[0], expected_left as f32, 1e-4, "glTF and SDK agree on the blink weight");
+        let expected_right = expected_morphs
+            .iter()
+            .find(|morph| morph["definition"] == 2)
+            .and_then(|morph| morph["weight"].as_f64())
+            .unwrap_or(0.0);
+        close(expected_right as f32, 0.0, 1e-6, "the SDK keeps the right lid closed at zero");
+        // Rigid prop stays put and matches the core vertices.
+        let prop_now = player.rigid_vertices_mm(prop, &world);
+        for (a, b) in rest_prop.iter().zip(prop_now.iter()) {
+            for axis in 0..3 {
+                close(b[axis], a[axis], 1e-3, "rigid prop vertex is unchanged by the clip");
+            }
+        }
+        let expected_objects = expected["objects"].as_array().expect("objects");
+        for name in ["body", "lid.L", "lid.R", "prop"] {
+            let node_index = node_by_name(name);
+            let object = expected_objects.iter().find(|object| object["name"] == name).unwrap_or_else(|| panic!("SDK object `{name}`"));
+            let positions = object["vertices"].as_array().expect("vertices");
+            let vertices = if nodes[node_index].get("skin").is_some() {
+                player.skinned_vertices_mm(node_index, &world)
+            }
+            else {
+                player.rigid_vertices_mm(node_index, &world)
+            };
+            // Per-corner source mapping: every glTF corner comes from one SDK
+            // vertex, and every SDK vertex of the object is reached by at least one corner.
+            let mut covered = vec![false; positions.len()];
+            for corner in &vertices {
+                let mut best = usize::MAX;
+                let mut best_distance = f32::INFINITY;
+                for (index, vertex) in positions.iter().enumerate() {
+                    let wanted = [0, 1, 2].map(|axis| vertex["position"][axis].as_f64().expect("position") as f32);
+                    let distance = ((corner[0] - wanted[0]).powi(2) + (corner[1] - wanted[1]).powi(2) + (corner[2] - wanted[2]).powi(2)).sqrt();
+                    if distance < best_distance {
+                        best_distance = distance;
+                        best = index;
+                    }
+                }
+                assert!(best_distance <= 1e-2, "frame {local} `{name}`: corner {corner:?} maps to an SDK vertex within 0.01 mm (best {best_distance})");
+                covered[best] = true;
+                mapped_corners += 1;
+                if local == 4 {
+                    source_vertices += 1;
+                }
+            }
+            for (index, hit) in covered.iter().enumerate() {
+                if !hit {
+                    missing.push(format!("{name}#{index}"));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "every SDK vertex is carried by the GLB: {missing:?}");
+    assert!(mapped_corners >= 5 * 4 * 8, "corners were mapped across five samples: {mapped_corners}");
+    assert!(source_vertices >= 4 * 8, "each object keeps its source vertices: {source_vertices}");
+}
