@@ -57,6 +57,8 @@ export interface NativeBinding {
     docCheck(document: string, request?: string): string;
     /** Writes the visible scene as one binary glTF; answers `{ bytes, glb }`. */
     docExportGlb(document: string, request?: string): string;
+    /** Picks the frontmost surface at one pixel; answers `{ x, y, hit }` JSON. */
+    docPick(document: string, request: string): string;
     /** Opens the desktop workbench window; the options are JSON text. */
     openGui(options: string): string;
     /** Pumps window messages; answers a JSON array of page requests, or null when gone. */

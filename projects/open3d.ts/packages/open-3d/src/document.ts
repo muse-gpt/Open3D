@@ -577,6 +577,45 @@ export interface CheckRequest {
     readonly restToleranceMm?: number;
 }
 
+/** One pixel of a rendered frame to pick, using the same camera and pose as the picture. */
+export interface PickRequest {
+    readonly camera: RenderCamera;
+    readonly width: number;
+    readonly height: number;
+    /** Pixel column counted from the left edge. */
+    readonly x: number;
+    /** Pixel row counted from the top edge. */
+    readonly y: number;
+    readonly pose?: RenderPose;
+    readonly clip?: { readonly name: string; readonly frame: number };
+}
+
+/** The frontmost surface found at a picked pixel. */
+export interface PickHit {
+    /** Stable placement id, so a host selects the scene-tree row. */
+    readonly object: number;
+    readonly name: string;
+    /** Source definition the placement points at. */
+    readonly definition: number;
+    readonly viewDefinition?: number | null;
+    readonly visible: boolean;
+    /** Effective material slot after overrides. */
+    readonly material: number;
+    readonly depthMm: number;
+    readonly normal: Vec3;
+    /** Surface uv when the rasterised face carried coordinates, else null. */
+    readonly uv: readonly [number, number] | null;
+}
+
+/** What one pixel pick answered. */
+export interface PickResult {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+    readonly hit: PickHit | null;
+}
+
 /** One check finding; only `error` findings make a report fail. */
 export interface CheckFinding {
     readonly code: string;
@@ -1191,6 +1230,18 @@ export class ModelDocument {
      */
     check(options: CheckRequest = {}): CheckReport {
         return JSON.parse(native.docCheck(this.text, JSON.stringify(options))) as CheckReport;
+    }
+
+    /**
+     * Picks the frontmost surface at one pixel of a rendered frame.
+     *
+     * The camera, size, pose or clip must match the picture being inspected;
+     * the answer names the stable placement id, effective material slot, depth
+     * and normal, or `hit: null` on an empty pixel. Picking never edits the
+     * document and never writes a temporary vertex index back to the cage.
+     */
+    pick(request: PickRequest): PickResult {
+        return JSON.parse(native.docPick(this.text, JSON.stringify(request))) as PickResult;
     }
 }
 
