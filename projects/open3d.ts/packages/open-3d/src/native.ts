@@ -77,6 +77,10 @@ export interface NativeBinding {
     rigIk(request: string): string;
     /** Samples a keyed clip; answers `{ rotations, clamped, frame, length }`. */
     rigSample(request: string): string;
+    /** Transforms a batch of points and directions by one rigid frame. */
+    transformRigid(request: string): string;
+    /** Composes an outer rigid frame with a batch of inner frames. */
+    composeRigid(request: string): string;
 }
 
 const PLATFORM_PACKAGE = '@wae/open-3d-win32-x64';
