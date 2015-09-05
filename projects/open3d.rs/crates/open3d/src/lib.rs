@@ -1,0 +1,19 @@
+//! Open3D facade.
+//!
+//! Export surfaces and consumers depend on this crate, never on the base
+//! library directly. Each module is a pure re-export, so the public paths stay
+//! stable when the implementation moves inside `open3d-types`.
+
+#![deny(missing_docs)]
+
+pub use open3d_types as types;
+
+pub mod doc {
+    //! Document authoring: batches, revisions, summaries, exports and picks.
+    pub use open3d_types::doc::*;
+}
+
+pub mod rig {
+    //! Skeleton posing, skinning, IK and clip sampling.
+    pub use open3d_types::rig::*;
+}

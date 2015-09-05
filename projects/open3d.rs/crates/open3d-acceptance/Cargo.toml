@@ -14,5 +14,5 @@ geometry = { workspace = true }
 media-mesh = { workspace = true }
 media-types = { workspace = true }
 media-viewport = { workspace = true }
-open3d-napi = { path = "../napi" }
+open3d = { path = "../open3d" }
 serde_json = { workspace = true }
