@@ -9,7 +9,7 @@
 
 #![deny(missing_docs)]
 
-use open3d::{doc, rig};
+use open3d::{doc, skeletal_animation};
 use serde::Serialize;
 use serde_json::Value;
 use wasm_bindgen::prelude::*;
@@ -158,27 +158,27 @@ pub fn doc_export_glb(document: &str, request: Option<String>) -> Result<String,
 }
 
 /// Poses a declared skeleton.
-#[wasm_bindgen(js_name = "rigPose")]
-pub fn rig_pose(request: &str) -> Result<JsValue, JsValue> {
-    answer(rig::pose(request))
+#[wasm_bindgen(js_name = "skeletalAnimationPose")]
+pub fn skeletal_animation_pose(request: &str) -> Result<JsValue, JsValue> {
+    answer(skeletal_animation::pose(request))
 }
 
 /// Deforms local positions under a declared pose.
-#[wasm_bindgen(js_name = "rigDeform")]
-pub fn rig_deform(request: &str) -> Result<JsValue, JsValue> {
-    answer(rig::deform(request))
+#[wasm_bindgen(js_name = "skeletalAnimationDeform")]
+pub fn skeletal_animation_deform(request: &str) -> Result<JsValue, JsValue> {
+    answer(skeletal_animation::deform(request))
 }
 
 /// Solves a two-bone chain.
-#[wasm_bindgen(js_name = "rigIk")]
-pub fn rig_ik(request: &str) -> Result<JsValue, JsValue> {
-    answer(rig::ik(request))
+#[wasm_bindgen(js_name = "skeletalAnimationInverseKinematics")]
+pub fn skeletal_animation_inverse_kinematics(request: &str) -> Result<JsValue, JsValue> {
+    answer(skeletal_animation::ik(request))
 }
 
 /// Samples a keyed clip.
-#[wasm_bindgen(js_name = "rigSample")]
-pub fn rig_sample(request: &str) -> Result<JsValue, JsValue> {
-    answer(rig::sample(request))
+#[wasm_bindgen(js_name = "skeletalAnimationSample")]
+pub fn skeletal_animation_sample(request: &str) -> Result<JsValue, JsValue> {
+    answer(skeletal_animation::sample(request))
 }
 
 /// Transforms a batch of points and directions by one rigid frame.

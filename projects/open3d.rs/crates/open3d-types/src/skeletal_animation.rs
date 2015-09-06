@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use geometry::{Quat, Vec3};
-use media_rig::{Clip, Influence, JointId, Key, Pose, Skeleton, Skin, solve_two_bone};
+use media_skeletal_animation::{Clip, Influence, JointId, Key, Pose, Skeleton, Skin, solve_two_bone};
 use media_types::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
