@@ -4,6 +4,7 @@ members = [
     "projects/open3d.rs/crates/open3d-types",
     "projects/open3d.rs/crates/open3d",
     "projects/open3d.rs/crates/open3d-acceptance",
+    "projects/open3d.rs/exports/open3d-binding",
     "projects/open3d.rs/exports/open3d-napi",
     "projects/open3d.rs/exports/open3d-wasm",
 ]
@@ -25,6 +26,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Cross-repo git dependencies must pin the full 40-character revision.
 wae = { git = "https://github.com/doki-land/wae-framework.git", rev = "7617356cedcca45f8c84d2a65aa18971079e0b45" }
+wae-wasm = { git = "https://github.com/doki-land/wae-framework.git", rev = "7617356cedcca45f8c84d2a65aa18971079e0b45" }
+open3d-binding = { path = "projects/open3d.rs/exports/open3d-binding" }
 # Three-dimensional math, the mesh domain, the neutral viewport and the shared
 # error contract live in the neutral media tree; this product keeps the
 # authoring surface.

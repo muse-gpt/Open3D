@@ -13,7 +13,7 @@
  */
 import { native } from './native.js';
 
-export type { BuildInfo, ContractSurface } from './native.js';
+export type { ApplyEnvelope, BuildInfo, ContractSurface } from './native.js';
 export { native } from './native.js';
 export type {
     AnchorCheck,

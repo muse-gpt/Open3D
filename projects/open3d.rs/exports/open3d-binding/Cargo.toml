@@ -1,0 +1,14 @@
+[package]
+name = "open3d-binding"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Host-facing Open3D binding contract shared by the N-API and WebAssembly exports"
+publish = false
+
+[dependencies]
+media-types = { workspace = true }
+serde_json = { workspace = true }

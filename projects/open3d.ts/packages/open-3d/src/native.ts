@@ -29,14 +29,24 @@ export interface ContractSurface {
     formats: { export: string[]; planned: string[] };
 }
 
+/** The object `docApply` answers on both bindings. */
+export interface ApplyEnvelope {
+    /** The applied document, in its persisted shape. */
+    document: unknown;
+    /** One answer per command, in command order. */
+    results: Record<string, unknown>[];
+    /** The change set the batch produced. */
+    changes: unknown;
+}
+
 export interface NativeBinding {
     version(): string;
     build(): BuildInfo;
     contractSurface(): ContractSurface;
     /** Canonical JSON text of a fresh document. */
     docNew(): string;
-    /** Applies a batch; answers `{ document, results, revision, changes }` as JSON text. */
-    docApply(document: string, commands: string, request?: string): string;
+    /** Applies a batch; answers `{ document, results, revision, changes }` as an object. */
+    docApply(document: string, commands: string, request?: string): ApplyEnvelope;
     /** Reports what changed between two document revisions as JSON text. */
     docDiff(before: string, after: string): string;
     /** Gives restored content a newer revision; the request is `{ revision }`. */

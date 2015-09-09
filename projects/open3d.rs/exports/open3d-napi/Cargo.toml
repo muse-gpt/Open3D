@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 open3d = { path = "../../crates/open3d" }
+open3d-binding = { workspace = true }
 media-types = { workspace = true }
 serde_json = { workspace = true }
 wae = { workspace = true }
