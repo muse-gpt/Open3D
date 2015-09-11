@@ -18,7 +18,6 @@ open3d-binding = { workspace = true }
 media-types = { workspace = true }
 serde_json = { workspace = true }
 wae-wasm = { workspace = true }
-wasm-bindgen = "0.2"
 
 [build-dependencies]
 serde_json = { workspace = true }
