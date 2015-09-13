@@ -1,12 +1,21 @@
+# OS
+
+# IDE
 .idea/
 *.iml
 .vscode/
 .vs/
+
+# Rust
+.cargo/
 target/
+
+# Typescript
 node_modules/
 dist/
 out/
-.cargo/
+*.wasm
 *.node
-projects/open3d.ts/platforms/*/*.node
+
+# Models
 .reference/
