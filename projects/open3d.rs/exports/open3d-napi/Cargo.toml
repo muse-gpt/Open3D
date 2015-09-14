@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Open3D Node-API export: JSON in, JSON out, no product logic"
+description = "Open3D Node-API export: native types and WAE value conversion, no product logic"
 build = "build.rs"
 
 [lib]
@@ -14,10 +14,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 open3d = { path = "../../crates/open3d" }
-open3d-binding = { workspace = true }
-media-types = { workspace = true }
-serde_json = { workspace = true }
-wae = { workspace = true }
-
-[build-dependencies]
-serde_json = { workspace = true }
+wae-napi = { workspace = true }
