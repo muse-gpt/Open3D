@@ -12,8 +12,10 @@
 
 #![deny(missing_docs)]
 
-use open3d::{Error, contract as core, doc, skeletal_animation};
-use wae_wasm::{JsValue, json_text_to_js, wasm_function, wasm_object};
+use std::collections::HashMap;
+
+use open3d::{Error, contract as core, doc, review, skeletal_animation};
+use wae_wasm::{Bytes, JsValue, Nullable, json_text_to_js, wasm_function, wasm_object};
 
 fn failure(error: Error) -> String {
     core::failure(&error)
@@ -193,8 +195,10 @@ pub fn doc_export_obj(document: String, request: Option<String>) -> Result<Strin
 
 /// Renders the document into the requested PNG passes.
 #[wasm_function(js_name = "docRender")]
-pub fn doc_render(document: String, request: String) -> Result<JsValue, String> {
-    answer(doc::render(&document, &request))
+fn doc_render(document: String, request: RenderRequestDto) -> Result<RenderResultDto, String> {
+    let request = into_render_request(request)?;
+    let result = review::render_typed(&document, &request).map_err(failure)?;
+    Ok(render_result_dto(result))
 }
 
 /// Evaluates joints, morphs and deformed vertices at one instant.
@@ -213,8 +217,10 @@ pub fn doc_check(document: String, request: Option<String>) -> Result<JsValue, S
 
 /// Picks the frontmost surface at one pixel.
 #[wasm_function(js_name = "docPick")]
-pub fn doc_pick(document: String, request: String) -> Result<JsValue, String> {
-    answer(doc::pick(&document, &request))
+fn doc_pick(document: String, request: PickRequestDto) -> Result<PickResultDto, String> {
+    let request = into_pick_request(request)?;
+    let result = review::pick_typed(&document, &request).map_err(failure)?;
+    Ok(pick_result_dto(result))
 }
 
 /// Writes the visible scene as one binary glTF.
@@ -258,4 +264,276 @@ pub fn transform_rigid(request: String) -> Result<JsValue, String> {
 #[wasm_function(js_name = "composeRigid")]
 pub fn compose_rigid(request: String) -> Result<JsValue, String> {
     answer(doc::compose_rigid(&request))
+}
+
+#[wasm_object]
+struct ProjectionDto {
+    kind: String,
+    vertical_size: Option<f32>,
+    vertical_fov_degrees: Option<f32>,
+}
+
+#[wasm_object]
+struct CameraDto {
+    eye: [f32; 3],
+    target: [f32; 3],
+    up: Option<[f32; 3]>,
+    projection: ProjectionDto,
+    near: Option<f32>,
+    far: Option<f32>,
+}
+
+#[wasm_object]
+struct ShadeDto {
+    background: Option<[u8; 3]>,
+    clay: Option<[u8; 3]>,
+    light: Option<[f32; 3]>,
+    ambient: Option<f32>,
+}
+
+#[wasm_object]
+struct BoneDto {
+    head: [f32; 3],
+    tail: [f32; 3],
+}
+
+#[wasm_object]
+struct HingeDto {
+    axis: [f32; 3],
+    low: f32,
+    high: f32,
+}
+
+#[wasm_object]
+struct JointDto {
+    name: String,
+    parent: Option<String>,
+    head: [f32; 3],
+    tail: [f32; 3],
+    up: [f32; 3],
+    hinge: Option<HingeDto>,
+}
+
+#[wasm_object]
+struct RotationDto {
+    joint: String,
+    axis: [f32; 3],
+    degrees: f32,
+}
+
+#[wasm_object]
+struct TranslationDto {
+    joint: String,
+    offset: [f32; 3],
+}
+
+#[wasm_object]
+struct PoseDto {
+    joints: Vec<JointDto>,
+    rotations: Option<Vec<RotationDto>>,
+    translations: Option<Vec<TranslationDto>>,
+    clamp: Option<bool>,
+}
+
+#[wasm_object]
+struct ClipDto {
+    name: String,
+    frame: f32,
+}
+
+#[wasm_object]
+struct RenderRequestDto {
+    camera: CameraDto,
+    width: u32,
+    height: u32,
+    passes: Option<Vec<String>>,
+    shade: Option<ShadeDto>,
+    line: Option<[u8; 3]>,
+    line_width: Option<f32>,
+    bones: Option<Vec<BoneDto>>,
+    bone: Option<[u8; 3]>,
+    bone_width: Option<f32>,
+    weight_joint: Option<u32>,
+    depth_range: Option<[f32; 2]>,
+    pose: Option<PoseDto>,
+    clip: Option<ClipDto>,
+}
+
+#[wasm_object]
+struct RenderResultDto {
+    width: u32,
+    height: u32,
+    covered_pixels: usize,
+    revision: u32,
+    images: HashMap<String, Bytes>,
+}
+
+#[wasm_object]
+struct PickRequestDto {
+    camera: CameraDto,
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    pose: Option<PoseDto>,
+    clip: Option<ClipDto>,
+}
+
+#[wasm_object]
+struct PickHitDto {
+    object: u32,
+    name: String,
+    definition: u32,
+    view_definition: Option<u32>,
+    visible: bool,
+    material: u16,
+    depth_mm: f32,
+    normal: [f32; 3],
+    uv: Nullable<[f32; 2]>,
+}
+
+#[wasm_object]
+struct PickResultDto {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    hit: Nullable<PickHitDto>,
+}
+
+impl CameraDto {
+    fn into_core(self) -> Result<review::Camera, String> {
+        let projection = review::projection(&self.projection.kind, self.projection.vertical_size, self.projection.vertical_fov_degrees)
+            .map_err(failure)?;
+        review::camera(self.eye, self.target, self.up, projection, self.near, self.far).map_err(failure)
+    }
+}
+
+fn pose_into_core(value: PoseDto) -> review::RenderPose {
+    review::RenderPose {
+        skeleton: skeletal_animation::SkeletonDeclaration {
+            joints: value
+                .joints
+                .into_iter()
+                .map(|joint| skeletal_animation::JointDeclaration {
+                    name: joint.name,
+                    parent: joint.parent,
+                    head: joint.head,
+                    tail: joint.tail,
+                    up: joint.up,
+                    hinge: joint
+                        .hinge
+                        .map(|hinge| skeletal_animation::HingeDeclaration { axis: hinge.axis, low: hinge.low, high: hinge.high }),
+                })
+                .collect(),
+            rotations: value
+                .rotations
+                .unwrap_or_default()
+                .into_iter()
+                .map(|rotation| skeletal_animation::RotationDeclaration {
+                    joint: rotation.joint,
+                    axis: rotation.axis,
+                    degrees: rotation.degrees,
+                })
+                .collect(),
+            translations: value
+                .translations
+                .unwrap_or_default()
+                .into_iter()
+                .map(|translation| skeletal_animation::TranslationDeclaration {
+                    joint: translation.joint,
+                    offset: translation.offset,
+                })
+                .collect(),
+        },
+        clamp: value.clamp.unwrap_or(true),
+    }
+}
+
+fn into_render_request(request: RenderRequestDto) -> Result<review::RenderRequest, String> {
+    let camera = request.camera.into_core()?;
+    let passes = review::passes_named(request.passes.as_deref()).map_err(failure)?;
+    let mut options = review::ReviewOptions { passes, ..review::ReviewOptions::default() };
+    if let Some(shade) = request.shade {
+        let default = review::Shade::default();
+        options.shade.background = shade.background.unwrap_or(default.background);
+        options.shade.clay = shade.clay.unwrap_or(default.clay);
+        options.shade.light = shade.light.unwrap_or(default.light);
+        options.shade.ambient = shade.ambient.unwrap_or(default.ambient);
+    }
+    if let Some(line) = request.line {
+        options.line = line;
+    }
+    if let Some(line_width) = request.line_width {
+        options.line_width = line_width;
+    }
+    if let Some(bones) = request.bones {
+        options.bones = bones.into_iter().map(|bone| review::Bone { head: bone.head, tail: bone.tail }).collect();
+    }
+    if let Some(bone) = request.bone {
+        options.bone = bone;
+    }
+    if let Some(bone_width) = request.bone_width {
+        options.bone_width = bone_width;
+    }
+    if let Some(weight_joint) = request.weight_joint {
+        options.weight_joint = weight_joint;
+    }
+    if let Some(depth_range) = request.depth_range {
+        options.depth_range = Some(depth_range);
+    }
+    Ok(review::RenderRequest {
+        camera,
+        width: request.width,
+        height: request.height,
+        pose: request.pose.map(pose_into_core),
+        clip: request.clip.map(|clip| review::RenderClip { name: clip.name, frame: clip.frame }),
+        options,
+    })
+}
+
+fn into_pick_request(request: PickRequestDto) -> Result<review::PickRequest, String> {
+    Ok(review::PickRequest {
+        camera: request.camera.into_core()?,
+        width: request.width,
+        height: request.height,
+        x: request.x,
+        y: request.y,
+        pose: request.pose.map(pose_into_core),
+        clip: request.clip.map(|clip| review::RenderClip { name: clip.name, frame: clip.frame }),
+    })
+}
+
+fn render_result_dto(result: review::RenderResult) -> RenderResultDto {
+    let mut images = HashMap::with_capacity(result.passes.len());
+    for pass in result.passes {
+        images.insert(review::pass_name(pass.pass).to_owned(), Bytes(pass.png));
+    }
+    RenderResultDto {
+        width: result.width,
+        height: result.height,
+        covered_pixels: result.covered_pixels,
+        revision: result.revision,
+        images,
+    }
+}
+
+fn pick_result_dto(result: review::PickResult) -> PickResultDto {
+    PickResultDto {
+        x: result.x,
+        y: result.y,
+        width: result.width,
+        height: result.height,
+        hit: Nullable(result.hit.map(|hit| PickHitDto {
+            object: hit.object,
+            name: hit.name,
+            definition: hit.definition,
+            view_definition: hit.view_definition,
+            visible: hit.visible,
+            material: hit.material,
+            depth_mm: hit.depth_mm,
+            normal: hit.normal,
+            uv: Nullable(hit.uv),
+        })),
+    }
 }

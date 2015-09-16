@@ -226,25 +226,25 @@ fn stage_mesh(document: &MeshDocument, id: DefinitionId, stage: Option<&str>) ->
 /// pose: skinned cages are then deformed for the picture alone, and the document
 /// is never rewritten.
 pub fn render(document: &str, request: &str) -> Result<String, Error> {
-    let document = decode_document(document)?;
-    let request: RenderRequest = decode_request(request)?;
-    let subject = subject_document(&document, request.pose.as_ref(), request.clip.as_ref())?;
-    let review = media_viewport::review(&subject, &request.camera, request.width, request.height, &request.options)?;
+    let request: RenderRequestJson = decode_request(request)?;
+    let typed = crate::review::RenderRequest {
+        camera: request.camera,
+        width: request.width,
+        height: request.height,
+        pose: request.pose.map(crate::review::RenderPose::from),
+        clip: request.clip.map(crate::review::RenderClip::from),
+        options: request.options,
+    };
+    let result = crate::review::render_typed(document, &typed)?;
     let mut images = serde_json::Map::new();
-    for pass in review.passes() {
-        if let Some(png) = review.png(pass)? {
-            let name = serde_json::to_value(pass).map_err(|error| Error::invalid_input(format!("pass: {error}")))?;
-            let Value::String(name) = name else {
-                continue;
-            };
-            images.insert(name, Value::String(base64(&png)));
-        }
+    for pass in result.passes {
+        images.insert(crate::review::pass_name(pass.pass).to_owned(), Value::String(base64(&pass.png)));
     }
     Ok(json!({
-        "width": review.width,
-        "height": review.height,
-        "coveredPixels": review.covered,
-        "revision": document.revision,
+        "width": result.width,
+        "height": result.height,
+        "coveredPixels": result.covered_pixels,
+        "revision": result.revision,
         "images": images,
     })
     .to_string())
@@ -256,7 +256,7 @@ pub fn render(document: &str, request: &str) -> Result<String, Error> {
 /// runs on the deformed cage, so a review is the same shape a host would export.
 /// The neutral evaluator keeps object ids, material slots and embedded textures,
 /// so material and object-id passes still name the original objects.
-fn pose_document(document: &MeshDocument, request: &RenderPose) -> Result<MeshDocument, Error> {
+fn pose_document(document: &MeshDocument, request: &crate::review::RenderPose) -> Result<MeshDocument, Error> {
     let (skeleton, pose) = crate::skeletal_animation::posed(&request.skeleton, request.clamp)?;
     let state = media_mesh::EvaluatedState {
         skeleton: Some(skeleton),
@@ -272,7 +272,7 @@ fn pose_document(document: &MeshDocument, request: &RenderPose) -> Result<MeshDo
 /// Every channel the clip carries is applied on one clock: joint turns and
 /// translations, placement offsets and shape-key weights, mapped through the
 /// clip's time window and loop mode by the neutral evaluator.
-fn clip_document(document: &MeshDocument, request: &RenderClip) -> Result<MeshDocument, Error> {
+fn clip_document(document: &MeshDocument, request: &crate::review::RenderClip) -> Result<MeshDocument, Error> {
     let state = document.evaluate_clip(&request.name, request.frame)?;
     document.evaluated_view(&state)
 }
@@ -292,7 +292,9 @@ pub fn evaluate(document: &str, request: &str) -> Result<String, Error> {
     if !(fps.is_finite() && fps > 0.0) {
         return Err(Error::invalid_input(format!("evaluate: {fps} frames per second is not a rate")));
     }
-    let (state, frame) = match (&request.pose, &request.clip) {
+    let pose = request.pose.map(crate::review::RenderPose::from);
+    let clip = request.clip.map(crate::review::RenderClip::from);
+    let (state, frame) = match (&pose, &clip) {
         (Some(_), Some(_)) => return Err(Error::invalid_input("evaluate takes a pose or a clip, not both")),
         (Some(pose), None) => {
             let (skeleton, solved) = crate::skeletal_animation::posed(&pose.skeleton, pose.clamp)?;
@@ -379,7 +381,11 @@ pub fn evaluate(document: &str, request: &str) -> Result<String, Error> {
 /// Builds the document the viewport actually draws: a posed or clipped view,
 /// or the rest view with per-placement material overrides baked. Render and
 /// pick share this so a hit always lands on the same surface as the picture.
-fn subject_document(document: &MeshDocument, pose: Option<&RenderPose>, clip: Option<&RenderClip>) -> Result<MeshDocument, Error> {
+pub(crate) fn subject_document(
+    document: &MeshDocument,
+    pose: Option<&crate::review::RenderPose>,
+    clip: Option<&crate::review::RenderClip>,
+) -> Result<MeshDocument, Error> {
     match (pose, clip) {
         (Some(_), Some(_)) => Err(Error::invalid_input("a render takes a pose or a clip, not both")),
         (Some(pose), None) => pose_document(document, pose),
@@ -413,55 +419,47 @@ fn subject_document(document: &MeshDocument, pose: Option<&RenderPose>, clip: Op
 /// Object ids are the document's stable placement ids, so a host can select the
 /// scene-tree row without trusting display colours.
 pub fn pick(document: &str, request: &str) -> Result<String, Error> {
-    let document = decode_document(document)?;
-    let request: PickRequest = decode_request(request)?;
-    if request.width == 0 || request.height == 0 || request.x >= request.width || request.y >= request.height {
-        return Err(Error::invalid_input(format!(
-            "pick: pixel ({}, {}) is outside a {}x{} frame",
-            request.x, request.y, request.width, request.height
-        )));
-    }
-    let subject = subject_document(&document, request.pose.as_ref(), request.clip.as_ref())?;
-    let render = media_viewport::render_document(&subject, &request.camera, request.width, request.height)?;
-    let index = request.y as usize * request.width as usize + request.x as usize;
-    let object_id = render.object_ids[index];
-    let hit = if object_id == media_viewport::NO_OBJECT {
-        Value::Null
-    } else {
-        let object = document
-            .objects()
-            .iter()
-            .find(|object| object.id.0 == object_id)
-            .ok_or_else(|| Error::invalid_input(format!("pick: object {object_id} is not in the document")))?;
-        let view_definition = subject.object(object.id).map(|viewed| viewed.definition.0);
-        json!({
-            "object": object.id.0,
-            "name": object.name,
-            "definition": object.definition.0,
-            "viewDefinition": view_definition,
-            "visible": object.visible,
-            "material": render.materials[index],
-            "depthMm": render.depth_mm[index],
-            "normal": render.normals[index],
-            "uv": if render.uv_covered[index] { json!(render.uvs[index]) } else { Value::Null },
-        })
+    let request: PickRequestJson = decode_request(request)?;
+    let typed = crate::review::PickRequest {
+        camera: request.camera,
+        width: request.width,
+        height: request.height,
+        x: request.x,
+        y: request.y,
+        pose: request.pose.map(crate::review::RenderPose::from),
+        clip: request.clip.map(crate::review::RenderClip::from),
     };
-    Ok(json!({ "x": request.x, "y": request.y, "width": request.width, "height": request.height, "hit": hit }).to_string())
+    let result = crate::review::pick_typed(document, &typed)?;
+    let hit = match &result.hit {
+        None => Value::Null,
+        Some(hit) => json!({
+            "object": hit.object,
+            "name": &hit.name,
+            "definition": hit.definition,
+            "viewDefinition": hit.view_definition,
+            "visible": hit.visible,
+            "material": hit.material,
+            "depthMm": hit.depth_mm,
+            "normal": hit.normal,
+            "uv": match hit.uv { Some(uv) => json!(uv), None => Value::Null },
+        }),
+    };
+    Ok(json!({ "x": result.x, "y": result.y, "width": result.width, "height": result.height, "hit": hit }).to_string())
 }
 
 /// One pixel pick request; frame size and coordinates match the render request.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PickRequest {
+struct PickRequestJson {
     camera: media_viewport::Camera,
     width: u32,
     height: u32,
     x: u32,
     y: u32,
     #[serde(default)]
-    pose: Option<RenderPose>,
+    pose: Option<RenderPoseJson>,
     #[serde(default)]
-    clip: Option<RenderClip>,
+    clip: Option<RenderClipJson>,
 }
 
 /// A 4×4 column-major matrix for a JSON answer, matching glTF's layout.
@@ -483,7 +481,9 @@ fn matrix_columns(transform: &Affine3) -> Vec<f32> {
 pub fn check(document: &str, request: &str) -> Result<String, Error> {
     let document = decode_document(document)?;
     let request: CheckRequest = decode_request(request)?;
-    let state = match (&request.pose, &request.clip) {
+    let pose = request.pose.map(crate::review::RenderPose::from);
+    let clip = request.clip.map(crate::review::RenderClip::from);
+    let state = match (&pose, &clip) {
         (Some(_), Some(_)) => return Err(Error::invalid_input("check takes a pose or a clip, not both")),
         (Some(pose), None) => {
             let (skeleton, solved) = crate::skeletal_animation::posed(&pose.skeleton, pose.clamp)?;
@@ -1167,7 +1167,7 @@ fn merged(document: &MeshDocument) -> Result<Mesh, Error> {
 }
 
 /// Accepts a bare document or the result of a previous call.
-fn decode_document(text: &str) -> Result<MeshDocument, Error> {
+pub(crate) fn decode_document(text: &str) -> Result<MeshDocument, Error> {
     let value: Value = serde_json::from_str(text).map_err(|error| Error::invalid_input(format!("document: {error}")))?;
     let value = if value.get("schema").is_some() {
         value
@@ -1873,7 +1873,7 @@ fn default_fps() -> f32 {
 /// One review request: a camera, a frame size and the passes to produce.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RenderRequest {
+struct RenderRequestJson {
     /// Where the camera stands and how it projects.
     camera: media_viewport::Camera,
     /// Frame width in pixels.
@@ -1882,10 +1882,10 @@ struct RenderRequest {
     height: u32,
     /// Optional pose applied to skinned definitions for this picture only.
     #[serde(default)]
-    pose: Option<RenderPose>,
+    pose: Option<RenderPoseJson>,
     /// Optional stored clip, sampled at a project frame through its window.
     #[serde(default)]
-    clip: Option<RenderClip>,
+    clip: Option<RenderClipJson>,
     /// Passes, colours, line width and depth range, flattened into this object.
     #[serde(flatten)]
     options: media_viewport::ReviewOptions,
@@ -1894,16 +1894,28 @@ struct RenderRequest {
 /// One stored clip sampled at a project frame.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RenderClip {
+struct RenderClipJson {
     name: String,
     /// Project frame; a clip with a window maps it to one of its own frames.
     frame: f32,
 }
 
+impl From<RenderClipJson> for crate::review::RenderClip {
+    fn from(value: RenderClipJson) -> Self {
+        Self { name: value.name, frame: value.frame }
+    }
+}
+
+impl From<RenderPoseJson> for crate::review::RenderPose {
+    fn from(value: RenderPoseJson) -> Self {
+        Self { skeleton: value.skeleton, clamp: value.clamp }
+    }
+}
+
 /// One review pose: a declared skeleton plus the rotations to apply.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RenderPose {
+struct RenderPoseJson {
     #[serde(flatten)]
     skeleton: crate::skeletal_animation::SkeletonDeclaration,
     /// Clamp hinged joints to their range; defaults to true.
@@ -1917,9 +1929,9 @@ struct RenderPose {
 #[serde(rename_all = "camelCase")]
 struct EvaluateRequest {
     #[serde(default)]
-    pose: Option<RenderPose>,
+    pose: Option<RenderPoseJson>,
     #[serde(default)]
-    clip: Option<RenderClip>,
+    clip: Option<RenderClipJson>,
     /// Frames per second used for `timeSeconds`; defaults to 24.
     #[serde(default)]
     fps: Option<f32>,
@@ -1930,9 +1942,9 @@ struct EvaluateRequest {
 #[serde(rename_all = "camelCase")]
 struct CheckRequest {
     #[serde(default)]
-    pose: Option<RenderPose>,
+    pose: Option<RenderPoseJson>,
     #[serde(default)]
-    clip: Option<RenderClip>,
+    clip: Option<RenderClipJson>,
     #[serde(default)]
     anchors: Vec<media_mesh::AnchorSpec>,
     /// Allowed rest-pose binding drift in millimetres; defaults to 0.01.
