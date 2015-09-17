@@ -117,18 +117,13 @@ function transformBatch(
     vectors: readonly (readonly number[])[],
 ): { points: [number, number, number][]; vectors: [number, number, number][] } {
     if (points.length === 0 && vectors.length === 0) return { points: [], vectors: [] };
-    const answer = JSON.parse(native.transformRigid(JSON.stringify({ frame: rigid, points, vectors }))) as {
-        points: [number, number, number][];
-        vectors: [number, number, number][];
-    };
-    return answer;
+    return native.transformRigid({ frame: rigid, points, vectors });
 }
 
 /** Composes one outer rigid frame with a batch of inner frames, natively. */
 function composeBatch(outer: Rigid, inners: readonly Rigid[]): Rigid[] {
     if (inners.length === 0) return [];
-    const answer = JSON.parse(native.composeRigid(JSON.stringify({ outer, inners }))) as { frames: Rigid[] };
-    return answer.frames;
+    return native.composeRigid({ outer, inners }).frames;
 }
 
 function rigidPoint(rigid: Rigid, point: readonly number[]): [number, number, number] {

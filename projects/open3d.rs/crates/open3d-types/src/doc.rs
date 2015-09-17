@@ -1189,11 +1189,13 @@ fn decode_request<T: DeserializeOwned>(request: &str) -> Result<T, Error> {
 }
 
 /// A rigid frame on the wire: millimetres and an `[x, y, z, w]` unit quaternion.
-#[derive(Deserialize, Clone, Copy, Debug)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RigidFrame {
+pub struct RigidFrame {
+    /// Translation in millimetres; defaults to zero.
     #[serde(default)]
     pub translation: Vec3,
+    /// Rotation as an `[x, y, z, w]` quaternion; defaults to the identity.
     #[serde(default = "identity_rotation")]
     pub rotation: [f32; 4],
 }
@@ -1203,15 +1205,15 @@ fn identity_rotation() -> [f32; 4] {
 }
 
 impl RigidFrame {
-    fn quat(self) -> Quat {
+    pub(crate) fn quat(self) -> Quat {
         Quat { w: self.rotation[3], x: self.rotation[0], y: self.rotation[1], z: self.rotation[2] }
     }
 
-    fn from_quat(translation: Vec3, quat: Quat) -> Self {
+    pub(crate) fn from_quat(translation: Vec3, quat: Quat) -> Self {
         Self { translation, rotation: [quat.x, quat.y, quat.z, quat.w] }
     }
 
-    fn finite(self) -> Result<Self, Error> {
+    pub(crate) fn finite(self) -> Result<Self, Error> {
         if self.translation.iter().all(|value| value.is_finite()) && self.rotation.iter().all(|value| value.is_finite()) {
             Ok(self)
         }
@@ -1238,22 +1240,9 @@ struct RigidTransformRequest {
 pub fn transform_rigid(input: &str) -> Result<String, Error> {
     let request: RigidTransformRequest =
         serde_json::from_str(input).map_err(|error| Error::invalid_input(format!("transform request: {error}")))?;
-    let frame = request.frame.finite()?;
-    let quat = frame.quat();
-    let points: Vec<Vec3> = request
-        .points
-        .iter()
-        .map(|point| {
-            let turned = quat.rotate(*point);
-            [
-                turned[0] + frame.translation[0],
-                turned[1] + frame.translation[1],
-                turned[2] + frame.translation[2],
-            ]
-        })
-        .collect();
-    let vectors: Vec<Vec3> = request.vectors.iter().map(|vector| quat.rotate(*vector)).collect();
-    Ok(json!({ "points": points, "vectors": vectors }).to_string())
+    let typed = crate::rigid::TransformRequest { frame: request.frame, points: request.points, vectors: request.vectors };
+    let result = crate::rigid::transform(&typed)?;
+    Ok(json!({ "points": result.points, "vectors": result.vectors }).to_string())
 }
 
 #[derive(Deserialize)]
@@ -1272,21 +1261,10 @@ struct ComposeRigidRequest {
 pub fn compose_rigid(input: &str) -> Result<String, Error> {
     let request: ComposeRigidRequest =
         serde_json::from_str(input).map_err(|error| Error::invalid_input(format!("compose request: {error}")))?;
-    let outer = request.outer.finite()?;
-    let outer_quat = outer.quat();
-    let mut frames = Vec::with_capacity(request.inners.len());
-    for inner in request.inners {
-        let inner = inner.finite()?;
-        let turned = outer_quat.rotate(inner.translation);
-        let translation = [
-            turned[0] + outer.translation[0],
-            turned[1] + outer.translation[1],
-            turned[2] + outer.translation[2],
-        ];
-        let rotation = outer_quat.mul(&inner.quat()).normalize().unwrap_or(Quat::IDENTITY);
-        let frame = RigidFrame::from_quat(translation, rotation);
-        frames.push(json!({ "translation": frame.translation, "rotation": frame.rotation }));
-    }
+    let typed = crate::rigid::ComposeRequest { outer: request.outer, inners: request.inners };
+    let result = crate::rigid::compose(&typed)?;
+    let frames: Vec<Value> =
+        result.frames.iter().map(|frame| json!({ "translation": frame.translation, "rotation": frame.rotation })).collect();
     Ok(json!({ "frames": frames }).to_string())
 }
 

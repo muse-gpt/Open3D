@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use open3d::{Error, contract as core, doc, review, skeletal_animation};
+use open3d::{Error, contract as core, doc, review, rigid, skeletal_animation};
 use wae_wasm::{Bytes, JsValue, Nullable, json_text_to_js, wasm_function, wasm_object};
 
 fn failure(error: Error) -> String {
@@ -256,14 +256,68 @@ pub fn skeletal_animation_sample(request: String) -> Result<JsValue, String> {
 
 /// Transforms a batch of points and directions by one rigid frame.
 #[wasm_function(js_name = "transformRigid")]
-pub fn transform_rigid(request: String) -> Result<JsValue, String> {
-    answer(doc::transform_rigid(&request))
+fn transform_rigid(request: TransformRigidRequestDto) -> Result<TransformRigidResultDto, String> {
+    let typed = rigid::TransformRequest {
+        frame: request.frame.into_core(),
+        points: request.points.unwrap_or_default(),
+        vectors: request.vectors.unwrap_or_default(),
+    };
+    let result = rigid::transform(&typed).map_err(failure)?;
+    Ok(TransformRigidResultDto { points: result.points, vectors: result.vectors })
 }
 
 /// Composes an outer rigid frame with a batch of inner frames.
 #[wasm_function(js_name = "composeRigid")]
-pub fn compose_rigid(request: String) -> Result<JsValue, String> {
-    answer(doc::compose_rigid(&request))
+fn compose_rigid(request: ComposeRigidRequestDto) -> Result<ComposeRigidResultDto, String> {
+    let typed = rigid::ComposeRequest {
+        outer: request.outer.into_core(),
+        inners: request.inners.unwrap_or_default().into_iter().map(RigidFrameDto::into_core).collect(),
+    };
+    let result = rigid::compose(&typed).map_err(failure)?;
+    Ok(ComposeRigidResultDto { frames: result.frames.into_iter().map(RigidFrameDto::from_core).collect() })
+}
+
+#[wasm_object]
+struct RigidFrameDto {
+    translation: Option<[f32; 3]>,
+    rotation: Option<[f32; 4]>,
+}
+
+impl RigidFrameDto {
+    fn into_core(self) -> rigid::RigidFrame {
+        rigid::RigidFrame {
+            translation: self.translation.unwrap_or([0.0, 0.0, 0.0]),
+            rotation: self.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]),
+        }
+    }
+
+    fn from_core(value: rigid::RigidFrame) -> Self {
+        Self { translation: Some(value.translation), rotation: Some(value.rotation) }
+    }
+}
+
+#[wasm_object]
+struct TransformRigidRequestDto {
+    frame: RigidFrameDto,
+    points: Option<Vec<[f32; 3]>>,
+    vectors: Option<Vec<[f32; 3]>>,
+}
+
+#[wasm_object]
+struct TransformRigidResultDto {
+    points: Vec<[f32; 3]>,
+    vectors: Vec<[f32; 3]>,
+}
+
+#[wasm_object]
+struct ComposeRigidRequestDto {
+    outer: RigidFrameDto,
+    inners: Option<Vec<RigidFrameDto>>,
+}
+
+#[wasm_object]
+struct ComposeRigidResultDto {
+    frames: Vec<RigidFrameDto>,
 }
 
 #[wasm_object]

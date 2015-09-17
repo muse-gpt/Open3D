@@ -14,6 +14,7 @@
 pub mod contract;
 pub mod doc;
 pub mod review;
+pub mod rigid;
 pub mod skeletal_animation;
 
 pub use media_types::Error;

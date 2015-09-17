@@ -109,9 +109,11 @@ export interface NativeBinding {
     /** Samples a keyed clip; answers `{ rotations, clamped, frame, length }`. */
     skeletalAnimationSample(request: string): string;
     /** Transforms a batch of points and directions by one rigid frame. */
-    transformRigid(request: string): string;
+    transformRigid(request: unknown): { points: [number, number, number][]; vectors: [number, number, number][] };
     /** Composes an outer rigid frame with a batch of inner frames. */
-    composeRigid(request: string): string;
+    composeRigid(request: unknown): {
+        frames: Array<{ translation: [number, number, number]; rotation: [number, number, number, number] }>;
+    };
 }
 
 const PLATFORM_PACKAGE = '@wae/open-3d-win32-x64';
