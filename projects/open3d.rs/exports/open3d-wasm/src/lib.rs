@@ -232,20 +232,59 @@ pub fn doc_export_glb(document: String, request: Option<String>) -> Result<Strin
 
 /// Poses a declared skeleton.
 #[wasm_function(js_name = "skeletalAnimationPose")]
-pub fn skeletal_animation_pose(request: String) -> Result<JsValue, String> {
-    answer(skeletal_animation::pose(&request))
+fn skeletal_animation_pose(request: PoseDto) -> Result<PoseResultDto, String> {
+    let pose = pose_into_core(request);
+    let result = skeletal_animation::pose_typed(&pose.skeleton, pose.clamp).map_err(failure)?;
+    Ok(PoseResultDto {
+        joints: result
+            .joints
+            .into_iter()
+            .map(|joint| PosedJointDto { name: joint.name, head: joint.head, tail: joint.tail, length: joint.length })
+            .collect(),
+        clamped: result.clamped,
+    })
 }
 
 /// Deforms local positions under a declared pose.
 #[wasm_function(js_name = "skeletalAnimationDeform")]
-pub fn skeletal_animation_deform(request: String) -> Result<JsValue, String> {
-    answer(skeletal_animation::deform(&request))
+fn skeletal_animation_deform(request: DeformRequestDto) -> Result<DeformResultDto, String> {
+    let skeleton = skeleton_from(request.joints, request.rotations, request.translations);
+    let clamp = request.clamp.unwrap_or(true);
+    let node = request
+        .node
+        .map(|node| doc::Trs {
+            translation: node.translation.unwrap_or([0.0; 3]),
+            rotation: node.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]),
+            scale: node.scale.unwrap_or([1.0; 3]),
+            pivot: node.pivot.unwrap_or([0.0; 3]),
+        })
+        .unwrap_or_default();
+    let influences: Vec<Vec<skeletal_animation::InfluenceDeclaration>> = request
+        .influences
+        .into_iter()
+        .map(|links| {
+            links
+                .into_iter()
+                .map(|link| skeletal_animation::InfluenceDeclaration { joint: link.joint, weight: link.weight })
+                .collect()
+        })
+        .collect();
+    let result = skeletal_animation::deform_typed(&skeleton, clamp, node, &request.positions, &influences).map_err(failure)?;
+    Ok(DeformResultDto { positions: result.positions })
 }
 
 /// Solves a two-bone chain.
 #[wasm_function(js_name = "skeletalAnimationInverseKinematics")]
-pub fn skeletal_animation_inverse_kinematics(request: String) -> Result<JsValue, String> {
-    answer(skeletal_animation::ik(&request))
+fn skeletal_animation_inverse_kinematics(request: IkRequestDto) -> Result<IkSolutionDto, String> {
+    let typed = skeletal_animation::InverseKinematicsRequest {
+        head: request.head,
+        joint: request.joint,
+        end: request.end,
+        target: request.target,
+        pole: request.pole,
+    };
+    let solution = skeletal_animation::ik_typed(&typed).map_err(failure)?;
+    Ok(IkSolutionDto { elbow: solution.elbow, effector: solution.effector, reached: solution.reached, residual: solution.residual })
 }
 
 /// Samples a keyed clip.
@@ -463,45 +502,111 @@ impl CameraDto {
     }
 }
 
+fn skeleton_from(
+    joints: Vec<JointDto>,
+    rotations: Option<Vec<RotationDto>>,
+    translations: Option<Vec<TranslationDto>>,
+) -> skeletal_animation::SkeletonDeclaration {
+    skeletal_animation::SkeletonDeclaration {
+        joints: joints
+            .into_iter()
+            .map(|joint| skeletal_animation::JointDeclaration {
+                name: joint.name,
+                parent: joint.parent,
+                head: joint.head,
+                tail: joint.tail,
+                up: joint.up,
+                hinge: joint
+                    .hinge
+                    .map(|hinge| skeletal_animation::HingeDeclaration { axis: hinge.axis, low: hinge.low, high: hinge.high }),
+            })
+            .collect(),
+        rotations: rotations
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rotation| skeletal_animation::RotationDeclaration {
+                joint: rotation.joint,
+                axis: rotation.axis,
+                degrees: rotation.degrees,
+            })
+            .collect(),
+        translations: translations
+            .unwrap_or_default()
+            .into_iter()
+            .map(|translation| skeletal_animation::TranslationDeclaration {
+                joint: translation.joint,
+                offset: translation.offset,
+            })
+            .collect(),
+    }
+}
+
 fn pose_into_core(value: PoseDto) -> review::RenderPose {
     review::RenderPose {
-        skeleton: skeletal_animation::SkeletonDeclaration {
-            joints: value
-                .joints
-                .into_iter()
-                .map(|joint| skeletal_animation::JointDeclaration {
-                    name: joint.name,
-                    parent: joint.parent,
-                    head: joint.head,
-                    tail: joint.tail,
-                    up: joint.up,
-                    hinge: joint
-                        .hinge
-                        .map(|hinge| skeletal_animation::HingeDeclaration { axis: hinge.axis, low: hinge.low, high: hinge.high }),
-                })
-                .collect(),
-            rotations: value
-                .rotations
-                .unwrap_or_default()
-                .into_iter()
-                .map(|rotation| skeletal_animation::RotationDeclaration {
-                    joint: rotation.joint,
-                    axis: rotation.axis,
-                    degrees: rotation.degrees,
-                })
-                .collect(),
-            translations: value
-                .translations
-                .unwrap_or_default()
-                .into_iter()
-                .map(|translation| skeletal_animation::TranslationDeclaration {
-                    joint: translation.joint,
-                    offset: translation.offset,
-                })
-                .collect(),
-        },
+        skeleton: skeleton_from(value.joints, value.rotations, value.translations),
         clamp: value.clamp.unwrap_or(true),
     }
+}
+
+#[wasm_object]
+struct PosedJointDto {
+    name: String,
+    head: [f32; 3],
+    tail: [f32; 3],
+    length: f32,
+}
+
+#[wasm_object]
+struct PoseResultDto {
+    joints: Vec<PosedJointDto>,
+    clamped: Vec<String>,
+}
+
+#[wasm_object]
+struct InfluenceDto {
+    joint: String,
+    weight: f32,
+}
+
+#[wasm_object]
+struct TrsDto {
+    translation: Option<[f32; 3]>,
+    rotation: Option<[f32; 4]>,
+    scale: Option<[f32; 3]>,
+    pivot: Option<[f32; 3]>,
+}
+
+#[wasm_object]
+struct DeformRequestDto {
+    joints: Vec<JointDto>,
+    rotations: Option<Vec<RotationDto>>,
+    translations: Option<Vec<TranslationDto>>,
+    clamp: Option<bool>,
+    node: Option<TrsDto>,
+    positions: Vec<[f32; 3]>,
+    influences: Vec<Vec<InfluenceDto>>,
+}
+
+#[wasm_object]
+struct DeformResultDto {
+    positions: Vec<[f32; 3]>,
+}
+
+#[wasm_object]
+struct IkRequestDto {
+    head: [f32; 3],
+    joint: [f32; 3],
+    end: [f32; 3],
+    target: [f32; 3],
+    pole: [f32; 3],
+}
+
+#[wasm_object]
+struct IkSolutionDto {
+    elbow: [f32; 3],
+    effector: [f32; 3],
+    reached: bool,
+    residual: f32,
 }
 
 fn into_render_request(request: RenderRequestDto) -> Result<review::RenderRequest, String> {

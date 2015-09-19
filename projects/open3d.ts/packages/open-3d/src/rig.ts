@@ -255,17 +255,17 @@ export interface ClipSampleResult {
 /** Poses a declared skeleton and answers every joint's head and tail. */
 export function poseSkeleton(skeleton: SkeletonDeclaration, options: PoseOptions = {}): PoseResult {
     const request = { ...skeleton, clamp: options.clamp ?? true };
-    return JSON.parse(native.skeletalAnimationPose(JSON.stringify(request))) as PoseResult;
+    return native.skeletalAnimationPose(request);
 }
 
 /** Deforms local positions with linear blend skinning under one pose. */
 export function deformSkin(options: DeformOptions): DeformResult {
-    return JSON.parse(native.skeletalAnimationDeform(JSON.stringify(options))) as DeformResult;
+    return native.skeletalAnimationDeform(options);
 }
 
 /** Solves a two-bone chain; an unreachable target keeps the bone lengths. */
 export function solveTwoBone(chain: InverseKinematicsOptions): InverseKinematicsSolution {
-    return JSON.parse(native.skeletalAnimationInverseKinematics(JSON.stringify(chain))) as InverseKinematicsSolution;
+    return native.skeletalAnimationInverseKinematics(chain);
 }
 
 /**
