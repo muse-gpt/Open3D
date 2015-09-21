@@ -84,8 +84,8 @@ export interface NativeBinding {
     docStamp(document: string, request?: { revision: number }): string;
     /** Counts, ids and bounds as JSON text. */
     docSummary(document: string): string;
-    /** Measured topology as JSON text; the request defaults to `{}`. */
-    docDiagnose(document: string, request?: string): string;
+    /** Measured topology; the request defaults to every definition at the evaluated stage. */
+    docDiagnose(document: string, request?: unknown): unknown;
     /** Live vertices of one definition. */
     docVertices(document: string, request: { definition: number }): {
         definition: number;

@@ -175,9 +175,33 @@ pub fn doc_summary(document: String) -> Result<JsValue, String> {
 
 /// Measured topology and deformation health of a document.
 #[wasm_function(js_name = "docDiagnose")]
-pub fn doc_diagnose(document: String, request: Option<String>) -> Result<JsValue, String> {
-    let text = request.unwrap_or_else(|| "{}".to_owned());
-    answer(doc::diagnose(&document, &text))
+fn doc_diagnose(document: String, request: Option<DiagnoseRequestDto>) -> Result<DiagnoseResultDto, String> {
+    let request = request.unwrap_or_default();
+    let options = doc::DiagnoseOptions { definition: request.definition, tolerance: request.tolerance, stage: request.stage };
+    let result = doc::diagnose_typed(&document, &options).map_err(failure)?;
+    Ok(DiagnoseResultDto {
+        tolerance: result.tolerance,
+        closed: result.closed,
+        meshes: result
+            .meshes
+            .into_iter()
+            .map(|mesh| MeshDiagnosisDto {
+                definition: mesh.definition,
+                name: mesh.name,
+                stage: mesh.stage,
+                modifiers: mesh.modifiers,
+                closed: mesh.closed,
+                boundary_edges: mesh.boundary_edges.into_iter().map(|edge| DiagnosedEdgeDto { a: edge.a, b: edge.b }).collect(),
+                non_manifold_edges: mesh.non_manifold_edges.into_iter().map(|edge| DiagnosedEdgeDto { a: edge.a, b: edge.b }).collect(),
+                degenerate_faces: mesh.degenerate_faces,
+                duplicate_vertices: mesh.duplicate_vertices,
+                dangling_faces: mesh.dangling_faces,
+                surface_area: mesh.surface_area,
+                signed_volume: mesh.signed_volume,
+                bounds: BoundsDto { min: mesh.bounds_min, max: mesh.bounds_max },
+            })
+            .collect(),
+    })
 }
 
 /// Live vertices of one definition.
@@ -349,6 +373,50 @@ fn compose_rigid(request: ComposeRigidRequestDto) -> Result<ComposeRigidResultDt
     };
     let result = rigid::compose(&typed).map_err(failure)?;
     Ok(ComposeRigidResultDto { frames: result.frames.into_iter().map(RigidFrameDto::from_core).collect() })
+}
+
+#[derive(Default)]
+#[wasm_object(deny_unknown_fields)]
+struct DiagnoseRequestDto {
+    definition: Option<u32>,
+    tolerance: Option<f32>,
+    stage: Option<String>,
+}
+
+#[wasm_object]
+struct DiagnosedEdgeDto {
+    a: u32,
+    b: u32,
+}
+
+#[wasm_object]
+struct BoundsDto {
+    min: [f32; 3],
+    max: [f32; 3],
+}
+
+#[wasm_object]
+struct MeshDiagnosisDto {
+    definition: u32,
+    name: String,
+    stage: String,
+    modifiers: usize,
+    closed: bool,
+    boundary_edges: Vec<DiagnosedEdgeDto>,
+    non_manifold_edges: Vec<DiagnosedEdgeDto>,
+    degenerate_faces: Vec<u32>,
+    duplicate_vertices: Vec<Vec<u32>>,
+    dangling_faces: Vec<u32>,
+    surface_area: f32,
+    signed_volume: f32,
+    bounds: BoundsDto,
+}
+
+#[wasm_object]
+struct DiagnoseResultDto {
+    tolerance: f32,
+    closed: bool,
+    meshes: Vec<MeshDiagnosisDto>,
 }
 
 #[wasm_object(deny_unknown_fields)]

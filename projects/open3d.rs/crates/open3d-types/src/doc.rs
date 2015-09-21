@@ -138,49 +138,141 @@ pub fn summary(document: &str) -> Result<String, Error> {
     .to_string())
 }
 
+/// What to diagnose: which definition, which tolerance and which stage.
+#[derive(Debug, Clone, Default)]
+pub struct DiagnoseOptions {
+    /// Restrict the measurement to one definition.
+    pub definition: Option<u32>,
+    /// Distance below which two vertices count as the same point.
+    pub tolerance: Option<f32>,
+    /// Measure the evaluated mesh (the default) or the control cage.
+    pub stage: Option<String>,
+}
+
+/// A diagnosed edge between two vertex ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiagnosedEdge {
+    /// First vertex id.
+    pub a: u32,
+    /// Second vertex id.
+    pub b: u32,
+}
+
+/// Measured topology and scale of one definition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshDiagnosis {
+    /// Definition id.
+    pub definition: u32,
+    /// Definition name.
+    pub name: String,
+    /// Stage measured: `evaluated` or `control`.
+    pub stage: String,
+    /// Number of modifier layers in the stack.
+    pub modifiers: usize,
+    /// Whether the mesh is a closed, manifold, area-bearing body.
+    pub closed: bool,
+    /// Edges used by exactly one face.
+    pub boundary_edges: Vec<DiagnosedEdge>,
+    /// Edges used by three or more faces.
+    pub non_manifold_edges: Vec<DiagnosedEdge>,
+    /// Faces with fewer than three corners, a repeated corner or no area.
+    pub degenerate_faces: Vec<u32>,
+    /// Groups of vertices closer than the queried tolerance.
+    pub duplicate_vertices: Vec<Vec<u32>>,
+    /// Faces that reference a missing or dead vertex.
+    pub dangling_faces: Vec<u32>,
+    /// Surface area in square millimetres.
+    pub surface_area: f32,
+    /// Signed volume in cubic millimetres.
+    pub signed_volume: f32,
+    /// Minimum corner of the local bounds.
+    pub bounds_min: Vec3,
+    /// Maximum corner of the local bounds.
+    pub bounds_max: Vec3,
+}
+
+/// Result of diagnosing a document or one definition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiagnoseResult {
+    /// Tolerance used for duplicate detection.
+    pub tolerance: f32,
+    /// Whether every measured mesh is a closed body.
+    pub closed: bool,
+    /// One entry per measured definition.
+    pub meshes: Vec<MeshDiagnosis>,
+}
+
+/// Measures one or every definition with the native diagnostics API.
+pub fn diagnose_typed(document: &str, options: &DiagnoseOptions) -> Result<DiagnoseResult, Error> {
+    let document = decode_document(document)?;
+    let tolerance = options.tolerance.unwrap_or(1e-3).max(0.0);
+    let mut meshes = Vec::new();
+    for definition in document.definitions() {
+        if options.definition.is_some_and(|only| only != definition.id.0) {
+            continue;
+        }
+        let stage = options.stage.as_deref().unwrap_or("evaluated");
+        let mesh = stage_mesh(&document, definition.id, options.stage.as_deref())?;
+        let facts = mesh.diagnose(tolerance);
+        let bounds = mesh.bounds();
+        meshes.push(MeshDiagnosis {
+            definition: definition.id.0,
+            name: definition.name.clone(),
+            stage: stage.to_owned(),
+            modifiers: definition.modifiers.len(),
+            closed: facts.is_closed_body(),
+            boundary_edges: facts.boundary_edges.iter().map(|edge| DiagnosedEdge { a: edge.a.0, b: edge.b.0 }).collect(),
+            non_manifold_edges: facts.non_manifold_edges.iter().map(|edge| DiagnosedEdge { a: edge.a.0, b: edge.b.0 }).collect(),
+            degenerate_faces: facts.degenerate_faces.iter().map(|face| face.0).collect(),
+            duplicate_vertices: facts.duplicate_vertices.iter().map(|group| group.iter().map(|vertex| vertex.0).collect()).collect(),
+            dangling_faces: facts.dangling_faces.iter().map(|face| face.0).collect(),
+            surface_area: mesh.surface_area(),
+            signed_volume: mesh.signed_volume(),
+            bounds_min: bounds.min,
+            bounds_max: bounds.max,
+        });
+    }
+    if let Some(only) = options.definition {
+        if meshes.is_empty() {
+            return Err(Error::invalid_input(format!("no definition {only}")));
+        }
+    }
+    let closed = meshes.iter().all(|mesh| mesh.closed);
+    Ok(DiagnoseResult { tolerance, closed, meshes })
+}
+
 /// Measures one definition (or every definition) instead of presuming it.
 ///
 /// Returns boundary and non-manifold edges, degenerate and dangling faces,
 /// duplicate vertices, plus surface area and signed volume per mesh. A closed
 /// body is therefore a measurement, not a promise.
 pub fn diagnose(document: &str, request: &str) -> Result<String, Error> {
-    let document = decode_document(document)?;
     let request: DiagnoseRequest = decode_request(request)?;
-    let tolerance = request.tolerance.unwrap_or(1e-3).max(0.0);
-    let mut meshes = Vec::new();
-    for definition in document.definitions() {
-        if request.definition.is_some_and(|only| only != definition.id.0) {
-            continue;
-        }
-        let stage = request.stage.as_deref().unwrap_or("evaluated");
-        let mesh = match stage_mesh(&document, definition.id, request.stage.as_deref()) {
-            Ok(mesh) => mesh,
-            Err(error) => return Err(error),
-        };
-        let facts = mesh.diagnose(tolerance);
-        meshes.push(json!({
-            "definition": definition.id.0,
-            "name": definition.name,
-            "stage": stage,
-            "modifiers": definition.modifiers.len(),
-            "closed": facts.is_closed_body(),
-            "boundaryEdges": facts.boundary_edges,
-            "nonManifoldEdges": facts.non_manifold_edges,
-            "degenerateFaces": facts.degenerate_faces,
-            "duplicateVertices": facts.duplicate_vertices,
-            "danglingFaces": facts.dangling_faces,
-            "surfaceArea": mesh.surface_area(),
-            "signedVolume": mesh.signed_volume(),
-            "bounds": mesh.bounds(),
-        }));
-    }
-    if let Some(only) = request.definition {
-        if meshes.is_empty() {
-            return Err(Error::invalid_input(format!("no definition {only}")));
-        }
-    }
-    let closed = meshes.iter().all(|mesh| mesh["closed"].as_bool() == Some(true));
-    Ok(json!({ "tolerance": tolerance, "closed": closed, "meshes": meshes }).to_string())
+    let options = DiagnoseOptions { definition: request.definition, tolerance: request.tolerance, stage: request.stage };
+    let result = diagnose_typed(document, &options)?;
+    let meshes: Vec<Value> = result
+        .meshes
+        .iter()
+        .map(|mesh| {
+            let edges = |edges: &[DiagnosedEdge]| edges.iter().map(|edge| json!({ "a": edge.a, "b": edge.b })).collect::<Vec<_>>();
+            json!({
+                "definition": mesh.definition,
+                "name": mesh.name,
+                "stage": mesh.stage,
+                "modifiers": mesh.modifiers,
+                "closed": mesh.closed,
+                "boundaryEdges": edges(&mesh.boundary_edges),
+                "nonManifoldEdges": edges(&mesh.non_manifold_edges),
+                "degenerateFaces": mesh.degenerate_faces,
+                "duplicateVertices": mesh.duplicate_vertices,
+                "danglingFaces": mesh.dangling_faces,
+                "surfaceArea": mesh.surface_area,
+                "signedVolume": mesh.signed_volume,
+                "bounds": { "min": mesh.bounds_min, "max": mesh.bounds_max },
+            })
+        })
+        .collect();
+    Ok(json!({ "tolerance": result.tolerance, "closed": result.closed, "meshes": meshes }).to_string())
 }
 
 /// One live vertex: stable id and local position in millimetres.
