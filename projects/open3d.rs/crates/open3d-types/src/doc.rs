@@ -17,7 +17,7 @@ use media_mesh::{
     Axis, DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, Modifier, Morph, ObjectId,
     ObjOptions, UnwrapOptions, VertexId, WeightedVertex, to_obj_with,
 };
-use crate::skeletal_animation::ClipDeclaration;
+use crate::clip::ClipDeclaration;
 use media_skeletal_animation::JointRecord;
 use media_types::Error;
 use serde::de::DeserializeOwned;
@@ -564,15 +564,37 @@ pub fn check(document: &str, request: &str) -> Result<String, Error> {
     serde_json::to_string(&report).map_err(|error| Error::invalid_input(format!("check: {error}")))
 }
 
-/// Writes the visible scene as one binary glTF and answers `{ bytes, glb }`.
-///
-/// The file is self-contained: one JSON chunk, one binary chunk and positions in
-/// metres. The answer carries base64 because the binding surface is JSON text.
-pub fn export_glb(document: &str, request: &str) -> Result<String, Error> {
+/// Options of one binary glTF export in native form.
+#[derive(Debug, Clone)]
+pub struct GlbOptions {
+    /// Optional generator string stored in the glTF asset.
+    pub generator: Option<String>,
+    /// Frames per second used to turn key frames into glTF seconds.
+    pub fps: f32,
+    /// Clips baked into the file; each one needs the document skeleton.
+    pub animations: Vec<ClipDeclaration>,
+    /// Names of clips stored in the document to bake as well.
+    pub clips: Vec<String>,
+}
+
+impl Default for GlbOptions {
+    fn default() -> Self {
+        Self { generator: None, fps: 24.0, animations: Vec::new(), clips: Vec::new() }
+    }
+}
+
+/// One binary glTF export result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlbExport {
+    /// Complete GLB bytes.
+    pub glb: Vec<u8>,
+}
+
+/// Writes the visible scene as one binary glTF.
+pub fn export_glb_typed(document: &str, options: &GlbOptions) -> Result<GlbExport, Error> {
     let document = decode_document(document)?;
-    let request: GlbRequest = decode_request(request)?;
-    let mut clips: Vec<&ClipDeclaration> = request.animations.iter().collect();
-    for name in &request.clips {
+    let mut clips: Vec<&ClipDeclaration> = options.animations.iter().collect();
+    for name in &options.clips {
         // A stored clip is looked up by name, so the same document that saved it
         // exports it without the host restating every key.
         let clip = document
@@ -584,13 +606,29 @@ pub fn export_glb(document: &str, request: &str) -> Result<String, Error> {
     for clip in clips {
         animations.push(crate::skeletal_animation::glb_animation(clip, document.skeleton())?);
     }
-    let options = media_mesh::model_exchange::BinaryGltfExportOptions {
-        generator: request.generator,
-        frames_per_second: request.fps,
+    let export = media_mesh::model_exchange::BinaryGltfExportOptions {
+        generator: options.generator.clone(),
+        frames_per_second: options.fps,
         animations,
     };
-    let bytes = media_mesh::model_exchange::write_binary_gltf(&document, &options)?;
-    Ok(json!({ "bytes": bytes.len(), "glb": base64(&bytes) }).to_string())
+    let glb = media_mesh::model_exchange::write_binary_gltf(&document, &export)?;
+    Ok(GlbExport { glb })
+}
+
+/// Writes the visible scene as one binary glTF and answers `{ bytes, glb }`.
+///
+/// The file is self-contained: one JSON chunk, one binary chunk and positions in
+/// metres. The answer carries base64 because the binding surface is JSON text.
+pub fn export_glb(document: &str, request: &str) -> Result<String, Error> {
+    let request: GlbRequest = decode_request(request)?;
+    let options = GlbOptions {
+        generator: request.generator,
+        fps: request.fps,
+        animations: request.animations,
+        clips: request.clips,
+    };
+    let result = export_glb_typed(document, &options)?;
+    Ok(json!({ "bytes": result.glb.len(), "glb": base64(&result.glb) }).to_string())
 }
 
 /// Encodes bytes as standard base64 so a JSON answer can carry PNG data.

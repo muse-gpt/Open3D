@@ -144,7 +144,7 @@ struct IkRequest {
 /// Clips are stored exactly as the document writes them, so the wire shape has a
 /// single owner: `media_mesh::ClipRecord`. Its rotation tracks use axis and angle
 /// in the joint's own rest space, the same convention a pose request takes.
-pub(crate) use media_mesh::ClipRecord as ClipDeclaration;
+use crate::clip::ClipDeclaration;
 
 /// A sampling request: the skeleton, the clip and the frame to evaluate.
 ///
@@ -444,6 +444,70 @@ pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>)
     })
 }
 
+/// One sampled turn: a joint, the axis in its rest space and the angle in degrees.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampledRotation {
+    /// Joint name.
+    pub joint: String,
+    /// Turn axis in the joint's own rest space.
+    pub axis: Vec3,
+    /// Turn angle in degrees.
+    pub degrees: f32,
+}
+
+/// What one clip sample produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampleResult {
+    /// Joints the clip actually keyed, at the sampled frame.
+    pub rotations: Vec<SampledRotation>,
+    /// Names of joints a hinge limited.
+    pub clamped: Vec<String>,
+    /// Project frame sampled.
+    pub frame: f32,
+    /// Clip length in frames.
+    pub length: i32,
+    /// What happens after one pass.
+    pub loop_mode: crate::clip::LoopMode,
+}
+
+/// Samples a keyed clip at one frame and answers the turns it produced.
+pub fn sample_typed(joints: &[JointDeclaration], clip: &ClipDeclaration, frame: f32, clamp: bool) -> Result<SampleResult, Error> {
+    if !frame.is_finite() {
+        return Err(Error::invalid_input("sample: frame must be a finite number"));
+    }
+    if !clip.translations.is_empty() || !clip.objects.is_empty() || !clip.morphs.is_empty() {
+        // The answer is a pose, so a clip that also moves joints, placements or
+        // shape keys would lose that part silently. It belongs in `exportGlb`.
+        return Err(Error::invalid_input("sample answers rotations only, so a clip with translations, objects or morphs goes to the GLB export"));
+    }
+    let (skeleton, ids) = build(joints)?;
+    let mut built = Clip::new(&clip.name, clip.length)?;
+    built.set_loop_mode(clip.loop_mode);
+    for track in &clip.tracks {
+        let joint = *ids
+            .get(&track.joint)
+            .ok_or_else(|| Error::invalid_input(format!("clip names the unknown joint `{}`", track.joint)))?;
+        for key in &track.keys {
+            let rotation = Quat::from_axis_angle(key.axis, key.degrees)
+                .ok_or_else(|| Error::invalid_input(format!("the key at frame {} of `{}` has no axis", key.at, track.joint)))?;
+            built.insert_key(joint, Key { at: key.at, value: rotation, ease: key.ease, curve: key.curve })?;
+        }
+    }
+    let mut pose = built.sample(frame)?.fitted(&skeleton);
+    let limited = if clamp { pose.clamp(&skeleton) } else { Vec::new() };
+    skeleton.world(&pose)?;
+    let rotations = skeleton
+        .joints()
+        .iter()
+        .filter_map(|joint| {
+            axis_degrees(pose.rotation(joint.id))
+                .map(|(axis, degrees)| SampledRotation { joint: joint.name.clone(), axis, degrees })
+        })
+        .collect();
+    let clamped = limited.iter().filter_map(|id| skeleton.joint(*id).map(|joint| joint.name.clone())).collect();
+    Ok(SampleResult { rotations, clamped, frame, length: built.length(), loop_mode: built.loop_mode() })
+}
+
 /// Samples a keyed clip at one frame and answers the turns it produced.
 ///
 /// The answer is the same axis-and-angle shape a pose request takes, so a host
@@ -454,42 +518,15 @@ pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>)
 pub fn sample(request: &str) -> Result<String, Error> {
     let request: SampleRequest =
         serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
-    if !request.clip.translations.is_empty() || !request.clip.objects.is_empty() || !request.clip.morphs.is_empty() {
-        // The answer is a pose, so a clip that also moves joints, placements or
-        // shape keys would lose that part silently. It belongs in `exportGlb`.
-        return Err(Error::invalid_input("sample answers rotations only, so a clip with translations, objects or morphs goes to the GLB export"));
-    }
-    let (skeleton, ids) = build(&request.joints)?;
-    let mut clip = Clip::new(&request.clip.name, request.clip.length)?;
-    clip.set_loop_mode(request.clip.loop_mode);
-    for track in &request.clip.tracks {
-        let joint = *ids
-            .get(&track.joint)
-            .ok_or_else(|| Error::invalid_input(format!("clip names the unknown joint `{}`", track.joint)))?;
-        for key in &track.keys {
-            let rotation = Quat::from_axis_angle(key.axis, key.degrees)
-                .ok_or_else(|| Error::invalid_input(format!("the key at frame {} of `{}` has no axis", key.at, track.joint)))?;
-            clip.insert_key(joint, Key { at: key.at, value: rotation, ease: key.ease, curve: key.curve })?;
-        }
-    }
-    let mut pose = clip.sample(request.frame)?.fitted(&skeleton);
-    let clamped = if request.clamp { pose.clamp(&skeleton) } else { Vec::new() };
-    skeleton.world(&pose)?;
-    let rotations: Vec<Value> = skeleton
-        .joints()
-        .iter()
-        .filter_map(|joint| {
-            axis_degrees(pose.rotation(joint.id))
-                .map(|(axis, degrees)| json!({ "joint": joint.name, "axis": axis, "degrees": degrees }))
-        })
-        .collect();
-    let limited: Vec<&str> = clamped.iter().filter_map(|id| skeleton.joint(*id).map(|joint| joint.name.as_str())).collect();
+    let result = sample_typed(&request.joints, &request.clip, request.frame, request.clamp)?;
+    let rotations: Vec<Value> =
+        result.rotations.iter().map(|rotation| json!({ "joint": rotation.joint, "axis": rotation.axis, "degrees": rotation.degrees })).collect();
     Ok(json!({
         "rotations": rotations,
-        "clamped": limited,
-        "frame": request.frame,
-        "length": clip.length(),
-        "loopMode": clip.loop_mode(),
+        "clamped": result.clamped,
+        "frame": result.frame,
+        "length": result.length,
+        "loopMode": crate::clip::loop_mode_name(result.loop_mode),
     })
     .to_string())
 }

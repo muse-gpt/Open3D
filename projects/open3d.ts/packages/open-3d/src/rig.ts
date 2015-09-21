@@ -277,5 +277,5 @@ export function solveTwoBone(chain: InverseKinematicsOptions): InverseKinematics
  */
 export function sampleClip(options: ClipSampleOptions): ClipSampleResult {
     const request = { ...options, clamp: options.clamp ?? true };
-    return JSON.parse(native.skeletalAnimationSample(JSON.stringify(request))) as ClipSampleResult;
+    return native.skeletalAnimationSample(request);
 }

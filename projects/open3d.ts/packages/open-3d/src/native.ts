@@ -99,8 +99,8 @@ export interface NativeBinding {
     docEvaluate(document: string, request?: string): string;
     /** Checks the document at rest and at one instant; answers the health report. */
     docCheck(document: string, request?: string): string;
-    /** Writes the visible scene as one binary glTF; answers `{ bytes, glb }`. */
-    docExportGlb(document: string, request?: string): string;
+    /** Writes the visible scene as one binary glTF; answers the byte length and raw GLB bytes. */
+    docExportGlb(document: string, request?: unknown): { bytes: number; glb: Uint8Array };
     /** Picks the frontmost surface at one pixel; answers typed x, y, size and hit. */
     docPick(document: string, request: unknown): NativePickAnswer;
     /** Poses a declared skeleton; answers typed posed joints and clamped names. */
@@ -117,8 +117,14 @@ export interface NativeBinding {
         reached: boolean;
         residual: number;
     };
-    /** Samples a keyed clip; answers `{ rotations, clamped, frame, length }`. */
-    skeletalAnimationSample(request: string): string;
+    /** Samples a keyed clip; answers typed rotations, clamped names, frame, length and loop mode. */
+    skeletalAnimationSample(request: unknown): {
+        rotations: Array<{ joint: string; axis: [number, number, number]; degrees: number }>;
+        clamped: string[];
+        frame: number;
+        length: number;
+        loopMode: 'once' | 'repeat' | 'ping-pong';
+    };
     /** Transforms a batch of points and directions by one rigid frame. */
     transformRigid(request: unknown): { points: [number, number, number][]; vectors: [number, number, number][] };
     /** Composes an outer rigid frame with a batch of inner frames. */

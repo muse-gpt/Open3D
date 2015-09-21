@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 
-use open3d::{Error, contract as core, doc, review, rigid, skeletal_animation};
+use open3d::{Error, clip, contract as core, doc, review, rigid, skeletal_animation};
 use wae_napi::{Bytes, CallContext, JsValue, Nullable, Result, function, json_text_to_js, object, register_module};
 
 /// Library version used by `@wae/open-3d`.
@@ -35,7 +35,7 @@ fn version() -> Result<String> {
 }
 
 /// Build provenance of this binary.
-#[object]
+#[object(deny_unknown_fields)]
 struct BuildInfo {
     /// Crate version.
     version: String,
@@ -61,34 +61,34 @@ fn build() -> Result<BuildInfo> {
     })
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct ContractUnits {
     name: String,
     per_metre: f64,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct ContractSpace {
     stored: String,
     pivot: String,
     world_derived: bool,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct ContractIdentity {
     objects: String,
     elements: String,
     reorder_stable: bool,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct ContractFormats {
     export: Vec<String>,
     planned: Vec<String>,
 }
 
 /// JavaScript projection of the frozen authoring contract.
-#[object]
+#[object(deny_unknown_fields)]
 struct ContractSurface {
     schema: String,
     units: ContractUnits,
@@ -298,8 +298,23 @@ fn skeletal_animation_inverse_kinematics(request: IkRequestDto) -> Result<IkSolu
 
 /// Samples a keyed clip at one frame and answers the turns a pose can take.
 #[function(js_name = "skeletalAnimationSample")]
-fn skeletal_animation_sample(request: String) -> Result<String> {
-    skeletal_animation::sample(&request).map_err(native_error)
+fn skeletal_animation_sample(request: SampleRequestDto) -> Result<SampleResultDto> {
+    let clip = clip_into_core(request.clip)?;
+    let frame = request.frame;
+    let clamp = request.clamp.unwrap_or(true);
+    let skeleton = skeleton_from(request.joints, None, None);
+    let result = skeletal_animation::sample_typed(&skeleton.joints, &clip, frame, clamp).map_err(native_error)?;
+    Ok(SampleResultDto {
+        rotations: result
+            .rotations
+            .into_iter()
+            .map(|rotation| SampledRotationDto { joint: rotation.joint, axis: rotation.axis, degrees: rotation.degrees })
+            .collect(),
+        clamped: result.clamped,
+        frame: result.frame,
+        length: result.length,
+        loop_mode: clip::loop_mode_name(result.loop_mode).to_owned(),
+    })
 }
 
 /// Transforms a batch of points and directions by one rigid frame.
@@ -327,9 +342,18 @@ fn compose_rigid(request: ComposeRigidRequestDto) -> Result<ComposeRigidResultDt
 
 /// Writes the visible scene as one binary glTF and answers `{ bytes, glb }`.
 #[function(js_name = "docExportGlb")]
-fn doc_export_glb(document: String, request: Option<String>) -> Result<String> {
-    let request = request.unwrap_or_else(|| "{}".to_owned());
-    doc::export_glb(&document, &request).map_err(native_error)
+fn doc_export_glb(document: String, request: Option<GlbOptionsDto>) -> Result<GlbExportDto> {
+    let request = request.unwrap_or_default();
+    let animations =
+        request.animations.unwrap_or_default().into_iter().map(clip_into_core).collect::<Result<Vec<_>>>()?;
+    let options = doc::GlbOptions {
+        generator: request.generator,
+        fps: request.fps.unwrap_or(24.0),
+        animations,
+        clips: request.clips.unwrap_or_default(),
+    };
+    let result = doc::export_glb_typed(&document, &options).map_err(native_error)?;
+    Ok(GlbExportDto { bytes: result.glb.len(), glb: Bytes(result.glb) })
 }
 
 /// Surfaces a domain failure with its stable code and structured facts.
@@ -337,29 +361,29 @@ fn native_error(error: Error) -> wae_napi::Error {
     wae_napi::Error::new(core::failure(&error)).code(error.code().to_owned())
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct StampDto {
     revision: u32,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct VerticesRequestDto {
     definition: u32,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct VertexDto {
     id: u32,
     position: [f32; 3],
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct VerticesResultDto {
     definition: u32,
     vertices: Vec<VertexDto>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct ExportObjRequestDto {
     definition: Option<u32>,
     name: Option<String>,
@@ -367,7 +391,131 @@ struct ExportObjRequestDto {
     stage: Option<String>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
+struct CurveDto {
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+}
+
+#[object(deny_unknown_fields)]
+struct RotationKeyDto {
+    at: i32,
+    axis: [f32; 3],
+    degrees: f32,
+    ease: Option<String>,
+    curve: Option<CurveDto>,
+}
+
+#[object(deny_unknown_fields)]
+struct RotationTrackDto {
+    joint: String,
+    keys: Vec<RotationKeyDto>,
+}
+
+#[object(deny_unknown_fields)]
+struct TranslationKeyDto {
+    at: i32,
+    offset: [f32; 3],
+    ease: Option<String>,
+    curve: Option<CurveDto>,
+}
+
+#[object(deny_unknown_fields)]
+struct TranslationTrackDto {
+    joint: String,
+    keys: Vec<TranslationKeyDto>,
+}
+
+#[object(deny_unknown_fields)]
+struct WeightKeyDto {
+    at: i32,
+    weight: f32,
+    ease: Option<String>,
+    curve: Option<CurveDto>,
+}
+
+#[object(deny_unknown_fields)]
+struct MorphTrackDto {
+    definition: u32,
+    morph: String,
+    keys: Vec<WeightKeyDto>,
+}
+
+#[object(deny_unknown_fields)]
+struct ObjectKeyDto {
+    at: i32,
+    offset: [f32; 3],
+    ease: Option<String>,
+    curve: Option<CurveDto>,
+}
+
+#[object(deny_unknown_fields)]
+struct ObjectTrackDto {
+    object: String,
+    keys: Vec<ObjectKeyDto>,
+}
+
+#[object(deny_unknown_fields)]
+struct ClipWindowDto {
+    start: u32,
+    len: u32,
+    loop_mode: Option<String>,
+}
+
+#[object(deny_unknown_fields)]
+struct ClipDto {
+    name: String,
+    length: i32,
+    loop_mode: Option<String>,
+    window: Option<ClipWindowDto>,
+    tracks: Option<Vec<RotationTrackDto>>,
+    translations: Option<Vec<TranslationTrackDto>>,
+    objects: Option<Vec<ObjectTrackDto>>,
+    morphs: Option<Vec<MorphTrackDto>>,
+}
+
+#[object(deny_unknown_fields)]
+struct SampleRequestDto {
+    joints: Vec<JointDto>,
+    clip: ClipDto,
+    frame: f32,
+    clamp: Option<bool>,
+}
+
+#[object(deny_unknown_fields)]
+struct SampledRotationDto {
+    joint: String,
+    axis: [f32; 3],
+    degrees: f32,
+}
+
+#[object(deny_unknown_fields)]
+struct SampleResultDto {
+    rotations: Vec<SampledRotationDto>,
+    clamped: Vec<String>,
+    frame: f32,
+    length: i32,
+    loop_mode: String,
+}
+
+#[derive(Default)]
+#[object(deny_unknown_fields)]
+struct GlbOptionsDto {
+    generator: Option<String>,
+    fps: Option<f32>,
+    animations: Option<Vec<ClipDto>>,
+    clips: Option<Vec<String>>,
+}
+
+#[object(deny_unknown_fields)]
+struct GlbExportDto {
+    bytes: usize,
+    glb: Bytes,
+}
+
+#[object(deny_unknown_fields)]
 struct RigidFrameDto {
     translation: Option<[f32; 3]>,
     rotation: Option<[f32; 4]>,
@@ -386,38 +534,38 @@ impl RigidFrameDto {
     }
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct TransformRigidRequestDto {
     frame: RigidFrameDto,
     points: Option<Vec<[f32; 3]>>,
     vectors: Option<Vec<[f32; 3]>>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct TransformRigidResultDto {
     points: Vec<[f32; 3]>,
     vectors: Vec<[f32; 3]>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct ComposeRigidRequestDto {
     outer: RigidFrameDto,
     inners: Option<Vec<RigidFrameDto>>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct ComposeRigidResultDto {
     frames: Vec<RigidFrameDto>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct ProjectionDto {
     kind: String,
     vertical_size: Option<f32>,
     vertical_fov_degrees: Option<f32>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct CameraDto {
     eye: [f32; 3],
     target: [f32; 3],
@@ -427,7 +575,7 @@ struct CameraDto {
     far: Option<f32>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct ShadeDto {
     background: Option<[u8; 3]>,
     clay: Option<[u8; 3]>,
@@ -435,20 +583,20 @@ struct ShadeDto {
     ambient: Option<f32>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct BoneDto {
     head: [f32; 3],
     tail: [f32; 3],
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct HingeDto {
     axis: [f32; 3],
     low: f32,
     high: f32,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct JointDto {
     name: String,
     parent: Option<String>,
@@ -458,20 +606,20 @@ struct JointDto {
     hinge: Option<HingeDto>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct RotationDto {
     joint: String,
     axis: [f32; 3],
     degrees: f32,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct TranslationDto {
     joint: String,
     offset: [f32; 3],
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct PoseDto {
     joints: Vec<JointDto>,
     rotations: Option<Vec<RotationDto>>,
@@ -479,13 +627,13 @@ struct PoseDto {
     clamp: Option<bool>,
 }
 
-#[object]
-struct ClipDto {
+#[object(deny_unknown_fields)]
+struct RenderClipDto {
     name: String,
     frame: f32,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct RenderRequestDto {
     camera: CameraDto,
     width: u32,
@@ -500,10 +648,10 @@ struct RenderRequestDto {
     weight_joint: Option<u32>,
     depth_range: Option<[f32; 2]>,
     pose: Option<PoseDto>,
-    clip: Option<ClipDto>,
+    clip: Option<RenderClipDto>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct RenderResultDto {
     width: u32,
     height: u32,
@@ -512,7 +660,7 @@ struct RenderResultDto {
     images: HashMap<String, Bytes>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct PickRequestDto {
     camera: CameraDto,
     width: u32,
@@ -520,10 +668,10 @@ struct PickRequestDto {
     x: u32,
     y: u32,
     pose: Option<PoseDto>,
-    clip: Option<ClipDto>,
+    clip: Option<RenderClipDto>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct PickHitDto {
     object: u32,
     name: String,
@@ -536,13 +684,96 @@ struct PickHitDto {
     uv: Nullable<[f32; 2]>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct PickResultDto {
     x: u32,
     y: u32,
     width: u32,
     height: u32,
     hit: Nullable<PickHitDto>,
+}
+
+fn curve_into_core(curve: CurveDto) -> clip::Curve {
+    clip::Curve { x1: curve.x1, y1: curve.y1, x2: curve.x2, y2: curve.y2 }
+}
+
+fn ease_from(name: Option<String>) -> Result<clip::Ease> {
+    match name {
+        None => Ok(clip::Ease::Linear),
+        Some(name) => clip::ease_named(&name).map_err(native_error),
+    }
+}
+
+fn loop_mode_from(name: Option<String>) -> Result<clip::LoopMode> {
+    match name {
+        None => Ok(clip::LoopMode::Once),
+        Some(name) => clip::loop_mode_named(&name).map_err(native_error),
+    }
+}
+
+fn clip_into_core(value: ClipDto) -> Result<clip::ClipDeclaration> {
+    let window = match value.window {
+        None => None,
+        Some(window) => Some(clip::TimeWindow { start: window.start, len: window.len, loop_mode: loop_mode_from(window.loop_mode)? }),
+    };
+    let mut tracks = Vec::new();
+    for track in value.tracks.unwrap_or_default() {
+        let mut keys = Vec::with_capacity(track.keys.len());
+        for key in track.keys {
+            keys.push(clip::RotationKey {
+                at: key.at,
+                axis: key.axis,
+                degrees: key.degrees,
+                ease: ease_from(key.ease)?,
+                curve: key.curve.map(curve_into_core),
+            });
+        }
+        tracks.push(clip::RotationTrack { joint: track.joint, keys });
+    }
+    let mut translations = Vec::new();
+    for track in value.translations.unwrap_or_default() {
+        let mut keys = Vec::with_capacity(track.keys.len());
+        for key in track.keys {
+            keys.push(clip::TranslationKey {
+                at: key.at,
+                offset: key.offset,
+                ease: ease_from(key.ease)?,
+                curve: key.curve.map(curve_into_core),
+            });
+        }
+        translations.push(clip::TranslationTrack { joint: track.joint, keys });
+    }
+    let mut objects = Vec::new();
+    for track in value.objects.unwrap_or_default() {
+        let mut keys = Vec::with_capacity(track.keys.len());
+        for key in track.keys {
+            keys.push(clip::ObjectKey {
+                at: key.at,
+                offset: key.offset,
+                ease: ease_from(key.ease)?,
+                curve: key.curve.map(curve_into_core),
+            });
+        }
+        objects.push(clip::ObjectTrack { object: track.object, keys });
+    }
+    let mut morphs = Vec::new();
+    for track in value.morphs.unwrap_or_default() {
+        let mut keys = Vec::with_capacity(track.keys.len());
+        for key in track.keys {
+            keys.push(clip::WeightKey { at: key.at, weight: key.weight, ease: ease_from(key.ease)?, curve: key.curve.map(curve_into_core) });
+        }
+        morphs.push(clip::MorphTrack { definition: track.definition, morph: track.morph, keys });
+    }
+    Ok(clip::ClipDeclaration {
+        name: value.name,
+        length: value.length,
+        loop_mode: loop_mode_from(value.loop_mode)?,
+        window,
+        tracks,
+        translations,
+        objects,
+        morphs,
+    })
 }
 
 impl CameraDto {
@@ -599,7 +830,7 @@ fn pose_into_core(value: PoseDto) -> review::RenderPose {
     }
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct PosedJointDto {
     name: String,
     head: [f32; 3],
@@ -607,19 +838,19 @@ struct PosedJointDto {
     length: f32,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct PoseResultDto {
     joints: Vec<PosedJointDto>,
     clamped: Vec<String>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct InfluenceDto {
     joint: String,
     weight: f32,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct TrsDto {
     translation: Option<[f32; 3]>,
     rotation: Option<[f32; 4]>,
@@ -627,7 +858,7 @@ struct TrsDto {
     pivot: Option<[f32; 3]>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct DeformRequestDto {
     joints: Vec<JointDto>,
     rotations: Option<Vec<RotationDto>>,
@@ -638,12 +869,12 @@ struct DeformRequestDto {
     influences: Vec<Vec<InfluenceDto>>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct DeformResultDto {
     positions: Vec<[f32; 3]>,
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct IkRequestDto {
     head: [f32; 3],
     joint: [f32; 3],
@@ -652,7 +883,7 @@ struct IkRequestDto {
     pole: [f32; 3],
 }
 
-#[object]
+#[object(deny_unknown_fields)]
 struct IkSolutionDto {
     elbow: [f32; 3],
     effector: [f32; 3],

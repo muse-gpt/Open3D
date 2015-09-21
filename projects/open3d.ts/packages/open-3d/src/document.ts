@@ -1201,8 +1201,8 @@ export class ModelDocument {
      * The bytes are self-contained: no external buffer, image or texture.
      */
     exportGlb(options: GlbOptions = {}): Uint8Array {
-        const answer = JSON.parse(native.docExportGlb(this.text, JSON.stringify(options))) as { glb: string };
-        return Buffer.from(answer.glb, 'base64');
+        const answer = native.docExportGlb(this.text, options);
+        return Buffer.from(answer.glb.buffer, answer.glb.byteOffset, answer.glb.byteLength);
     }
 
     /**
