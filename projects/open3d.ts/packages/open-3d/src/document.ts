@@ -1170,7 +1170,7 @@ export class ModelDocument {
 
     /** Ids, names, counts, previews and world bounds. */
     summary(): DocumentSummary {
-        return JSON.parse(native.docSummary(this.text)) as DocumentSummary;
+        return native.docSummary(this.text) as DocumentSummary;
     }
 
     /** Measures the topology of one definition or of all of them. */

@@ -96,44 +96,293 @@ pub fn stamp(document: &str, request: &str) -> Result<String, Error> {
     stamp_typed(document, request.revision)
 }
 
+/// An axis-aligned bounding box in millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bounds {
+    /// Minimum corner.
+    pub min: Vec3,
+    /// Maximum corner.
+    pub max: Vec3,
+}
+
+/// Counts a host panel can show without opening the geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocumentCounts {
+    /// Number of definitions.
+    pub definitions: usize,
+    /// Number of placements.
+    pub objects: usize,
+    /// Number of visible placements.
+    pub visible_objects: usize,
+    /// Control-cage vertices across definitions.
+    pub vertices: usize,
+    /// Control-cage faces across definitions.
+    pub faces: usize,
+    /// Material slots.
+    pub materials: usize,
+    /// Embedded textures.
+    pub textures: usize,
+    /// Stored clips.
+    pub clips: usize,
+    /// Skeleton joints, zero when the document has no skeleton.
+    pub joints: usize,
+}
+
+/// One definition's preview: counts and bounds, no pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshSummary {
+    /// Definition id.
+    pub definition: u32,
+    /// Definition name.
+    pub name: String,
+    /// Control-cage vertices.
+    pub vertices: usize,
+    /// Control-cage faces.
+    pub faces: usize,
+    /// Local bounds of the control cage.
+    pub bounds: Bounds,
+    /// Named face groups, sorted by name.
+    pub groups: Vec<String>,
+    /// Face corners with texture coordinates.
+    pub uv_corners: usize,
+    /// Edges marked as seams.
+    pub seams: usize,
+    /// Modifier layers in the stack.
+    pub modifiers: usize,
+    /// Faces after the stack is evaluated.
+    pub evaluated_faces: usize,
+    /// Vertices after the stack is evaluated.
+    pub evaluated_vertices: usize,
+    /// Whether the stack evaluates.
+    pub stack_ok: bool,
+    /// Whether the definition carries per-vertex skin weights.
+    pub skinned: bool,
+    /// Vertices with weights.
+    pub weighted_vertices: usize,
+    /// Shape keys.
+    pub morphs: usize,
+}
+
+/// One material slot's summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaterialSummary {
+    /// Slot name.
+    pub name: String,
+    /// Base colour string.
+    pub color: String,
+    /// Base colour texture index when assigned.
+    pub texture: Option<u16>,
+    /// Normal texture index when assigned.
+    pub normal_texture: Option<u16>,
+    /// Metallic-roughness texture index when assigned.
+    pub metallic_roughness_texture: Option<u16>,
+}
+
+/// One material slot override on a placement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaterialOverrideSummary {
+    /// Slot the override applies to.
+    pub slot: u16,
+    /// Material slot used instead.
+    pub material: u16,
+}
+
+/// One placement's summary.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectSummary {
+    /// Stable placement id.
+    pub id: u32,
+    /// Placement name.
+    pub name: String,
+    /// Source definition id.
+    pub definition: u32,
+    /// Whether the placement is visible.
+    pub visible: bool,
+    /// Per-placement material slot overrides, ascending by source slot.
+    pub material_overrides: Vec<MaterialOverrideSummary>,
+    /// Evaluated world bounds, or `None` when nothing visible was drawn.
+    pub world_bounds: Option<Bounds>,
+}
+
+/// One document summary: counts, previews, materials, clips and placements.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentSummaryResult {
+    /// Document schema namespace.
+    pub schema: String,
+    /// Document revision.
+    pub revision: u32,
+    /// Counts.
+    pub counts: DocumentCounts,
+    /// Definition previews in definition order.
+    pub previews: Vec<MeshSummary>,
+    /// Material slots in slot order.
+    pub materials: Vec<MaterialSummary>,
+    /// Clip names in insertion order.
+    pub clips: Vec<String>,
+    /// Placement summaries in placement order.
+    pub objects: Vec<ObjectSummary>,
+    /// World bounds of everything visible.
+    pub world_bounds: Bounds,
+}
+
+fn bounds_of(aabb: geometry::Aabb3) -> Bounds {
+    Bounds { min: aabb.min, max: aabb.max }
+}
+
 /// Ids, names, counts and world bounds a host panel can show without geometry.
-pub fn summary(document: &str) -> Result<String, Error> {
+pub fn summary_typed(document: &str) -> Result<DocumentSummaryResult, Error> {
     let document = decode_document(document)?;
     let counts = document.summary();
     let mut objects = Vec::with_capacity(document.objects().len());
     for object in document.objects() {
-        objects.push(json!({
-            "id": object.id.0,
-            "name": object.name,
-            "definition": object.definition.0,
-            "visible": object.visible,
-            "materialOverrides": object
+        objects.push(ObjectSummary {
+            id: object.id.0,
+            name: object.name.clone(),
+            definition: object.definition.0,
+            visible: object.visible,
+            material_overrides: object
                 .material_overrides
                 .iter()
-                .map(|(slot, material)| json!({ "slot": slot, "material": material }))
-                .collect::<Vec<_>>(),
-            "worldBounds": document.evaluated_object_bounds(object.id)?,
-        }));
+                .map(|(slot, material)| MaterialOverrideSummary { slot: *slot, material: *material })
+                .collect(),
+            world_bounds: document.evaluated_object_bounds(object.id)?.map(bounds_of),
+        });
     }
-    Ok(json!({
-        "schema": DOCUMENT_SCHEMA,
-        "revision": document.revision,
-        "counts": {
-            "definitions": counts.definitions,
-            "objects": counts.objects,
-            "visibleObjects": counts.visible_objects,
-            "vertices": counts.vertices,
-            "faces": counts.faces,
-            "materials": counts.materials,
-            "textures": counts.textures,
-            "clips": counts.clips,
-            "joints": document.skeleton().map_or(0, media_skeletal_animation::Skeleton::len),
+    let previews = document
+        .previews()
+        .into_iter()
+        .map(|preview| MeshSummary {
+            definition: preview.definition.0,
+            name: preview.name,
+            vertices: preview.vertices,
+            faces: preview.faces,
+            bounds: bounds_of(preview.bounds),
+            groups: preview.groups,
+            uv_corners: preview.uv_corners,
+            seams: preview.seams,
+            modifiers: preview.modifiers,
+            evaluated_faces: preview.evaluated_faces,
+            evaluated_vertices: preview.evaluated_vertices,
+            stack_ok: preview.stack_ok,
+            skinned: preview.skinned,
+            weighted_vertices: preview.weighted_vertices,
+            morphs: preview.morphs,
+        })
+        .collect();
+    let materials = document
+        .materials()
+        .iter()
+        .map(|slot| MaterialSummary {
+            name: slot.name.clone(),
+            color: slot.color.clone(),
+            texture: slot.texture,
+            normal_texture: slot.normal_texture,
+            metallic_roughness_texture: slot.metallic_roughness_texture,
+        })
+        .collect();
+    Ok(DocumentSummaryResult {
+        schema: DOCUMENT_SCHEMA.to_owned(),
+        revision: document.revision,
+        counts: DocumentCounts {
+            definitions: counts.definitions,
+            objects: counts.objects,
+            visible_objects: counts.visible_objects,
+            vertices: counts.vertices,
+            faces: counts.faces,
+            materials: counts.materials,
+            textures: counts.textures,
+            clips: counts.clips,
+            joints: document.skeleton().map_or(0, media_skeletal_animation::Skeleton::len),
         },
-        "previews": document.previews(),
-        "materials": document.materials(),
-        "clips": document.clips().iter().map(|clip| clip.name.clone()).collect::<Vec<_>>(),
+        previews,
+        materials,
+        clips: document.clips().iter().map(|clip| clip.name.clone()).collect(),
+        objects,
+        world_bounds: bounds_of(document.evaluated_world_bounds()?),
+    })
+}
+
+/// Ids, names, counts and world bounds a host panel can show without geometry.
+pub fn summary(document: &str) -> Result<String, Error> {
+    let result = summary_typed(document)?;
+    let bounds = |bounds: Bounds| json!({ "min": bounds.min, "max": bounds.max });
+    let previews: Vec<Value> = result
+        .previews
+        .iter()
+        .map(|preview| {
+            json!({
+                "definition": preview.definition,
+                "name": preview.name,
+                "vertices": preview.vertices,
+                "faces": preview.faces,
+                "bounds": bounds(preview.bounds),
+                "groups": preview.groups,
+                "uvCorners": preview.uv_corners,
+                "seams": preview.seams,
+                "modifiers": preview.modifiers,
+                "evaluatedFaces": preview.evaluated_faces,
+                "evaluatedVertices": preview.evaluated_vertices,
+                "stackOk": preview.stack_ok,
+                "skinned": preview.skinned,
+                "weightedVertices": preview.weighted_vertices,
+                "morphs": preview.morphs,
+            })
+        })
+        .collect();
+    let materials: Vec<Value> = result
+        .materials
+        .iter()
+        .map(|slot| {
+            let mut object = json!({ "name": slot.name, "color": slot.color });
+            if let Some(texture) = slot.texture {
+                object["texture"] = json!(texture);
+            }
+            if let Some(texture) = slot.normal_texture {
+                object["normalTexture"] = json!(texture);
+            }
+            if let Some(texture) = slot.metallic_roughness_texture {
+                object["metallicRoughnessTexture"] = json!(texture);
+            }
+            object
+        })
+        .collect();
+    let objects: Vec<Value> = result
+        .objects
+        .iter()
+        .map(|object| {
+            json!({
+                "id": object.id,
+                "name": object.name,
+                "definition": object.definition,
+                "visible": object.visible,
+                "materialOverrides": object
+                    .material_overrides
+                    .iter()
+                    .map(|entry| json!({ "slot": entry.slot, "material": entry.material }))
+                    .collect::<Vec<_>>(),
+                "worldBounds": object.world_bounds.map(bounds),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "schema": result.schema,
+        "revision": result.revision,
+        "counts": {
+            "definitions": result.counts.definitions,
+            "objects": result.counts.objects,
+            "visibleObjects": result.counts.visible_objects,
+            "vertices": result.counts.vertices,
+            "faces": result.counts.faces,
+            "materials": result.counts.materials,
+            "textures": result.counts.textures,
+            "clips": result.counts.clips,
+            "joints": result.counts.joints,
+        },
+        "previews": previews,
+        "materials": materials,
+        "clips": result.clips,
         "objects": objects,
-        "worldBounds": document.evaluated_world_bounds()?,
+        "worldBounds": bounds(result.world_bounds),
     })
     .to_string())
 }

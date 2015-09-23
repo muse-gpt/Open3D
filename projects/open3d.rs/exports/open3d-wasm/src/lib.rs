@@ -169,8 +169,73 @@ fn doc_stamp(document: String, request: Option<StampDto>) -> Result<String, Stri
 
 /// Ids, names, counts, previews and world bounds of a document.
 #[wasm_function(js_name = "docSummary")]
-pub fn doc_summary(document: String) -> Result<JsValue, String> {
-    answer(doc::summary(&document))
+fn doc_summary(document: String) -> Result<DocumentSummaryDto, String> {
+    let result = doc::summary_typed(&document).map_err(failure)?;
+    Ok(DocumentSummaryDto {
+        schema: result.schema,
+        revision: result.revision,
+        counts: DocumentCountsDto {
+            definitions: result.counts.definitions,
+            objects: result.counts.objects,
+            visible_objects: result.counts.visible_objects,
+            vertices: result.counts.vertices,
+            faces: result.counts.faces,
+            materials: result.counts.materials,
+            textures: result.counts.textures,
+            clips: result.counts.clips,
+            joints: result.counts.joints,
+        },
+        previews: result
+            .previews
+            .into_iter()
+            .map(|preview| MeshSummaryDto {
+                definition: preview.definition,
+                name: preview.name,
+                vertices: preview.vertices,
+                faces: preview.faces,
+                bounds: BoundsDto { min: preview.bounds.min, max: preview.bounds.max },
+                groups: preview.groups,
+                uv_corners: preview.uv_corners,
+                seams: preview.seams,
+                modifiers: preview.modifiers,
+                evaluated_faces: preview.evaluated_faces,
+                evaluated_vertices: preview.evaluated_vertices,
+                stack_ok: preview.stack_ok,
+                skinned: preview.skinned,
+                weighted_vertices: preview.weighted_vertices,
+                morphs: preview.morphs,
+            })
+            .collect(),
+        materials: result
+            .materials
+            .into_iter()
+            .map(|slot| MaterialSummaryDto {
+                name: slot.name,
+                color: slot.color,
+                texture: slot.texture,
+                normal_texture: slot.normal_texture,
+                metallic_roughness_texture: slot.metallic_roughness_texture,
+            })
+            .collect(),
+        clips: result.clips,
+        objects: result
+            .objects
+            .into_iter()
+            .map(|object| ObjectSummaryDto {
+                id: object.id,
+                name: object.name,
+                definition: object.definition,
+                visible: object.visible,
+                material_overrides: object
+                    .material_overrides
+                    .into_iter()
+                    .map(|entry| MaterialOverrideDto { slot: entry.slot, material: entry.material })
+                    .collect(),
+                world_bounds: Nullable(object.world_bounds.map(|bounds| BoundsDto { min: bounds.min, max: bounds.max })),
+            })
+            .collect(),
+        world_bounds: BoundsDto { min: result.world_bounds.min, max: result.world_bounds.max },
+    })
 }
 
 /// Measured topology and deformation health of a document.
@@ -373,6 +438,75 @@ fn compose_rigid(request: ComposeRigidRequestDto) -> Result<ComposeRigidResultDt
     };
     let result = rigid::compose(&typed).map_err(failure)?;
     Ok(ComposeRigidResultDto { frames: result.frames.into_iter().map(RigidFrameDto::from_core).collect() })
+}
+
+#[wasm_object]
+struct DocumentCountsDto {
+    definitions: usize,
+    objects: usize,
+    visible_objects: usize,
+    vertices: usize,
+    faces: usize,
+    materials: usize,
+    textures: usize,
+    clips: usize,
+    joints: usize,
+}
+
+#[wasm_object]
+struct MeshSummaryDto {
+    definition: u32,
+    name: String,
+    vertices: usize,
+    faces: usize,
+    bounds: BoundsDto,
+    groups: Vec<String>,
+    uv_corners: usize,
+    seams: usize,
+    modifiers: usize,
+    evaluated_faces: usize,
+    evaluated_vertices: usize,
+    stack_ok: bool,
+    skinned: bool,
+    weighted_vertices: usize,
+    morphs: usize,
+}
+
+#[wasm_object]
+struct MaterialSummaryDto {
+    name: String,
+    color: String,
+    texture: Option<u16>,
+    normal_texture: Option<u16>,
+    metallic_roughness_texture: Option<u16>,
+}
+
+#[wasm_object]
+struct MaterialOverrideDto {
+    slot: u16,
+    material: u16,
+}
+
+#[wasm_object]
+struct ObjectSummaryDto {
+    id: u32,
+    name: String,
+    definition: u32,
+    visible: bool,
+    material_overrides: Vec<MaterialOverrideDto>,
+    world_bounds: Nullable<BoundsDto>,
+}
+
+#[wasm_object]
+struct DocumentSummaryDto {
+    schema: String,
+    revision: u32,
+    counts: DocumentCountsDto,
+    previews: Vec<MeshSummaryDto>,
+    materials: Vec<MaterialSummaryDto>,
+    clips: Vec<String>,
+    objects: Vec<ObjectSummaryDto>,
+    world_bounds: BoundsDto,
 }
 
 #[derive(Default)]
