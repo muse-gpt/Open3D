@@ -871,18 +871,23 @@ fn matrix_columns(transform: &Affine3) -> Vec<f32> {
     out
 }
 
+/// What to check: a declared pose or stored clip, tracked anchors and tolerance.
+#[derive(Debug, Clone, Default)]
+pub struct CheckOptions {
+    /// Optional pose applied for this check.
+    pub pose: Option<crate::review::RenderPose>,
+    /// Optional stored clip sampled through its window.
+    pub clip: Option<crate::review::RenderClip>,
+    /// Landmark vertices tracked by placement name and vertex id.
+    pub anchors: Vec<media_mesh::AnchorSpec>,
+    /// Allowed rest-pose binding drift in millimetres; defaults to 0.01.
+    pub rest_tolerance_mm: Option<f32>,
+}
+
 /// Checks the document at rest and at one evaluated instant, answering a report.
-///
-/// The report carries topology, weights, morphs, rest-pose binding error, hinge
-/// limit violations, edge strain, flipped or collapsed faces and tracked anchor
-/// displacements. `findings` lists every problem; only `error` findings make
-/// `ok` false.
-pub fn check(document: &str, request: &str) -> Result<String, Error> {
+pub fn check_typed(document: &str, options: &CheckOptions) -> Result<media_mesh::CheckReport, Error> {
     let document = decode_document(document)?;
-    let request: CheckRequest = decode_request(request)?;
-    let pose = request.pose.map(crate::review::RenderPose::from);
-    let clip = request.clip.map(crate::review::RenderClip::from);
-    let state = match (&pose, &clip) {
+    let state = match (&options.pose, &options.clip) {
         (Some(_), Some(_)) => return Err(Error::invalid_input("check takes a pose or a clip, not both")),
         (Some(pose), None) => {
             let (skeleton, solved) = crate::skeletal_animation::posed(&pose.skeleton, pose.clamp)?;
@@ -900,8 +905,25 @@ pub fn check(document: &str, request: &str) -> Result<String, Error> {
             media_mesh::EvaluatedState { skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }
         }
     };
-    let tolerance = request.rest_tolerance_mm.unwrap_or(0.01);
-    let report = media_mesh::check_document(&document, &state, &request.anchors, tolerance)?;
+    let tolerance = options.rest_tolerance_mm.unwrap_or(0.01);
+    media_mesh::check_document(&document, &state, &options.anchors, tolerance)
+}
+
+/// Checks the document at rest and at one evaluated instant, answering a report.
+///
+/// The report carries topology, weights, morphs, rest-pose binding error, hinge
+/// limit violations, edge strain, flipped or collapsed faces and tracked anchor
+/// displacements. `findings` lists every problem; only `error` findings make
+/// `ok` false.
+pub fn check(document: &str, request: &str) -> Result<String, Error> {
+    let request: CheckRequest = decode_request(request)?;
+    let options = CheckOptions {
+        pose: request.pose.map(crate::review::RenderPose::from),
+        clip: request.clip.map(crate::review::RenderClip::from),
+        anchors: request.anchors,
+        rest_tolerance_mm: request.rest_tolerance_mm,
+    };
+    let report = check_typed(document, &options)?;
     serde_json::to_string(&report).map_err(|error| Error::invalid_input(format!("check: {error}")))
 }
 
