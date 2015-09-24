@@ -676,24 +676,99 @@ fn clip_document(document: &MeshDocument, request: &crate::review::RenderClip) -
     document.evaluated_view(&state)
 }
 
-/// Evaluates the document at one instant and answers the complete state.
-///
-/// A request carries either a declared pose, a stored clip with its project
-/// frame, or nothing for the rest state. The answer names the revision, joint
-/// world transforms and endpoints, the effective morph weights, the placement
-/// transforms and every visible placement's deformed world-space vertices, so a
-/// host compares joints and vertices instead of trusting a screenshot. Matrix
-/// columns are column-major 4×4 arrays, the same layout glTF uses.
-pub fn evaluate(document: &str, request: &str) -> Result<String, Error> {
+/// What to evaluate: a pose or clip at a frame, and the frame rate.
+#[derive(Debug, Clone, Default)]
+pub struct EvaluateOptions {
+    /// Optional declared pose.
+    pub pose: Option<crate::review::RenderPose>,
+    /// Optional stored clip sampled through its window.
+    pub clip: Option<crate::review::RenderClip>,
+    /// Frames per second used to turn the frame number into seconds; defaults to 24.
+    pub fps: Option<f32>,
+}
+
+/// One joint in an evaluation: rest-space endpoints, local turn and world matrix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvaluatedJoint {
+    /// Joint name.
+    pub name: String,
+    /// Parent joint name, `None` for a root.
+    pub parent: Option<String>,
+    /// World head in millimetres.
+    pub head: Vec3,
+    /// World tail in millimetres.
+    pub tail: Vec3,
+    /// Bone length in millimetres.
+    pub length: f32,
+    /// Local turn in `[x, y, z, w]` order.
+    pub rotation: [f32; 4],
+    /// Local translation offset in millimetres.
+    pub translation: Vec3,
+    /// World transform as a column-major 4×4 array.
+    pub world: Vec<f32>,
+}
+
+/// One shape key and the weight the evaluation used.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvaluatedMorph {
+    /// Definition id.
+    pub definition: u32,
+    /// Shape-key name.
+    pub morph: String,
+    /// Effective weight.
+    pub weight: f32,
+}
+
+/// One placement and its evaluated world-space geometry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvaluatedObject {
+    /// Stable placement id.
+    pub id: u32,
+    /// Placement name.
+    pub name: String,
+    /// Source definition id.
+    pub source_definition: u32,
+    /// Whether the placement is visible.
+    pub visible: bool,
+    /// Definition the evaluated view assigned, present for visible placements.
+    pub definition: Option<u32>,
+    /// Rest placement transform plus any clip offset, column-major 4×4.
+    pub transform: Option<Vec<f32>>,
+    /// Placement translation offset from the clip in millimetres.
+    pub offset: Option<Vec3>,
+    /// Deformed world-space vertices, absent for hidden placements.
+    pub vertices: Option<Vec<VertexRecord>>,
+}
+
+/// The complete state at one instant of one revision.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvaluationResult {
+    /// Document revision.
+    pub revision: u32,
+    /// Sampled clip frame, or `None` outside clip evaluation.
+    pub frame: Option<f32>,
+    /// Frames per second used for `time_seconds`.
+    pub fps: f32,
+    /// Frame time in seconds, or `None` outside clip evaluation.
+    pub time_seconds: Option<f32>,
+    /// Joints in declaration order.
+    pub joints: Vec<EvaluatedJoint>,
+    /// Shape keys across definitions.
+    pub morphs: Vec<EvaluatedMorph>,
+    /// Material slots the evaluated view carries.
+    pub materials: Vec<MaterialSummary>,
+    /// Placements in document order.
+    pub objects: Vec<EvaluatedObject>,
+}
+
+/// Evaluates the document at one instant and answers the complete native state.
+pub fn evaluate_typed(document: &str, options: &EvaluateOptions) -> Result<EvaluationResult, Error> {
     let document = decode_document(document)?;
-    let request: EvaluateRequest = decode_request(request)?;
-    let fps = request.fps.unwrap_or_else(default_fps);
+    let fps = options.fps.unwrap_or_else(default_fps);
     if !(fps.is_finite() && fps > 0.0) {
         return Err(Error::invalid_input(format!("evaluate: {fps} frames per second is not a rate")));
     }
-    let pose = request.pose.map(crate::review::RenderPose::from);
-    let clip = request.clip.map(crate::review::RenderClip::from);
-    let (state, frame) = match (&pose, &clip) {
+    let (state, frame) = match (&options.pose, &options.clip) {
         (Some(_), Some(_)) => return Err(Error::invalid_input("evaluate takes a pose or a clip, not both")),
         (Some(pose), None) => {
             let (skeleton, solved) = crate::skeletal_animation::posed(&pose.skeleton, pose.clamp)?;
@@ -721,54 +796,150 @@ pub fn evaluate(document: &str, request: &str) -> Result<String, Error> {
         let ends = skeleton.endpoints(&world);
         for (index, joint) in skeleton.joints().iter().enumerate() {
             let rotation = state.pose.rotation(joint.id);
-            joints.push(json!({
-                "name": joint.name,
-                "parent": joint.parent.and_then(|parent| skeleton.joint(parent)).map(|parent| parent.name.clone()),
-                "head": ends[index].head,
-                "tail": ends[index].tail,
-                "length": joint.length(),
-                "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
-                "translation": state.pose.translation(joint.id),
-                "world": matrix_columns(&world[index]),
-            }));
+            joints.push(EvaluatedJoint {
+                name: joint.name.clone(),
+                parent: joint.parent.and_then(|parent| skeleton.joint(parent)).map(|parent| parent.name.clone()),
+                head: ends[index].head,
+                tail: ends[index].tail,
+                length: joint.length(),
+                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                translation: state.pose.translation(joint.id),
+                world: matrix_columns(&world[index]),
+            });
         }
     }
     let mut morphs = Vec::new();
     for definition in document.definitions() {
         for morph in &definition.morphs {
             let weight = state.morph_weights.get(&(definition.id, morph.name.clone())).copied().unwrap_or(morph.weight);
-            morphs.push(json!({ "definition": definition.id.0, "morph": morph.name, "weight": weight }));
+            morphs.push(EvaluatedMorph { definition: definition.id.0, morph: morph.name.clone(), weight });
         }
     }
     let mut objects = Vec::with_capacity(document.objects().len());
     for object in document.objects() {
-        let mut entry = json!({
-            "id": object.id.0,
-            "name": object.name,
-            "sourceDefinition": object.definition.0,
-            "visible": object.visible,
-        });
+        let mut evaluation = EvaluatedObject {
+            id: object.id.0,
+            name: object.name.clone(),
+            source_definition: object.definition.0,
+            visible: object.visible,
+            definition: None,
+            transform: None,
+            offset: None,
+            vertices: None,
+        };
         if let Some(viewed) = view.object(object.id) {
-            entry["definition"] = json!(viewed.definition.0);
+            evaluation.definition = Some(viewed.definition.0);
             let offset = state.object_offsets.get(&object.id).copied().unwrap_or([0.0, 0.0, 0.0]);
             let placed = Affine3 { m: object.transform.m, t: [object.transform.t[0] + offset[0], object.transform.t[1] + offset[1], object.transform.t[2] + offset[2]] };
-            entry["transform"] = json!(matrix_columns(&placed));
-            entry["offset"] = json!(offset);
+            evaluation.transform = Some(matrix_columns(&placed));
+            evaluation.offset = Some(offset);
             if let Some(mesh) = view.definition_mesh(viewed.definition) {
-                let vertices: Vec<Value> =
-                    mesh.vertices().map(|vertex| json!({ "id": vertex.id.0, "position": vertex.position })).collect();
-                entry["vertices"] = json!(vertices);
+                evaluation.vertices = Some(
+                    mesh.vertices().map(|vertex| VertexRecord { id: vertex.id.0, position: vertex.position }).collect(),
+                );
             }
         }
-        objects.push(entry);
+        objects.push(evaluation);
     }
-    let materials = serde_json::to_value(view.materials()).map_err(|error| Error::invalid_input(format!("materials: {error}")))?;
-    let time = frame.map(|frame| frame / fps);
+    let materials = view
+        .materials()
+        .iter()
+        .map(|slot| MaterialSummary {
+            name: slot.name.clone(),
+            color: slot.color.clone(),
+            texture: slot.texture,
+            normal_texture: slot.normal_texture,
+            metallic_roughness_texture: slot.metallic_roughness_texture,
+        })
+        .collect();
+    let time_seconds = frame.map(|frame| frame / fps);
+    Ok(EvaluationResult { revision: document.revision, frame, fps, time_seconds, joints, morphs, materials, objects })
+}
+
+/// Evaluates the document at one instant and answers the complete state.
+///
+/// A request carries either a declared pose, a stored clip with its project
+/// frame, or nothing for the rest state. The answer names the revision, joint
+/// world transforms and endpoints, the effective morph weights, the placement
+/// transforms and every visible placement's deformed world-space vertices, so a
+/// host compares joints and vertices instead of trusting a screenshot. Matrix
+/// columns are column-major 4×4 arrays, the same layout glTF uses.
+pub fn evaluate(document: &str, request: &str) -> Result<String, Error> {
+    let request: EvaluateRequest = decode_request(request)?;
+    let options = EvaluateOptions {
+        pose: request.pose.map(crate::review::RenderPose::from),
+        clip: request.clip.map(crate::review::RenderClip::from),
+        fps: request.fps,
+    };
+    let result = evaluate_typed(document, &options)?;
+    let joints: Vec<Value> = result
+        .joints
+        .iter()
+        .map(|joint| {
+            json!({
+                "name": joint.name,
+                "parent": joint.parent,
+                "head": joint.head,
+                "tail": joint.tail,
+                "length": joint.length,
+                "rotation": joint.rotation,
+                "translation": joint.translation,
+                "world": joint.world,
+            })
+        })
+        .collect();
+    let morphs: Vec<Value> = result
+        .morphs
+        .iter()
+        .map(|morph| json!({ "definition": morph.definition, "morph": morph.morph, "weight": morph.weight }))
+        .collect();
+    let materials: Vec<Value> = result
+        .materials
+        .iter()
+        .map(|slot| {
+            let mut object = json!({ "name": slot.name, "color": slot.color });
+            if let Some(texture) = slot.texture {
+                object["texture"] = json!(texture);
+            }
+            if let Some(texture) = slot.normal_texture {
+                object["normalTexture"] = json!(texture);
+            }
+            if let Some(texture) = slot.metallic_roughness_texture {
+                object["metallicRoughnessTexture"] = json!(texture);
+            }
+            object
+        })
+        .collect();
+    let objects: Vec<Value> = result
+        .objects
+        .iter()
+        .map(|object| {
+            let mut entry = serde_json::Map::new();
+            entry.insert("id".to_owned(), json!(object.id));
+            entry.insert("name".to_owned(), json!(object.name));
+            entry.insert("sourceDefinition".to_owned(), json!(object.source_definition));
+            entry.insert("visible".to_owned(), json!(object.visible));
+            if let Some(definition) = object.definition {
+                entry.insert("definition".to_owned(), json!(definition));
+            }
+            if let Some(transform) = &object.transform {
+                entry.insert("transform".to_owned(), json!(transform));
+            }
+            if let Some(offset) = &object.offset {
+                entry.insert("offset".to_owned(), json!(offset));
+            }
+            if let Some(vertices) = &object.vertices {
+                let list: Vec<Value> = vertices.iter().map(|vertex| json!({ "id": vertex.id, "position": vertex.position })).collect();
+                entry.insert("vertices".to_owned(), json!(list));
+            }
+            Value::Object(entry)
+        })
+        .collect();
     Ok(json!({
-        "revision": document.revision,
-        "frame": frame,
-        "fps": fps,
-        "timeSeconds": time,
+        "revision": result.revision,
+        "frame": result.frame,
+        "fps": result.fps,
+        "timeSeconds": result.time_seconds,
         "joints": joints,
         "morphs": morphs,
         "materials": materials,
