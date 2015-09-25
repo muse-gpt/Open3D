@@ -79,7 +79,7 @@ export interface NativeBinding {
     /** Applies a batch; answers `{ document, results, revision, changes }` as an object. */
     docApply(document: string, commands: string, request?: string): ApplyEnvelope;
     /** Reports what changed between two document revisions as JSON text. */
-    docDiff(before: string, after: string): string;
+    docDiff(before: string, after: string): unknown;
     /** Gives restored content a newer revision; the request is `{ revision }`. */
     docStamp(document: string, request?: { revision: number }): string;
     /** Counts, ids, previews and bounds as a typed object. */

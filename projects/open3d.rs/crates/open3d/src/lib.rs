@@ -11,6 +11,11 @@ pub use open3d_types as types;
 /// Domain failure type shared by every core operation.
 pub use open3d_types::Error;
 
+pub mod change {
+    //! Document change set types and canonical reason names.
+    pub use open3d_types::change::*;
+}
+
 pub mod check {
     //! Health check report types and anchors.
     pub use open3d_types::check::*;
