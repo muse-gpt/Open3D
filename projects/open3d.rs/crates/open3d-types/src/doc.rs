@@ -32,7 +32,27 @@ pub fn new_document() -> Result<String, Error> {
     MeshDocument::new().to_json()
 }
 
-/// Runs a batch of commands and returns `{ document, results, revision, changes }`.
+/// Decoded JSON value used by authoring command payloads and answers.
+///
+/// Commands and their per-command answers still carry protocol-defined JSON
+/// fields; keeping the alias here lets exports accept and return them without
+/// naming a serialization crate of their own.
+pub type CommandValue = serde_json::Value;
+
+/// Outcome of one accepted command batch.
+#[derive(Debug, Clone)]
+pub struct ApplyResult {
+    /// Canonical JSON text of the document after the batch.
+    pub document: String,
+    /// One answer per command, in command order.
+    pub results: Vec<Value>,
+    /// Revision the new document was saved at.
+    pub revision: u32,
+    /// Everything the batch changed relative to the input document.
+    pub changes: media_mesh::ChangeSet,
+}
+
+/// Runs a typed batch of commands and returns the new text, answers, revision and change set.
 ///
 /// A document or a previous result may be passed as the input: only the
 /// `document` member of a result is read, so a host can feed the whole answer
@@ -42,11 +62,13 @@ pub fn new_document() -> Result<String, Error> {
 /// cannot overwrite work it never saw. `changes` is the full invalidation set
 /// between the input document and the accepted result: direct writes, the
 /// placements they affect, deletions, topology deltas and document-level data.
-pub fn apply(document: &str, commands: &str, base: Option<u32>) -> Result<String, Error> {
+///
+/// `document` stays canonical text so a host never has to parse and re-stringify
+/// the whole model to keep its own copy in sync; `commands` travel as already
+/// decoded JSON values rather than a second embedded text document.
+pub fn apply_typed(document: &str, commands: &[CommandValue], base: Option<u32>) -> Result<ApplyResult, Error> {
     let mut document = decode_document(document)?;
     let before = document.clone();
-    let commands: Vec<Value> =
-        serde_json::from_str(commands).map_err(|error| Error::invalid_input(format!("commands: {error}")))?;
     document.begin_edit(base)?;
     let mut results = Vec::with_capacity(commands.len());
     for (index, command) in commands.iter().enumerate() {
@@ -56,7 +78,26 @@ pub fn apply(document: &str, commands: &str, base: Option<u32>) -> Result<String
     document.validate()?;
     let changes = document.changes_since(&before);
     let revision = document.revision;
-    Ok(json!({ "document": document, "results": results, "revision": revision, "changes": changes }).to_string())
+    let text = document.to_json()?;
+    Ok(ApplyResult { document: text, results, revision, changes })
+}
+
+/// Runs a batch of commands given as JSON text and returns the same envelope as JSON text.
+///
+/// This is the file/text adapter over [`apply_typed`]; exports accept decoded
+/// command values and answer typed fields directly.
+pub fn apply(document: &str, commands: &str, base: Option<u32>) -> Result<String, Error> {
+    let commands: Vec<Value> =
+        serde_json::from_str(commands).map_err(|error| Error::invalid_input(format!("commands: {error}")))?;
+    let result = apply_typed(document, &commands, base)?;
+    let document: Value = serde_json::from_str(&result.document).map_err(|error| Error::invalid_input(format!("document: {error}")))?;
+    Ok(json!({
+        "document": document,
+        "results": result.results,
+        "revision": result.revision,
+        "changes": result.changes,
+    })
+    .to_string())
 }
 
 /// Reports what changed between two revisions of a document.
@@ -74,15 +115,6 @@ pub fn diff_typed(before: &str, after: &str) -> Result<media_mesh::ChangeSet, Er
 pub fn diff(before: &str, after: &str) -> Result<String, Error> {
     let changes = diff_typed(before, after)?;
     serde_json::to_string(&changes).map_err(|error| Error::invalid_input(format!("changes: {error}")))
-}
-
-/// Reads the optional `base` revision of an edit request.
-///
-/// An absent request or an absent member means the caller declares no base,
-/// which is only right for the first batch of a fresh document.
-pub fn decode_base(request: &str) -> Result<Option<u32>, Error> {
-    let request: EditRequest = decode_request(request)?;
-    Ok(request.base)
 }
 
 /// Gives restored content a newer revision and returns the canonical text.
@@ -2442,13 +2474,6 @@ struct DiagnoseRequest {
     tolerance: Option<f32>,
     /// `evaluated` (the default) or `control`.
     stage: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-struct EditRequest {
-    /// Revision the caller believes it is editing.
-    base: Option<u32>,
 }
 
 #[derive(Deserialize, Default)]

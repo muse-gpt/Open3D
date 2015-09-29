@@ -15,15 +15,10 @@
 use std::collections::HashMap;
 
 use open3d::{Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
-use wae_wasm::{Bytes, JsValue, Nullable, json_text_to_js, wasm_function, wasm_object};
+use wae_wasm::{Bytes, Nullable, wasm_function, wasm_object};
 
 fn failure(error: Error) -> String {
     core::failure(&error)
-}
-
-fn answer(result: Result<String, Error>) -> Result<JsValue, String> {
-    let text = result.map_err(failure)?;
-    json_text_to_js(&text).map_err(|error| error.to_string())
 }
 
 /// Library version shared with the desktop addon.
@@ -144,14 +139,39 @@ pub fn doc_new() -> Result<String, String> {
     doc::new_document().map_err(failure)
 }
 
+/// Optional request parameters for one command batch.
+#[wasm_object(deny_unknown_fields)]
+struct ApplyRequest {
+    /// Revision the caller believes it is editing.
+    base: Option<u32>,
+}
+
+/// Answer of one accepted command batch.
+#[wasm_object]
+struct ApplyAnswer {
+    /// Canonical JSON text of the document after the batch.
+    document: String,
+    /// One answer per command, in command order.
+    results: Vec<doc::CommandValue>,
+    /// Revision the new document was saved at.
+    revision: u32,
+    /// Everything the batch changed relative to the input document.
+    changes: ChangeSetDto,
+}
+
 /// Applies a batch of modelling commands atomically.
+///
+/// Commands travel as decoded JavaScript values rather than embedded JSON
+/// text, and the answer keeps the new document as canonical text.
 #[wasm_function(js_name = "docApply")]
-pub fn doc_apply(document: String, commands: String, request: Option<String>) -> Result<JsValue, String> {
-    let base = match request.as_deref() {
-        Some(text) => doc::decode_base(text).map_err(failure)?,
-        None => None,
-    };
-    answer(doc::apply(&document, &commands, base))
+fn doc_apply(document: String, commands: Vec<doc::CommandValue>, request: Option<ApplyRequest>) -> Result<ApplyAnswer, String> {
+    let result = doc::apply_typed(&document, &commands, request.and_then(|request| request.base)).map_err(failure)?;
+    Ok(ApplyAnswer {
+        document: result.document,
+        results: result.results,
+        revision: result.revision,
+        changes: change_set_dto(result.changes),
+    })
 }
 
 /// Reports what changed between two document revisions.
