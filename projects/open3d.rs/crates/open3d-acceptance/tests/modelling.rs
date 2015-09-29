@@ -5,7 +5,7 @@
 //! same one the Node surface forwards, so a green run here means the emitted
 //! addon performs the same edit, not a parallel implementation of it.
 
-use open3d::doc::{apply, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary};
+use open3d::doc::{apply, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary, vertices};
 use serde_json::Value;
 
 /// Runs a batch and returns the new document text plus the per-command results.
@@ -554,6 +554,31 @@ fn a_placement_material_override_survives_summary_render_and_glb() {
     assert_eq!(header["meshes"].as_array().map(Vec::len), Some(2), "the override gets a material variant mesh");
     let error = apply(&overridden, r#"[{"kind":"override-material","object":1,"slot":0,"material":9}]"#, None).expect_err("no such slot");
     assert!(error.message.contains("material slot 9"), "{}", error.message);
+}
+
+#[test]
+fn smoothing_a_fan_pulls_the_centre_towards_its_neighbors() {
+    let document = new_document().expect("an empty document");
+    let (document, results) = run(
+        &document,
+        r#"[
+            {"kind":"add-mesh","name":"fan","positions":[[0,10,0],[-10,0,-10],[10,0,-10],[10,0,10],[-10,0,10]],"faces":[[0,1,2],[0,2,3],[0,3,4],[0,4,1]]},
+            {"kind":"smooth-vertices","definition":0,"vertices":[0],"strength":0.5,"iterations":2}
+        ]"#,
+    );
+    assert_eq!(results[1]["smoothed"].as_u64(), Some(1));
+    assert_eq!(results[1]["iterations"].as_u64(), Some(2));
+    let answered: Value = serde_json::from_str(&vertices(&document, r#"{"definition":0}"#).expect("vertices")).expect("json");
+    let positions = answered["vertices"].as_array().expect("records");
+    assert_eq!(positions[0]["id"].as_u64(), Some(0));
+    assert!((positions[0]["position"][1].as_f64().expect("height") - 2.5).abs() < 1e-4, "10 -> 5 -> 2.5");
+    assert_eq!(positions[1]["position"], serde_json::json!([-10.0, 0.0, -10.0]), "other vertices stay put");
+    let error = apply(&document, r#"[{"kind":"smooth-vertices","definition":0,"vertices":[0],"strength":2.0}]"#, None)
+        .expect_err("strength above one is refused");
+    assert!(error.message.contains("outside [0, 1]"), "{}", error.message);
+    let error = apply(&document, r#"[{"kind":"smooth-vertices","definition":0,"vertices":[99]}]"#, None)
+        .expect_err("a missing vertex is refused");
+    assert!(error.message.contains("does not exist"), "{}", error.message);
 }
 
 #[test]
