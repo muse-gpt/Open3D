@@ -5,7 +5,8 @@
 //! same one the Node surface forwards, so a green run here means the emitted
 //! addon performs the same edit, not a parallel implementation of it.
 
-use open3d::doc::{apply, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary, vertices};
+use open3d::command::Command;
+use open3d::doc::{Trs, apply, apply_commands, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary, vertices};
 use serde_json::Value;
 
 /// Runs a batch and returns the new document text plus the per-command results.
@@ -554,6 +555,27 @@ fn a_placement_material_override_survives_summary_render_and_glb() {
     assert_eq!(header["meshes"].as_array().map(Vec::len), Some(2), "the override gets a material variant mesh");
     let error = apply(&overridden, r#"[{"kind":"override-material","object":1,"slot":0,"material":9}]"#, None).expect_err("no such slot");
     assert!(error.message.contains("material slot 9"), "{}", error.message);
+}
+
+#[test]
+fn typed_commands_run_the_same_batch_without_wire_text() {
+    let document = new_document().expect("an empty document");
+    let typed = apply_commands(
+        &document,
+        &[
+            Command::AddBoxy { name: "crate".into(), size: [100.0, 100.0, 100.0] },
+            Command::Place { name: "crate-a".into(), definition: 0, transform: Trs::default() },
+        ],
+        None,
+    )
+    .expect("a typed batch");
+    let wire: Value = serde_json::from_str(&apply(&document, r#"[{"kind":"add-boxy","name":"crate","size":[100,100,100]},{"kind":"place","name":"crate-a","definition":0}]"#, None).expect("a wire batch")).expect("json");
+    let wire_document = wire["document"].to_string();
+    assert_eq!(typed.revision, wire["revision"].as_u64().map(|value| value as u32).unwrap_or(0));
+    assert_eq!(typed.results, wire["results"].as_array().cloned().unwrap_or_default());
+    let typed_summary: Value = serde_json::from_str(&summary(&typed.document).expect("typed summary")).expect("json");
+    let wire_summary: Value = serde_json::from_str(&summary(&wire_document).expect("wire summary")).expect("json");
+    assert_eq!(typed_summary, wire_summary, "typed and wire batches produce the same document");
 }
 
 #[test]
