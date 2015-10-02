@@ -7,7 +7,10 @@
 //! serves every caller.
 
 use geometry::Vec3;
-pub use media_mesh::{Axis, FaceSelection, Influence, Modifier, Morph, TextureUsage, VertexId, VertexOffset, WeightedVertex};
+pub use media_mesh::{
+    Axis, FaceSelection, FieldBasis, FieldMask, FieldReport, GaussianField, Influence, Modifier, Morph, Symmetry, TextureUsage, VertexId,
+    VertexOffset, WeightedVertex,
+};
 pub use media_skeletal_animation::{Hinge, JointRecord, JointRole};
 
 use crate::clip::ClipDeclaration;
@@ -402,5 +405,23 @@ pub enum Command {
         definition: u32,
         /// Live vertex ids to remove.
         vertices: Vec<u32>,
+    },
+    /// Applies an ordered stack of Gaussian shape fields to a definition.
+    SculptField {
+        /// Target definition.
+        definition: u32,
+        /// Fields applied in order.
+        fields: Vec<GaussianField>,
+    },
+    /// Bakes an ordered stack of Gaussian shape fields into a new shape key.
+    MorphFieldAdd {
+        /// Target definition.
+        definition: u32,
+        /// Shape key name.
+        name: String,
+        /// Initial weight; defaults to zero.
+        weight: Option<f32>,
+        /// Fields whose accumulated displacement becomes the shape key.
+        fields: Vec<GaussianField>,
     },
 }

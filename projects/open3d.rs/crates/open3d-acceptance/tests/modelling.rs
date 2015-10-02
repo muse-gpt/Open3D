@@ -5,7 +5,7 @@
 //! same one the Node surface forwards, so a green run here means the emitted
 //! addon performs the same edit, not a parallel implementation of it.
 
-use open3d::command::Command;
+use open3d::command::{Command, FieldBasis, FieldMask, GaussianField, Symmetry};
 use open3d::doc::{Trs, apply, apply_commands, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary, vertices};
 use serde_json::Value;
 
@@ -601,6 +601,56 @@ fn smoothing_a_fan_pulls_the_centre_towards_its_neighbors() {
     let error = apply(&document, r#"[{"kind":"smooth-vertices","definition":0,"vertices":[99]}]"#, None)
         .expect_err("a missing vertex is refused");
     assert!(error.message.contains("does not exist"), "{}", error.message);
+}
+
+#[test]
+fn a_gaussian_shape_field_uses_the_standard_kernel_and_masks() {
+    let document = new_document().expect("an empty document");
+    let add = Command::AddMesh {
+        name: "sample".into(),
+        positions: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [100.0, 0.0, 0.0]],
+        faces: vec![vec![0, 1, 2]],
+    };
+    let field = GaussianField {
+        center: [0.0, 0.0, 0.0],
+        sigma: [10.0, 10.0, 10.0],
+        displacement: [0.0, 0.0, 10.0],
+        mask: FieldMask::All,
+        basis: FieldBasis::Rest,
+        threshold: 0.01,
+        symmetry: Symmetry::None,
+    };
+    let result =
+        apply_commands(&document, &[add, Command::SculptField { definition: 0, fields: vec![field.clone()] }], None).expect("a field");
+    assert_eq!(result.results[1]["affected"].as_u64(), Some(3));
+    assert_eq!(result.results[1]["layers"][0]["affected"].as_u64(), Some(3));
+    let answered: Value = serde_json::from_str(&vertices(&result.document, r#"{"definition":0}"#).expect("vertices")).expect("json");
+    let positions = answered["vertices"].as_array().expect("records");
+    assert!((positions[0]["position"][2].as_f64().expect("z") - 10.0).abs() < 1e-4, "centre peak is one");
+    let expected = 10.0 * (-0.5f32).exp();
+    assert!((positions[1]["position"][2].as_f64().expect("z") - f64::from(expected)).abs() < 1e-4, "one sigma half decay");
+
+    let masked = GaussianField {
+        mask: FieldMask::Bounds { min: Some([5.0, -1.0, -1.0]), max: None },
+        ..field.clone()
+    };
+    let masked = apply_commands(&result.document, &[Command::SculptField { definition: 0, fields: vec![masked] }], None)
+        .expect("a masked field");
+    assert_eq!(masked.results[0]["affected"].as_u64(), Some(1), "only the vertex inside the box moves");
+
+    let morph = apply_commands(
+        &result.document,
+        &[Command::MorphFieldAdd { definition: 0, name: "lift".into(), weight: None, fields: vec![field.clone()] }],
+        None,
+    )
+    .expect("a morph field");
+    assert_eq!(morph.results[0]["index"].as_u64(), Some(0));
+    assert_eq!(morph.results[0]["offsets"].as_u64(), Some(3), "threshold drops the far vertex");
+
+    let bad = GaussianField { sigma: [0.0, 10.0, 10.0], ..field };
+    let error = apply_commands(&result.document, &[Command::SculptField { definition: 0, fields: vec![bad] }], None)
+        .expect_err("zero sigma is refused");
+    assert!(error.message.contains("sigma.x"), "{}", error.message);
 }
 
 #[test]

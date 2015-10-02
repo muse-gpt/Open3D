@@ -97,6 +97,39 @@ export interface VertexOffset {
     readonly offset: Vec3;
 }
 
+/** Region a shape field is limited to, independent of its Gaussian falloff. */
+export type ShapeFieldMask =
+    | { readonly kind: 'all' }
+    | { readonly kind: 'ids'; readonly ids: readonly number[] }
+    | { readonly kind: 'bounds'; readonly min?: Vec3; readonly max?: Vec3 };
+
+/** Where a shape field takes its weights from. */
+export type ShapeFieldBasis = 'rest' | 'current';
+
+/** Symmetry rule of a shape field. */
+export type ShapeSymmetry = 'none' | 'mirror-x';
+
+/**
+ * One Gaussian displacement layer: peak one, per-axis standard deviation
+ * `sigma` in millimetres and a separate full-weight `displacement`.
+ */
+export interface GaussianField {
+    /** Local centre in millimetres. */
+    readonly center: Vec3;
+    /** Per-axis standard deviation in millimetres; each finite and greater than zero. */
+    readonly sigma: Vec3;
+    /** Displacement at weight one, in millimetres. */
+    readonly displacement: Vec3;
+    /** Region the field acts on; absent applies everywhere. */
+    readonly mask?: ShapeFieldMask;
+    /** Sample positions: batch start (`rest`, default) or just before this layer (`current`). */
+    readonly basis?: ShapeFieldBasis;
+    /** Weights at or below this threshold are dropped; default zero. */
+    readonly threshold?: number;
+    /** Mirror the field across the local X = 0 plane; default `none`. */
+    readonly symmetry?: ShapeSymmetry;
+}
+
 /** A named shape key: per-vertex offsets scaled by a weight. */
 export interface Morph {
     readonly name: string;
@@ -283,7 +316,15 @@ export type Command =
           readonly iterations?: number;
           readonly strength?: number;
       }
-    | { readonly kind: 'delete-vertices'; readonly definition: number; readonly vertices: readonly number[] };
+    | { readonly kind: 'delete-vertices'; readonly definition: number; readonly vertices: readonly number[] }
+    | { readonly kind: 'sculpt-field'; readonly definition: number; readonly fields: readonly GaussianField[] }
+    | {
+          readonly kind: 'morph-field-add';
+          readonly definition: number;
+          readonly name: string;
+          readonly weight?: number;
+          readonly fields: readonly GaussianField[];
+      };
 
 /** Commands that answer with the edited definition and its preview. */
 export type DefinitionResultKind =
@@ -752,6 +793,33 @@ export class RenderImage {
     }
 }
 
+/** One layer of a shape field stack. */
+export interface ShapeFieldLayer {
+    readonly affected: number;
+    readonly maxDisplacement: number;
+}
+
+/** What one shape field stack changed. */
+export interface ShapeFieldResult {
+    readonly kind: 'sculpt-field';
+    readonly definition: number;
+    /** Vertices moved across all layers. */
+    readonly affected: number;
+    /** Per-layer outcome, in execution order. */
+    readonly layers: readonly ShapeFieldLayer[];
+    readonly preview: MeshPreview;
+}
+
+/** A shape key baked from shape fields. */
+export interface MorphFieldResult {
+    readonly kind: 'morph-field-add';
+    readonly definition: number;
+    readonly index: number;
+    /** Non-zero offsets stored in the key. */
+    readonly offsets: number;
+    readonly preview: MeshPreview;
+}
+
 export type CommandResult =
     | DefinitionResult
     | ObjectResult
@@ -768,7 +836,9 @@ export type CommandResult =
     | TextureResult
     | TextureAssignResult
     | ClipResult
-    | ClipRemoveResult;
+    | ClipRemoveResult
+    | ShapeFieldResult
+    | MorphFieldResult;
 
 /** One stored clip after it was added. */
 export interface ClipResult {
@@ -1065,6 +1135,8 @@ export interface CommandResultMap {
     'move-vertices': DefinitionResult;
     'smooth-vertices': DefinitionResult;
     'delete-vertices': DefinitionResult;
+    'sculpt-field': ShapeFieldResult;
+    'morph-field-add': MorphFieldResult;
 }
 
 /** The result shape one command kind answers with. */
