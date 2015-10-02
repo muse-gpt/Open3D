@@ -7,8 +7,8 @@
 //! serves every caller.
 
 use geometry::Vec3;
-use media_mesh::{Axis, FaceSelection, Modifier, Morph, TextureUsage, WeightedVertex};
-use media_skeletal_animation::JointRecord;
+pub use media_mesh::{Axis, FaceSelection, Influence, Modifier, Morph, TextureUsage, VertexId, VertexOffset, WeightedVertex};
+pub use media_skeletal_animation::{Hinge, JointRecord, JointRole};
 
 use crate::clip::ClipDeclaration;
 use crate::doc::Trs;
