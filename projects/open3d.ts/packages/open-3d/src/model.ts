@@ -204,7 +204,11 @@ function rewrite(command: Command, namespace: string, rigid: Rigid, definitions:
     const source = command as unknown as Record<string, unknown>;
     const kind = source.kind as string;
     const next: Record<string, unknown> = { ...source };
-    if (typeof source.name === 'string') next.name = prefix(namespace, source.name);
+    // Morph names live inside one definition, so they stay unprefixed; only
+    // definitions, placements, materials and joints carry the module namespace.
+    if (typeof source.name === 'string' && kind !== 'morph-field-add' && kind !== 'morph-rotate-add') {
+        next.name = prefix(namespace, source.name);
+    }
     remapLocalReferences(next, definitions, objects);
     switch (kind) {
         case 'place': {

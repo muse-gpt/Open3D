@@ -1,42 +1,21 @@
-import type { Command } from '../document.js';
+import { composeQuaternions, quaternionFromAxisAngle } from '../document.js';
+import type { Command, GaussianField, ShapeFieldMask } from '../document.js';
 import { defineModel, param, type ModelPort } from '../model.js';
-import { ellipsoid, gridSurface, orientClosed, strand, tubeAlong, v3, type SurfaceMesh, type V3 } from './kit.js';
+import { ellipsoid, gridSurface, orientClosed, strand, tubeAlong, type SurfaceMesh, type V3 } from './kit.js';
 
-function gaussian(dx: number, dy: number, sx: number, sy: number): number {
-    return Math.exp(-((dx / sx) ** 2) - (dy / sy) ** 2);
-}
+/** Local depth used for the surface fields and a wide z sigma so the face reads as 2D falloff. */
+const FACE_Z = 60;
+const FACE_DEPTH_SIGMA = 250;
+const FRONT_FACE: ShapeFieldMask = { kind: 'bounds', min: [-1000, -1000, 26] };
 
-function axisAngle(axis: V3, degrees: number): readonly [number, number, number, number] {
-    const [x, y, z] = v3.normalize(axis);
-    const half = (degrees * Math.PI) / 360;
-    const s = Math.sin(half);
-    return [x * s, y * s, z * s, Math.cos(half)];
-}
-
-function quatMultiply(a: readonly number[], b: readonly number[]): readonly [number, number, number, number] {
-    const [ax, ay, az, aw] = a;
-    const [bx, by, bz, bw] = b;
-    return [
-        aw! * bx! + ax! * bw! + ay! * bz! - az! * by!,
-        aw! * by! - ax! * bz! + ay! * bw! + az! * bx!,
-        aw! * bz! + ax! * by! - ay! * bx! + az! * bw!,
-        aw! * bw! - ax! * bx! - ay! * by! - az! * bz!,
-    ];
-}
-
-function rotatePoint(point: V3, center: V3, rotation: readonly number[]): V3 {
-    const local = v3.sub(point, center);
-    const [qx, qy, qz, qw] = rotation;
-    const ix = qw! * local[0] + qy! * local[2] - qz! * local[1];
-    const iy = qw! * local[1] + qz! * local[0] - qx! * local[2];
-    const iz = qw! * local[2] + qx! * local[1] - qy! * local[0];
-    const iw = -qx! * local[0] - qy! * local[1] - qz! * local[2];
-    const turned: V3 = [
-        ix * qw! + iw! * -qx! + iy * -qz! - iz * -qy!,
-        iy * qw! + iw! * -qy! + iz * -qx! - ix * -qz!,
-        iz * qw! + iw! * -qz! + ix * -qy! - iy * -qx!,
-    ];
-    return v3.add(center, turned);
+/** One Gaussian field in local head space; sigma is always a standard deviation in millimetres. */
+function faceField(
+    center: V3,
+    sigma: V3,
+    displacement: V3,
+    options: Partial<Pick<GaussianField, 'mask' | 'threshold' | 'symmetry' | 'basis'>> = {},
+): GaussianField {
+    return { center, sigma, displacement, ...options };
 }
 
 interface ProfileKey {
@@ -134,33 +113,24 @@ export default defineModel({
 
         const eyeX = 34.5 * fw;
         const eyeY = 6;
-        for (let index = 0; index < sampled.length * columns; index += 1) {
-            let [x, y, z] = headPositions[index]!;
-            if (z <= 26) continue;
-            const ax = Math.abs(x);
+        const faceFields: GaussianField[] = [
             // Eye sockets and brow shelf.
-            z -= 11.5 * gaussian(ax - eyeX, y - eyeY, 26, 19);
-            z += 3.6 * gaussian(ax - eyeX * 0.92, y - 41, 36, 11);
+            faceField([eyeX, eyeY, FACE_Z], [26, 19, FACE_DEPTH_SIGMA], [0, 0, -11.5], { mask: FRONT_FACE, symmetry: 'mirror-x' }),
+            faceField([eyeX * 0.92, 41, FACE_Z], [36, 11, FACE_DEPTH_SIGMA], [0, 0, 3.6], { mask: FRONT_FACE, symmetry: 'mirror-x' }),
             // Cheek fullness and malar width.
-            z += 5.2 * gaussian(ax - 46 * fw, y + 16, 22, 24);
-            x += Math.sign(x) * 2.4 * gaussian(ax - 52 * fw, y + 6, 22, 26);
-            // Nose: gentle bridge widening into a small upturned tip.
-            if (y < 34 && y > -38) {
-                const t = (34 - y) / 68;
-                const rise = Math.min(1, t / 0.78);
-                const fall = t > 0.86 ? Math.max(0, 1 - (t - 0.86) / 0.14) : 1;
-                const amp = (1.8 + 11.4 * Math.pow(rise, 1.5)) * fall;
-                z += amp * Math.exp(-((x / (6.5 + 2.2 * t)) ** 2));
-                z += 1.8 * gaussian(ax - 8, y + 27, 4.2, 6.5);
-            }
+            faceField([46 * fw, -16, FACE_Z], [22, 24, FACE_DEPTH_SIGMA], [0, 0, 5.2], { mask: FRONT_FACE, symmetry: 'mirror-x' }),
+            faceField([52 * fw, -6, FACE_Z], [22, 26, FACE_DEPTH_SIGMA], [2.4, 0, 0], { mask: FRONT_FACE, symmetry: 'mirror-x' }),
+            // Nose bridge, tip and alae.
+            faceField([0, 8, FACE_Z], [7, 22, FACE_DEPTH_SIGMA], [0, 0, 6.0], { mask: FRONT_FACE }),
+            faceField([0, -21, FACE_Z], [10, 11, FACE_DEPTH_SIGMA], [0, 0, 11.4], { mask: FRONT_FACE }),
+            faceField([8, -27, FACE_Z], [4.2, 6.5, FACE_DEPTH_SIGMA], [0, 0, 1.8], { mask: FRONT_FACE, symmetry: 'mirror-x' }),
             // Lips: soft upper and lower volumes with a crease.
-            z += 5.4 * gaussian(x, y + 48, 23, 7.5);
-            z += 5.8 * gaussian(x, y + 65, 21, 8.5);
-            z -= 2.6 * gaussian(x, y + 56.5, 25, 2.6);
+            faceField([0, -48, FACE_Z], [23, 7.5, FACE_DEPTH_SIGMA], [0, 0, 5.4], { mask: FRONT_FACE }),
+            faceField([0, -65, FACE_Z], [21, 8.5, FACE_DEPTH_SIGMA], [0, 0, 5.8], { mask: FRONT_FACE }),
+            faceField([0, -56.5, FACE_Z], [25, 2.6, FACE_DEPTH_SIGMA], [0, 0, -2.6], { mask: FRONT_FACE }),
             // Chin.
-            z += 3.4 * gaussian(x, y + 96, 16, 13);
-            headPositions[index] = [x, y, z];
-        }
+            faceField([0, -96, FACE_Z], [16, 13, FACE_DEPTH_SIGMA], [0, 0, 3.4], { mask: FRONT_FACE }),
+        ];
         const headFaces: number[][] = [];
         for (let row = 0; row + 1 < sampled.length; row += 1) {
             for (let column = 0; column < columns; column += 1) {
@@ -182,22 +152,25 @@ export default defineModel({
         const headMesh = orientClosed({ positions: headPositions, faces: headFaces });
 
         // Shape keys on the face: smile lifts mouth corners; open drops the
-        // lower lip and chin front.
-        const smileOffsets: { vertex: number; offset: V3 }[] = [];
-        const openOffsets: { vertex: number; offset: V3 }[] = [];
-        for (let index = 0; index < sampled.length * columns; index += 1) {
-            const [x, y, z] = headMesh.positions[index]!;
-            if (z < 50) continue;
-            const ax = Math.abs(x);
-            const corner = gaussian(ax - 22 * fw, y + 55, 12, 11);
-            if (corner > 0.07) {
-                smileOffsets.push({ vertex: index, offset: [Math.sign(x) * 4.4 * corner, 4.8 * corner, -0.8 * corner] });
-            }
-            if (ax < 30 * fw && y < -48 && y > -102) {
-                const drop = (1 - ax / (30 * fw)) * gaussian(0, y + 65, 1, 22) + 0.5 * gaussian(0, y + 90, 1, 14) * (1 - ax / (24 * fw));
-                if (drop > 0.07) openOffsets.push({ vertex: index, offset: [0, -9 * drop, -0.4 * drop] });
-            }
-        }
+        // lower lip and chin front. Both are declared as standard Gaussian
+        // layers and baked by the native core, with their own weight threshold.
+        const smileFields: GaussianField[] = [
+            faceField([22 * fw, -55, FACE_Z], [12, 11, FACE_DEPTH_SIGMA], [4.4, 4.8, -0.8], {
+                mask: { kind: 'bounds', min: [-1000, -1000, 50] },
+                threshold: 0.07,
+                symmetry: 'mirror-x',
+            }),
+        ];
+        const openFields: GaussianField[] = [
+            faceField([0, -65, FACE_Z], [16, 22, FACE_DEPTH_SIGMA], [0, -9, -0.4], {
+                mask: { kind: 'bounds', min: [-30 * fw, -102, 26], max: [30 * fw, -48, 1000] },
+                threshold: 0.07,
+            }),
+            faceField([0, -90, FACE_Z], [12, 14, FACE_DEPTH_SIGMA], [0, -4.5, -0.2], {
+                mask: { kind: 'bounds', min: [-24 * fw, -102, 26], max: [24 * fw, -48, 1000] },
+                threshold: 0.07,
+            }),
+        ];
 
         // --- eyeballs and eyelids -------------------------------------------
         // Eyes sit shallow in the sockets: the eyeball is a flattened dome so
@@ -238,12 +211,7 @@ export default defineModel({
         const pupilL = sphericalCap(eyeCentre(1), eyeRadius * 1.08, 0.22, 2, 18);
         const pupilR = sphericalCap(eyeCentre(-1), eyeRadius * 1.08, 0.22, 2, 18);
 
-        const lidShell = (side: number): {
-            mesh: SurfaceMesh;
-            blink: { vertex: number; offset: V3 }[];
-            lashMesh: SurfaceMesh;
-            lashBlink: { vertex: number; offset: V3 }[];
-        } => {
+        const lidShell = (side: number): { mesh: SurfaceMesh; lashMesh: SurfaceMesh } => {
             const centre = eyeCentre(side);
             const radiusOuter = eyeRadius + 2.4;
             const radiusInner = eyeRadius + 0.3;
@@ -312,21 +280,10 @@ export default defineModel({
             });
             const lash = tubeAlong(lashPoints, lashRadii, { sides: 6, aspect: 0.5, up: [0, 0, 1] });
             const mesh = orientClosed({ positions: upper.positions, faces: upper.faces });
-            const upperRotation = axisAngle([1, 0, 0], 68);
-            const blink: { vertex: number; offset: V3 }[] = [];
-            for (let index = 0; index < mesh.positions.length; index += 1) {
-                const moved = rotatePoint(mesh.positions[index]!, centre, upperRotation);
-                blink.push({ vertex: index, offset: v3.sub(moved, mesh.positions[index]!) });
-            }
             // The lash is its own part so it can take the darker eye material,
-            // and it shares the same blink turn around the eye centre.
+            // and it shares the same native blink turn around the eye centre.
             const lashMesh = orientClosed(lash);
-            const lashBlink: { vertex: number; offset: V3 }[] = [];
-            for (let index = 0; index < lashMesh.positions.length; index += 1) {
-                const moved = rotatePoint(lashMesh.positions[index]!, centre, upperRotation);
-                lashBlink.push({ vertex: index, offset: v3.sub(moved, lashMesh.positions[index]!) });
-            }
-            return { mesh, blink, lashMesh, lashBlink };
+            return { mesh, lashMesh };
         };
         const lidL = lidShell(1);
         const lidR = lidShell(-1);
@@ -507,7 +464,8 @@ export default defineModel({
             commands.push({ kind: 'place', name, definition: id });
             return id;
         };
-        push('face', headMesh);
+        const faceId = push('face', headMesh);
+        commands.push({ kind: 'sculpt-field', definition: faceId, fields: faceFields });
         push('eye.L', eyeL);
         push('eye.R', eyeR);
         const irisLId = push('iris.L', irisL);
@@ -531,12 +489,40 @@ export default defineModel({
             push('neck', neck);
             push('bust', bust);
         }
-        if (smileOffsets.length > 0) commands.push({ kind: 'morph-add', definition: 0, morph: { name: 'smile', weight: 0, offsets: smileOffsets } });
-        if (openOffsets.length > 0) commands.push({ kind: 'morph-add', definition: 0, morph: { name: 'mouth-open', weight: 0, offsets: openOffsets } });
-        commands.push({ kind: 'morph-add', definition: lidLId, morph: { name: 'blink', weight: 0, offsets: lidL.blink } });
-        commands.push({ kind: 'morph-add', definition: lidRId, morph: { name: 'blink', weight: 0, offsets: lidR.blink } });
-        commands.push({ kind: 'morph-add', definition: lashLId, morph: { name: 'blink', weight: 0, offsets: lidL.lashBlink } });
-        commands.push({ kind: 'morph-add', definition: lashRId, morph: { name: 'blink', weight: 0, offsets: lidR.lashBlink } });
+        commands.push({ kind: 'morph-field-add', definition: faceId, name: 'smile', fields: smileFields });
+        commands.push({ kind: 'morph-field-add', definition: faceId, name: 'mouth-open', fields: openFields });
+        commands.push({
+            kind: 'morph-rotate-add',
+            definition: lidLId,
+            name: 'blink',
+            pivot: eyeCentre(1),
+            axis: [1, 0, 0],
+            degrees: 68,
+        });
+        commands.push({
+            kind: 'morph-rotate-add',
+            definition: lidRId,
+            name: 'blink',
+            pivot: eyeCentre(-1),
+            axis: [1, 0, 0],
+            degrees: 68,
+        });
+        commands.push({
+            kind: 'morph-rotate-add',
+            definition: lashLId,
+            name: 'blink',
+            pivot: eyeCentre(1),
+            axis: [1, 0, 0],
+            degrees: 68,
+        });
+        commands.push({
+            kind: 'morph-rotate-add',
+            definition: lashRId,
+            name: 'blink',
+            pivot: eyeCentre(-1),
+            axis: [1, 0, 0],
+            degrees: 68,
+        });
         m.edit(commands);
         // Monochrome clay passes keep readable eye structure through two darker
         // gray slots: iris and ink for pupils, lashes and brows.
@@ -552,8 +538,14 @@ export default defineModel({
         for (const definition of [pupilLId, pupilRId, lashLId, lashRId, browLId, browRId]) assignments.push({ kind: 'assign-material', definition, by: fullBounds, slot: inkSlot });
         m.edit(assignments);
 
-        const hornLeftRotation = quatMultiply(axisAngle([0, 0, 1], -26), axisAngle([1, 0, 0], -18));
-        const hornRightRotation = quatMultiply(axisAngle([0, 0, 1], 26), axisAngle([1, 0, 0], -18));
+        const hornLeftRotation = composeQuaternions(
+            quaternionFromAxisAngle([0, 0, 1], -26),
+            quaternionFromAxisAngle([1, 0, 0], -18),
+        );
+        const hornRightRotation = composeQuaternions(
+            quaternionFromAxisAngle([0, 0, 1], 26),
+            quaternionFromAxisAngle([1, 0, 0], -18),
+        );
         const ports: Record<string, ModelPort> = {
             headCentre: { point: [0, 6, 0] },
             neck: { point: [0, -92 * chin, -8] },
