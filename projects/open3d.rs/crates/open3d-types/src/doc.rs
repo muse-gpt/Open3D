@@ -1897,6 +1897,15 @@ fn run(document: &mut MeshDocument, command: &Command) -> Result<Value, Error> {
             let index = document.add_morph(id, morph)?;
             Ok(json!({ "definition": id.0, "index": index, "offsets": offsets, "preview": preview(document, id)? }))
         }
+        Command::MorphRotateAdd { definition, name, pivot, axis, degrees, weight, mask } => {
+            let id = DefinitionId(*definition);
+            let mesh = mesh_of(document, id)?;
+            let mask = mask.clone().unwrap_or(media_mesh::FieldMask::All);
+            let morph = media_mesh::field::morph_rotation(mesh, name, weight.unwrap_or(0.0), *pivot, *axis, *degrees, &mask)?;
+            let offsets = morph.offsets.len();
+            let index = document.add_morph(id, morph)?;
+            Ok(json!({ "definition": id.0, "index": index, "offsets": offsets, "preview": preview(document, id)? }))
+        }
     }
 }
 

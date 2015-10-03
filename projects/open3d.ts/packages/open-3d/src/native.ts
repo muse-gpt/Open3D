@@ -133,6 +133,8 @@ export interface NativeBinding {
     composeRigid(request: unknown): {
         frames: Array<{ translation: [number, number, number]; rotation: [number, number, number, number] }>;
     };
+    /** Builds a unit quaternion from an axis and a turn in degrees. */
+    rotationFromAxisAngle(axis: readonly [number, number, number], degrees: number): [number, number, number, number];
 }
 
 const PLATFORM_PACKAGE = '@wae/open-3d-win32-x64';

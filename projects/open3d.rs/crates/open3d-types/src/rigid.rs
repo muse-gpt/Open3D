@@ -45,6 +45,25 @@ pub struct ComposeResult {
     pub frames: Vec<RigidFrame>,
 }
 
+/// Builds a unit quaternion from an axis and a turn in degrees.
+///
+/// A zero-length axis has no rotation to express and is refused rather than
+/// silently becoming the identity.
+///
+/// # Errors
+/// The axis is zero or any input is not finite: `invalid_input`.
+pub fn rotation_from_axis_angle(axis: Vec3, degrees: f32) -> Result<[f32; 4], Error> {
+    if !axis.iter().all(|value| value.is_finite()) {
+        return Err(Error::invalid_input("rotation: axis must be finite"));
+    }
+    if !degrees.is_finite() {
+        return Err(Error::invalid_input("rotation: degrees must be finite"));
+    }
+    let quat = Quat::from_axis_angle(axis, degrees)
+        .ok_or_else(|| Error::invalid_input("rotation: axis must be non-zero"))?;
+    Ok([quat.x, quat.y, quat.z, quat.w])
+}
+
 /// Transforms a batch of points and directions by one rigid frame.
 ///
 /// Directions ignore translation. An empty batch is valid and answers empty
@@ -114,5 +133,17 @@ mod tests {
         let bad = frame([f32::NAN, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
         let error = transform(&TransformRequest { frame: bad, points: vec![], vectors: vec![] }).unwrap_err();
         assert!(error.message.contains("not a finite number"), "{error}");
+    }
+
+    #[test]
+    fn an_axis_angle_turn_matches_an_explicit_quaternion() {
+        let quat = rotation_from_axis_angle([0.0, 0.0, 1.0], 90.0).expect("a quarter turn");
+        assert!((quat[0]).abs() < 1e-6 && (quat[1]).abs() < 1e-6, "{quat:?}");
+        assert!((quat[2] - (0.5f32).sqrt()).abs() < 1e-5, "{quat:?}");
+        assert!((quat[3] - (0.5f32).sqrt()).abs() < 1e-5, "{quat:?}");
+        let error = rotation_from_axis_angle([0.0, 0.0, 0.0], 90.0).unwrap_err();
+        assert!(error.message.contains("non-zero"), "{error}");
+        let error = rotation_from_axis_angle([0.0, 0.0, 1.0], f32::NAN).unwrap_err();
+        assert!(error.message.contains("degrees"), "{error}");
     }
 }
