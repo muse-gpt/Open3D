@@ -699,6 +699,114 @@ fn a_rotation_morph_bakes_a_rigid_turn_into_a_shape_key() {
 }
 
 #[test]
+fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
+    let document = new_document().expect("an empty document");
+    let result = apply_commands(
+        &document,
+        &[
+            Command::AddTube {
+                name: "horn".into(),
+                points: vec![[0.0, 0.0, 0.0], [0.0, 20.0, 0.0]],
+                radii: vec![2.0, 1.0],
+                sides: None,
+                aspect: None,
+                up: None,
+                cap_start: None,
+                cap_end: None,
+            },
+            Command::AddEllipsoid {
+                name: "eye".into(),
+                center: [0.0, 0.0, 0.0],
+                radii: [4.0, 5.0, 6.0],
+                rows: None,
+                columns: None,
+            },
+            Command::AddStrand {
+                name: "lock".into(),
+                p0: [0.0, 0.0, 0.0],
+                p1: [0.0, 10.0, 0.0],
+                p2: [10.0, 10.0, 0.0],
+                p3: [10.0, 0.0, 0.0],
+                steps: 6,
+                width: 2.0,
+                thickness: 1.0,
+                taper_start: None,
+                taper_end: None,
+                up: None,
+            },
+            Command::AddBezierTube {
+                name: "horn2".into(),
+                p0: [0.0, 0.0, 0.0],
+                p1: [0.0, 5.0, 0.0],
+                p2: [5.0, 5.0, 0.0],
+                p3: [5.0, 0.0, 0.0],
+                steps: 4,
+                radii: vec![1.0; 5],
+                sides: None,
+                aspect: None,
+                up: None,
+                cap_start: None,
+                cap_end: None,
+            },
+        ],
+        None,
+    )
+    .expect("procedural commands");
+    assert_eq!(result.results[0]["preview"]["vertices"].as_u64(), Some(18), "two octagons and two cap centres");
+    assert_eq!(result.results[1]["preview"]["vertices"].as_u64(), Some(146), "nine rings of sixteen and two poles");
+    assert_eq!(result.results[2]["preview"]["vertices"].as_u64(), Some(58));
+    assert_eq!(result.results[2]["preview"]["faces"].as_u64(), Some(64), "six bands of eight and two caps");
+    let samples = result.results[3]["samples"].as_array().expect("centreline samples");
+    assert_eq!(samples.len(), 5);
+    assert_eq!(samples[0], serde_json::json!([0.0, 0.0, 0.0]));
+    assert!((samples[2][0].as_f64().expect("x") - 2.5).abs() < 1e-4, "{samples:?}");
+    assert!((samples[2][1].as_f64().expect("y") - 3.75).abs() < 1e-4, "{samples:?}");
+
+    let error = apply_commands(
+        &document,
+        &[Command::AddEllipsoid { name: "bad".into(), center: [0.0; 3], radii: [1.0, 0.0, 1.0], rows: None, columns: None }],
+        None,
+    )
+    .expect_err("zero radius is refused");
+    assert!(error.message.contains("radii"), "{}", error.message);
+    let error = apply_commands(
+        &document,
+        &[Command::AddTube {
+            name: "bad".into(),
+            points: vec![[0.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+            radii: vec![1.0],
+            sides: None,
+            aspect: None,
+            up: None,
+            cap_start: None,
+            cap_end: None,
+        }],
+        None,
+    )
+    .expect_err("radii count must match points");
+    assert!(error.message.contains("half widths"), "{}", error.message);
+    let error = apply_commands(
+        &document,
+        &[Command::AddStrand {
+            name: "bad".into(),
+            p0: [0.0, 0.0, 0.0],
+            p1: [0.0, 1.0, 0.0],
+            p2: [1.0, 1.0, 0.0],
+            p3: [1.0, 0.0, 0.0],
+            steps: 0,
+            width: 1.0,
+            thickness: 1.0,
+            taper_start: None,
+            taper_end: None,
+            up: None,
+        }],
+        None,
+    )
+    .expect_err("zero steps is refused");
+    assert!(error.message.contains("steps"), "{}", error.message);
+}
+
+#[test]
 fn a_stored_clip_exports_as_a_valid_glb_animation() {
     let document = staged_document();
     let answer: Value =

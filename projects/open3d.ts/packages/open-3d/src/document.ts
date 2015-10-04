@@ -191,6 +191,64 @@ export type Command =
           readonly capEnds?: boolean;
       }
     | {
+          readonly kind: 'add-tube';
+          readonly name: string;
+          /** Path points in local millimetres. */
+          readonly points: readonly Vec3[];
+          /** Half width at each path point, in millimetres. */
+          readonly radii: readonly number[];
+          /** Section sides; defaults to eight. */
+          readonly sides?: number;
+          /** Second-axis ratio; defaults to one. */
+          readonly aspect?: number;
+          /** Roll reference; defaults to +Z. */
+          readonly up?: Vec3;
+          readonly capStart?: boolean;
+          readonly capEnd?: boolean;
+      }
+    | {
+          readonly kind: 'add-ellipsoid';
+          readonly name: string;
+          readonly center: Vec3;
+          readonly radii: Vec3;
+          /** Latitude rings; defaults to ten. */
+          readonly rows?: number;
+          /** Longitude segments; defaults to sixteen. */
+          readonly columns?: number;
+      }
+    | {
+          readonly kind: 'add-strand';
+          readonly name: string;
+          readonly p0: Vec3;
+          readonly p1: Vec3;
+          readonly p2: Vec3;
+          readonly p3: Vec3;
+          readonly steps: number;
+          readonly width: number;
+          readonly thickness: number;
+          /** Start taper factor; defaults to 0.85. */
+          readonly taperStart?: number;
+          /** End taper factor; defaults to 0.04. */
+          readonly taperEnd?: number;
+          /** Roll reference; defaults to +X. */
+          readonly up?: Vec3;
+      }
+    | {
+          readonly kind: 'add-bezier-tube';
+          readonly name: string;
+          readonly p0: Vec3;
+          readonly p1: Vec3;
+          readonly p2: Vec3;
+          readonly p3: Vec3;
+          readonly steps: number;
+          readonly radii: readonly number[];
+          readonly sides?: number;
+          readonly aspect?: number;
+          readonly up?: Vec3;
+          readonly capStart?: boolean;
+          readonly capEnd?: boolean;
+      }
+    | {
           readonly kind: 'bridge';
           readonly definition: number;
           /** First ordered ring, by vertex id. */
@@ -352,6 +410,9 @@ export type DefinitionResultKind =
     | 'add-mesh'
     | 'loft'
     | 'sweep'
+    | 'add-tube'
+    | 'add-ellipsoid'
+    | 'add-strand'
     | 'bridge'
     | 'clear-uvs'
     | 'set-weights'
@@ -813,6 +874,15 @@ export class RenderImage {
     }
 }
 
+/** A tube sampled from a cubic Bezier centreline. */
+export interface BezierTubeResult {
+    readonly kind: 'add-bezier-tube';
+    readonly definition: number;
+    readonly preview: MeshPreview;
+    /** Centreline samples from t = 0 to 1, in definition-local millimetres. */
+    readonly samples: readonly Vec3[];
+}
+
 /** One layer of a shape field stack. */
 export interface ShapeFieldLayer {
     readonly affected: number;
@@ -852,6 +922,7 @@ export interface MorphRotateResult {
 
 export type CommandResult =
     | DefinitionResult
+    | BezierTubeResult
     | ObjectResult
     | MaterialResult
     | MaterialOverrideResult
@@ -1126,6 +1197,10 @@ export interface CommandResultMap {
     'add-mesh': DefinitionResult;
     'loft': DefinitionResult;
     'sweep': DefinitionResult;
+    'add-tube': DefinitionResult;
+    'add-ellipsoid': DefinitionResult;
+    'add-strand': DefinitionResult;
+    'add-bezier-tube': BezierTubeResult;
     'bridge': DefinitionResult;
     'mark-seams': SeamResult;
     'unwrap': UnwrapResult;

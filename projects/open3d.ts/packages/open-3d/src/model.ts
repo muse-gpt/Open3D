@@ -109,6 +109,8 @@ export function defineModel<P extends ModelParams>(specification: ModelSpecifica
 
 type Rigid = { readonly translation: readonly [number, number, number]; readonly rotation: readonly [number, number, number, number] };
 const IDENTITY_RIGID: Rigid = { translation: [0, 0, 0], rotation: [0, 0, 0, 1] };
+/** Commands that allocate a new definition and answer its local id. */
+const DEFINITION_COMMAND_KINDS = new Set(['add-mesh', 'add-boxy', 'loft', 'sweep', 'add-tube', 'add-ellipsoid', 'add-strand', 'add-bezier-tube']);
 
 /** Transforms one batch of points and directions in the native geometry crate. */
 function transformBatch(
@@ -362,7 +364,7 @@ function runModel<P extends ModelParams>(
             const rewritten = commands.map((command) => {
                 const kind = (command as unknown as Record<string, unknown>).kind as string;
                 const mapped = rewrite(command, namespace, rigid, definitionsInBatch, objectsInBatch);
-                if (['add-mesh', 'add-boxy', 'loft', 'sweep'].includes(kind)) definitionsInBatch.push(nextDefinition++);
+                if (DEFINITION_COMMAND_KINDS.has(kind)) definitionsInBatch.push(nextDefinition++);
                 if (kind === 'place') objectsInBatch.push(nextObject++);
                 return mapped;
             });
@@ -370,7 +372,7 @@ function runModel<P extends ModelParams>(
             const results = commit.results.map((rawResult, index) => {
                 const result = { ...(rawResult as unknown as Record<string, unknown>) };
                 const kind = (commands[index] as unknown as Record<string, unknown>).kind as string;
-                if (['add-mesh', 'add-boxy', 'loft', 'sweep'].includes(kind) && typeof result.definition === 'number') {
+                if (DEFINITION_COMMAND_KINDS.has(kind) && typeof result.definition === 'number') {
                     const host = result.definition as number;
                     const local = definitionsInBatch.indexOf(host);
                     result.definition = local >= 0 ? local : host;

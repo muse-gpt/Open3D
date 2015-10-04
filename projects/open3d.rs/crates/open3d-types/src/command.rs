@@ -83,6 +83,90 @@ pub enum Command {
         /// Caps both ends of the swept tube.
         cap_ends: bool,
     },
+    /// Adds a tube along a path with per-point half widths.
+    AddTube {
+        /// Definition name.
+        name: String,
+        /// Path points in local millimetres.
+        points: Vec<Vec3>,
+        /// Half width at each path point, in millimetres.
+        radii: Vec<f32>,
+        /// Section sides; defaults to eight.
+        sides: Option<u32>,
+        /// Second-axis ratio; defaults to one.
+        aspect: Option<f32>,
+        /// Roll reference; defaults to +Z.
+        up: Option<Vec3>,
+        /// Cap the start; defaults to true.
+        cap_start: Option<bool>,
+        /// Cap the end; defaults to true.
+        cap_end: Option<bool>,
+    },
+    /// Adds a latitude/longitude ellipsoid.
+    AddEllipsoid {
+        /// Definition name.
+        name: String,
+        /// Centre in local millimetres.
+        center: Vec3,
+        /// Half extents along X, Y and Z, in millimetres.
+        radii: Vec3,
+        /// Latitude rings; defaults to ten.
+        rows: Option<u32>,
+        /// Longitude segments; defaults to sixteen.
+        columns: Option<u32>,
+    },
+    /// Adds a tapered strand along a cubic Bezier centreline.
+    AddStrand {
+        /// Definition name.
+        name: String,
+        /// Start control point.
+        p0: Vec3,
+        /// First handle.
+        p1: Vec3,
+        /// Second handle.
+        p2: Vec3,
+        /// End control point.
+        p3: Vec3,
+        /// Centreline samples minus one.
+        steps: u32,
+        /// Half width at the start, in millimetres.
+        width: f32,
+        /// Cross-section thickness, in millimetres.
+        thickness: f32,
+        /// Start taper factor; defaults to 0.85.
+        taper_start: Option<f32>,
+        /// End taper factor; defaults to 0.04.
+        taper_end: Option<f32>,
+        /// Roll reference; defaults to +X.
+        up: Option<Vec3>,
+    },
+    /// Adds a tube sampled along a cubic Bezier centreline with explicit radii.
+    AddBezierTube {
+        /// Definition name.
+        name: String,
+        /// Start control point.
+        p0: Vec3,
+        /// First handle.
+        p1: Vec3,
+        /// Second handle.
+        p2: Vec3,
+        /// End control point.
+        p3: Vec3,
+        /// Centreline samples minus one.
+        steps: u32,
+        /// Half width at each sample, in millimetres.
+        radii: Vec<f32>,
+        /// Section sides; defaults to eight.
+        sides: Option<u32>,
+        /// Second-axis ratio; defaults to one.
+        aspect: Option<f32>,
+        /// Roll reference; defaults to +Z.
+        up: Option<Vec3>,
+        /// Cap the start; defaults to true.
+        cap_start: Option<bool>,
+        /// Cap the end; defaults to true.
+        cap_end: Option<bool>,
+    },
     /// Bridges two ordered vertex rings.
     Bridge {
         /// Target definition.

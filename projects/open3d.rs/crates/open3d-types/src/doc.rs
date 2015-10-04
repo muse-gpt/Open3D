@@ -1502,6 +1502,48 @@ fn run(document: &mut MeshDocument, command: &Command) -> Result<Value, Error> {
             let id = document.add_definition(name, mesh)?;
             Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
         }
+        Command::AddTube { name, points, radii, sides, aspect, up, cap_start, cap_end } => {
+            let options = media_mesh::surface::TubeOptions {
+                sides: sides.unwrap_or(8),
+                aspect: aspect.unwrap_or(1.0),
+                up: up.unwrap_or([0.0, 0.0, 1.0]),
+                cap_start: cap_start.unwrap_or(true),
+                cap_end: cap_end.unwrap_or(true),
+            };
+            let mesh = media_mesh::surface::tube(points, radii, options)?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        Command::AddEllipsoid { name, center, radii, rows, columns } => {
+            let mesh = media_mesh::surface::ellipsoid(*center, *radii, rows.unwrap_or(10), columns.unwrap_or(16))?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        Command::AddStrand { name, p0, p1, p2, p3, steps, width, thickness, taper_start, taper_end, up } => {
+            let mesh = media_mesh::surface::strand(
+                [*p0, *p1, *p2, *p3],
+                *steps,
+                *width,
+                *thickness,
+                taper_start.unwrap_or(0.85),
+                taper_end.unwrap_or(0.04),
+                up.unwrap_or([1.0, 0.0, 0.0]),
+            )?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        Command::AddBezierTube { name, p0, p1, p2, p3, steps, radii, sides, aspect, up, cap_start, cap_end } => {
+            let options = media_mesh::surface::TubeOptions {
+                sides: sides.unwrap_or(8),
+                aspect: aspect.unwrap_or(1.0),
+                up: up.unwrap_or([0.0, 0.0, 1.0]),
+                cap_start: cap_start.unwrap_or(true),
+                cap_end: cap_end.unwrap_or(true),
+            };
+            let (mesh, samples) = media_mesh::surface::bezier_tube([*p0, *p1, *p2, *p3], *steps, radii, options)?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(json!({ "definition": id.0, "samples": samples, "preview": preview(document, id)? }))
+        }
         Command::Bridge { definition, a, b } => {
             let id = DefinitionId(*definition);
             let mut mesh = document
