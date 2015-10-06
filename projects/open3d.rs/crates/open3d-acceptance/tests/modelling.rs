@@ -5,7 +5,7 @@
 //! same one the Node surface forwards, so a green run here means the emitted
 //! addon performs the same edit, not a parallel implementation of it.
 
-use open3d::command::{Command, FieldBasis, FieldMask, GaussianField, Symmetry};
+use open3d::command::{BoneSegment, Command, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, Symmetry};
 use open3d::doc::{Trs, apply, apply_commands, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary, vertices};
 use serde_json::Value;
 
@@ -804,6 +804,92 @@ fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
     )
     .expect_err("zero steps is refused");
     assert!(error.message.contains("steps"), "{}", error.message);
+}
+
+#[test]
+fn auto_weights_bind_a_mesh_by_inverse_distance_with_diagnostics() {
+    let document = new_document().expect("an empty document");
+    let joints = vec![
+        JointRecord {
+            name: "root".into(),
+            parent: None,
+            head: [0.0, 0.0, 0.0],
+            tail: [0.0, 10.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            role: JointRole::Deform,
+            hinge: None,
+        },
+        JointRecord {
+            name: "tip".into(),
+            parent: Some("root".into()),
+            head: [0.0, 10.0, 0.0],
+            tail: [0.0, 20.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            role: JointRole::Deform,
+            hinge: None,
+        },
+    ];
+    let segments = vec![
+        BoneSegment { joint: 0, head: [-120.0, 0.0, 0.0], tail: [-80.0, 0.0, 0.0] },
+        BoneSegment { joint: 1, head: [80.0, 0.0, 0.0], tail: [120.0, 0.0, 0.0] },
+    ];
+    let result = apply_commands(
+        &document,
+        &[
+            Command::AddBoxy { name: "blob".into(), size: [100.0, 100.0, 100.0] },
+            Command::SkeletonSet { joints },
+            Command::AutoWeights {
+                definition: 0,
+                segments: segments.clone(),
+                bias: 5.0,
+                power: 2.0,
+                max_influences: Some(1),
+                threshold: None,
+                max_distance: None,
+                locked: None,
+            },
+        ],
+        None,
+    )
+    .expect("auto weights");
+    assert_eq!(result.results[2]["bound"].as_u64(), Some(8));
+    assert_eq!(result.results[2]["unbound"].as_array().map(Vec::len), Some(0));
+    assert_eq!(result.results[2]["locked"].as_u64(), Some(0));
+    assert_eq!(result.results[2]["preview"]["skinned"].as_bool(), Some(true));
+    assert_eq!(result.results[2]["preview"]["weightedVertices"].as_u64(), Some(8));
+
+    let error = apply_commands(
+        &result.document,
+        &[Command::AutoWeights {
+            definition: 0,
+            segments: segments.clone(),
+            bias: 5.0,
+            power: 2.0,
+            max_influences: None,
+            threshold: None,
+            max_distance: Some(1.0),
+            locked: None,
+        }],
+        None,
+    )
+    .expect_err("unreachable vertices are reported");
+    assert!(error.message.contains("unbound"), "{}", error.message);
+    let error = apply_commands(
+        &result.document,
+        &[Command::AutoWeights {
+            definition: 0,
+            segments: vec![BoneSegment { joint: 9, head: [0.0, 0.0, 0.0], tail: [0.0, 10.0, 0.0] }],
+            bias: 5.0,
+            power: 2.0,
+            max_influences: None,
+            threshold: None,
+            max_distance: None,
+            locked: None,
+        }],
+        None,
+    )
+    .expect_err("a segment outside the skeleton is refused");
+    assert!(error.message.contains("joint 9"), "{}", error.message);
 }
 
 #[test]
