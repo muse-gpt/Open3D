@@ -13,13 +13,11 @@ use geometry::{Quat, Vec3};
 use media_skeletal_animation::{Clip, Influence, JointId, Key, Pose, Skeleton, Skin, solve_two_bone};
 use media_types::Error;
 use serde::Deserialize;
-use serde_json::{Value, json};
 
 use crate::doc::Trs;
 
 /// One joint as a host declares it; parents are named, not numbered.
-#[derive(Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct JointDeclaration {
     /// Joint name, unique inside the declaration.
     pub name: String,
@@ -39,8 +37,7 @@ pub struct JointDeclaration {
 }
 
 /// The turn one joint is allowed about one axis.
-#[derive(Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct HingeDeclaration {
     /// Hinge axis in the joint's own rest space.
     pub axis: Vec3,
@@ -51,8 +48,7 @@ pub struct HingeDeclaration {
 }
 
 /// One turn about an axis in the joint's own rest space.
-#[derive(Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct RotationDeclaration {
     /// Joint the turn applies to.
     pub joint: String,
@@ -63,8 +59,7 @@ pub struct RotationDeclaration {
 }
 
 /// One joint translation in its parent's local frame, in millimetres.
-#[derive(Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct TranslationDeclaration {
     /// Joint the offset applies to.
     pub joint: String,
@@ -73,8 +68,7 @@ pub struct TranslationDeclaration {
 }
 
 /// Joints plus the pose to solve.
-#[derive(Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SkeletonDeclaration {
     /// Declared joints; parents are named rather than numbered.
     pub joints: Vec<JointDeclaration>,
@@ -87,56 +81,12 @@ pub struct SkeletonDeclaration {
 }
 
 /// One vertex's link to a joint, named.
-#[derive(Deserialize, Debug, Clone)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct InfluenceDeclaration {
     /// Joint name.
     pub joint: String,
     /// Blend weight of the joint for this vertex.
     pub weight: f32,
-}
-
-/// A pose request.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PoseRequest {
-    #[serde(flatten)]
-    skeleton: SkeletonDeclaration,
-    /// Clamp hinged joints to their range; defaults to true.
-    #[serde(default = "clamping")]
-    clamp: bool,
-}
-
-/// A skinning request; positions are in the node's local space.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeformRequest {
-    #[serde(flatten)]
-    skeleton: SkeletonDeclaration,
-    /// Clamp hinged joints to their range; defaults to true.
-    #[serde(default = "clamping")]
-    clamp: bool,
-    #[serde(default)]
-    node: Trs,
-    positions: Vec<Vec3>,
-    influences: Vec<Vec<InfluenceDeclaration>>,
-}
-
-fn clamping() -> bool {
-    true
-}
-
-/// A two-bone request; the three points define the bones, the pole the plane.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IkRequest {
-    head: Vec3,
-    /// Middle joint of the chain.
-    joint: Vec3,
-    /// Far end of the second bone.
-    end: Vec3,
-    target: Vec3,
-    pole: Vec3,
 }
 
 /// One key of a joint track: a turn on a frame, with the ease that leads into it.
@@ -145,21 +95,6 @@ struct IkRequest {
 /// single owner: `media_mesh::ClipRecord`. Its rotation tracks use axis and angle
 /// in the joint's own rest space, the same convention a pose request takes.
 use crate::clip::ClipDeclaration;
-
-/// A sampling request: the skeleton, the clip and the frame to evaluate.
-///
-/// Static rotations are refused rather than ignored: a caller that wants a base
-/// pose plus a clip has to say so, and this call answers rotations only.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SampleRequest {
-    joints: Vec<JointDeclaration>,
-    clip: ClipDeclaration,
-    frame: f32,
-    /// Clamp hinged joints to their range; defaults to true.
-    #[serde(default = "clamping")]
-    clamp: bool,
-}
 
 /// Builds the skeleton a declaration describes.
 fn build(joints: &[JointDeclaration]) -> Result<(Skeleton, BTreeMap<String, JointId>), Error> {
@@ -315,18 +250,6 @@ pub fn pose_typed(declaration: &SkeletonDeclaration, clamp: bool) -> Result<Pose
     Ok(PoseResult { joints, clamped })
 }
 
-/// Poses a declared skeleton and answers its joints' heads and tails.
-pub fn pose(request: &str) -> Result<String, Error> {
-    let request: PoseRequest = serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
-    let result = pose_typed(&request.skeleton, request.clamp)?;
-    let joints: Vec<Value> = result
-        .joints
-        .iter()
-        .map(|joint| json!({ "name": joint.name, "head": joint.head, "tail": joint.tail, "length": joint.length }))
-        .collect();
-    Ok(json!({ "joints": joints, "clamped": result.clamped }).to_string())
-}
-
 /// Deforms positions with linear blend skinning under one declared pose.
 pub fn deform_typed(
     declaration: &SkeletonDeclaration,
@@ -357,14 +280,6 @@ pub fn deform_typed(
     Ok(DeformResult { positions: moved })
 }
 
-/// Deforms positions with linear blend skinning under one declared pose.
-pub fn deform(request: &str) -> Result<String, Error> {
-    let request: DeformRequest =
-        serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
-    let result = deform_typed(&request.skeleton, request.clamp, request.node, &request.positions, &request.influences)?;
-    Ok(json!({ "positions": result.positions }).to_string())
-}
-
 /// Solves a two-bone chain and reports what it could not reach.
 pub fn ik_typed(request: &InverseKinematicsRequest) -> Result<InverseKinematicsSolution, Error> {
     let solution = solve_two_bone(request.head, request.joint, request.end, request.target, request.pole)?;
@@ -374,20 +289,6 @@ pub fn ik_typed(request: &InverseKinematicsRequest) -> Result<InverseKinematicsS
         reached: solution.reached,
         residual: solution.residual,
     })
-}
-
-/// Solves a two-bone chain and reports what it could not reach.
-pub fn ik(request: &str) -> Result<String, Error> {
-    let request: IkRequest = serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
-    let solution =
-        ik_typed(&InverseKinematicsRequest { head: request.head, joint: request.joint, end: request.end, target: request.target, pole: request.pole })?;
-    Ok(json!({
-        "elbow": solution.elbow,
-        "effector": solution.effector,
-        "reached": solution.reached,
-        "residual": solution.residual,
-    })
-    .to_string())
 }
 
 /// Turns a wire clip into the animation a GLB can carry.
@@ -508,212 +409,200 @@ pub fn sample_typed(joints: &[JointDeclaration], clip: &ClipDeclaration, frame: 
     Ok(SampleResult { rotations, clamped, frame, length: built.length(), loop_mode: built.loop_mode() })
 }
 
-/// Samples a keyed clip at one frame and answers the turns it produced.
-///
-/// The answer is the same axis-and-angle shape a pose request takes, so a host
-/// can hand it straight back as `rotations`; joints the clip does not key stay at
-/// the identity and are left out rather than reported as zero-degree turns. The
-/// skeleton is solved once here, so a rig that cannot be solved fails at the
-/// sample instead of at the render.
-pub fn sample(request: &str) -> Result<String, Error> {
-    let request: SampleRequest =
-        serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
-    let result = sample_typed(&request.joints, &request.clip, request.frame, request.clamp)?;
-    let rotations: Vec<Value> =
-        result.rotations.iter().map(|rotation| json!({ "joint": rotation.joint, "axis": rotation.axis, "degrees": rotation.degrees })).collect();
-    Ok(json!({
-        "rotations": rotations,
-        "clamped": result.clamped,
-        "frame": result.frame,
-        "length": result.length,
-        "loopMode": crate::clip::loop_mode_name(result.loop_mode),
-    })
-    .to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clip::{ClipDeclaration, Ease, LoopMode, RotationKey, RotationTrack};
 
-    const HINGE: &str = r#"{"joints":[{"name":"lid","head":[0,0,0],"tail":[0,0,200],"up":[0,1,0]}],
-        "rotations":[{"joint":"lid","axis":[1,0,0],"degrees":90}]}"#;
+    fn joint(name: &str, parent: Option<&str>, head: Vec3, tail: Vec3, up: Vec3) -> JointDeclaration {
+        JointDeclaration { name: name.to_owned(), parent: parent.map(str::to_owned), head, tail, up, hinge: None }
+    }
 
-    #[test]
-    fn a_hinge_swings_the_tail_up_through_the_protocol() {
-        let answer: Value = serde_json::from_str(&pose(HINGE).expect("a pose")).expect("json");
-        let tail = &answer["joints"][0]["tail"];
-        assert!((tail[1].as_f64().expect("y") - 200.0).abs() < 1e-3, "{tail}");
-        assert!(tail[2].as_f64().expect("z").abs() < 1e-3, "{tail}");
-        let rest: Value = serde_json::from_str(
-            &pose(r#"{"joints":[{"name":"lid","head":[0,0,0],"tail":[0,0,200],"up":[0,1,0]}]}"#).expect("a rest pose"),
-        )
-        .expect("json");
-        assert!((rest["joints"][0]["tail"][2].as_f64().expect("z") - 200.0).abs() < 1e-3);
+    fn declaration(joints: Vec<JointDeclaration>) -> SkeletonDeclaration {
+        SkeletonDeclaration { joints, rotations: Vec::new(), translations: Vec::new() }
+    }
+
+    fn rotation(joint: &str, axis: Vec3, degrees: f32) -> RotationDeclaration {
+        RotationDeclaration { joint: joint.to_owned(), axis, degrees }
+    }
+
+    fn translation(joint: &str, offset: Vec3) -> TranslationDeclaration {
+        TranslationDeclaration { joint: joint.to_owned(), offset }
+    }
+
+    fn waving(frame: f32, loop_mode: LoopMode) -> ClipDeclaration {
+        ClipDeclaration {
+            name: "wave".to_owned(),
+            length: 12,
+            loop_mode,
+            window: None,
+            tracks: vec![RotationTrack {
+                joint: "lid".to_owned(),
+                keys: vec![
+                    RotationKey { at: 0, axis: [1.0, 0.0, 0.0], degrees: 0.0, ease: Ease::Linear, curve: None },
+                    RotationKey { at: 6, axis: [1.0, 0.0, 0.0], degrees: 90.0, ease: Ease::Linear, curve: None },
+                ],
+            }],
+            translations: Vec::new(),
+            objects: Vec::new(),
+            morphs: Vec::new(),
+        }
+    }
+
+    fn lid() -> JointDeclaration {
+        joint("lid", None, [0.0, 0.0, 0.0], [0.0, 0.0, 200.0], [0.0, 1.0, 0.0])
     }
 
     #[test]
-    fn a_joint_translation_reaches_the_vertices_through_the_protocol() {
-        // Two joints stacked along +Y: the lower one slides 40 mm along +X in
-        // its parent frame. With a quarter weight it must move a vertex 10 mm.
-        let request = r#"{
-            "joints": [
-                {"name":"upper","head":[0,0,0],"tail":[0,300,0],"up":[0,0,1]},
-                {"name":"lower","parent":"upper","head":[0,300,0],"tail":[0,550,0],"up":[0,0,1]}
-            ],
-            "translations": [{"joint":"lower","offset":[40,0,0]}],
-            "positions": [[0,300,0]],
-            "influences": [[{"joint":"upper","weight":0.75},{"joint":"lower","weight":0.25}]]
-        }"#;
-        let answer: Value = serde_json::from_str(&deform(request).expect("a deform")).expect("json");
-        let moved = &answer["positions"][0];
-        assert!((moved[0].as_f64().expect("x") - 10.0).abs() < 1e-3, "a quarter of 40 mm: {moved}");
-        assert!((moved[1].as_f64().expect("y") - 300.0).abs() < 1e-3, "{moved}");
-        let posed: Value = serde_json::from_str(
-            &pose(r#"{"joints":[{"name":"upper","head":[0,0,0],"tail":[0,300,0],"up":[0,0,1]},{"name":"lower","parent":"upper","head":[0,300,0],"tail":[0,550,0],"up":[0,0,1]}],"translations":[{"joint":"lower","offset":[40,0,0]}]}"#)
-                .expect("a pose"),
-        )
-        .expect("json");
-        assert!((posed["joints"][1]["head"][0].as_f64().expect("x") - 40.0).abs() < 1e-3, "{posed}");
-        let error = pose(r#"{"joints":[{"name":"upper","head":[0,0,0],"tail":[0,300,0],"up":[0,0,1]}],"translations":[{"joint":"ghost","offset":[1,0,0]}]}"#)
-            .expect_err("no such joint");
+    fn a_hinge_swings_the_tail_up_through_the_declaration() {
+        let mut posed = declaration(vec![lid()]);
+        posed.rotations.push(rotation("lid", [1.0, 0.0, 0.0], 90.0));
+        let posed = pose_typed(&posed, true).expect("a pose");
+        let tail = posed.joints[0].tail;
+        assert!((tail[1] - 200.0).abs() < 1e-3, "{tail:?}");
+        assert!(tail[2].abs() < 1e-3, "{tail:?}");
+        let rest = pose_typed(&declaration(vec![lid()]), true).expect("a rest pose");
+        assert!((rest.joints[0].tail[2] - 200.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_joint_translation_reaches_the_vertices_through_the_declaration() {
+        let upper = joint("upper", None, [0.0, 0.0, 0.0], [0.0, 300.0, 0.0], [0.0, 0.0, 1.0]);
+        let lower = joint("lower", Some("upper"), [0.0, 300.0, 0.0], [0.0, 550.0, 0.0], [0.0, 0.0, 1.0]);
+        let mut posed = declaration(vec![upper, lower]);
+        posed.translations.push(translation("lower", [40.0, 0.0, 0.0]));
+        let influences = vec![vec![
+            InfluenceDeclaration { joint: "upper".to_owned(), weight: 0.75 },
+            InfluenceDeclaration { joint: "lower".to_owned(), weight: 0.25 },
+        ]];
+        let moved = deform_typed(&posed, true, Trs::default(), &[[0.0, 300.0, 0.0]], &influences).expect("a deform");
+        let moved = moved.positions[0];
+        assert!((moved[0] - 10.0).abs() < 1e-3, "a quarter of 40 mm: {moved:?}");
+        assert!((moved[1] - 300.0).abs() < 1e-3, "{moved:?}");
+        let answered = pose_typed(&posed, true).expect("a pose");
+        assert!((answered.joints[1].head[0] - 40.0).abs() < 1e-3, "{:?}", answered.joints[1]);
+
+        let mut bad = declaration(vec![joint("upper", None, [0.0, 0.0, 0.0], [0.0, 300.0, 0.0], [0.0, 0.0, 1.0])]);
+        bad.translations.push(translation("ghost", [1.0, 0.0, 0.0]));
+        let error = pose_typed(&bad, true).expect_err("no such joint");
         assert!(error.message.contains("unknown joint"), "{}", error.message);
     }
 
     #[test]
     fn a_posed_bone_carries_its_vertices_with_it() {
-        // The root bone turns 90 degrees about +Z, so a vertex on the root lands
-        // on -X and a vertex further down the child lands twice as far out.
-        let request = r#"{
-            "joints": [
-                {"name":"root","head":[0,0,0],"tail":[0,40,0],"up":[0,0,1]},
-                {"name":"child","parent":"root","head":[0,40,0],"tail":[0,140,0],"up":[0,0,1]}
-            ],
-            "rotations": [{"joint":"root","axis":[0,0,1],"degrees":90}],
-            "positions": [[0,40,0],[0,120,0]],
-            "influences": [[{"joint":"root","weight":1}],[{"joint":"child","weight":1}]]
-        }"#;
-        let answer: Value = serde_json::from_str(&deform(request).expect("a deform")).expect("json");
-        let root_vertex = &answer["positions"][0];
-        assert!((root_vertex[0].as_f64().expect("x") + 40.0).abs() < 1e-2, "{root_vertex}");
-        assert!(root_vertex[1].as_f64().expect("y").abs() < 1e-2, "{root_vertex}");
-        let child_vertex = &answer["positions"][1];
-        assert!((child_vertex[0].as_f64().expect("x") + 120.0).abs() < 1e-2, "the child follows its parent: {child_vertex}");
-        assert!(child_vertex[1].as_f64().expect("y").abs() < 1e-2, "{child_vertex}");
+        let root = joint("root", None, [0.0, 0.0, 0.0], [0.0, 40.0, 0.0], [0.0, 0.0, 1.0]);
+        let child = joint("child", Some("root"), [0.0, 40.0, 0.0], [0.0, 140.0, 0.0], [0.0, 0.0, 1.0]);
+        let mut posed = declaration(vec![root, child]);
+        posed.rotations.push(rotation("root", [0.0, 0.0, 1.0], 90.0));
+        let influences = vec![
+            vec![InfluenceDeclaration { joint: "root".to_owned(), weight: 1.0 }],
+            vec![InfluenceDeclaration { joint: "child".to_owned(), weight: 1.0 }],
+        ];
+        let moved = deform_typed(&posed, true, Trs::default(), &[[0.0, 40.0, 0.0], [0.0, 120.0, 0.0]], &influences)
+            .expect("a deform");
+        let root_vertex = moved.positions[0];
+        assert!((root_vertex[0] + 40.0).abs() < 1e-2, "{root_vertex:?}");
+        assert!(root_vertex[1].abs() < 1e-2, "{root_vertex:?}");
+        let child_vertex = moved.positions[1];
+        assert!((child_vertex[0] + 120.0).abs() < 1e-2, "the child follows its parent: {child_vertex:?}");
+        assert!(child_vertex[1].abs() < 1e-2, "{child_vertex:?}");
     }
 
     #[test]
-    fn a_long_reach_reports_the_shortfall_through_the_protocol() {
-        let answer: Value = serde_json::from_str(
-            &ik(r#"{"head":[0,0,0],"joint":[300,0,0],"end":[300,250,0],"target":[650,0,0],"pole":[0,60,0]}"#).expect("a solve"),
-        )
-        .expect("json");
-        assert_eq!(answer["reached"].as_bool(), Some(false));
-        assert!((answer["residual"].as_f64().expect("residual") - 100.0).abs() < 1e-3, "{answer}");
+    fn a_long_reach_reports_the_shortfall_through_the_declaration() {
+        let solution = ik_typed(&InverseKinematicsRequest {
+            head: [0.0, 0.0, 0.0],
+            joint: [300.0, 0.0, 0.0],
+            end: [300.0, 250.0, 0.0],
+            target: [650.0, 0.0, 0.0],
+            pole: [0.0, 60.0, 0.0],
+        })
+        .expect("a solve");
+        assert!(!solution.reached);
+        assert!((solution.residual - 100.0).abs() < 1e-3, "{}", solution.residual);
     }
 
     #[test]
-    fn a_hinge_limit_arrives_through_the_protocol() {
-        let limited = r#"{"joints":[{"name":"lid","head":[0,0,0],"tail":[0,0,200],"up":[0,1,0],
-            "hinge":{"axis":[1,0,0],"low":-30,"high":30}}],
-            "rotations":[{"joint":"lid","axis":[1,0,0],"degrees":90}]}"#;
-        let answer: Value = serde_json::from_str(&pose(limited).expect("a pose")).expect("json");
-        assert_eq!(answer["clamped"], json!(["lid"]), "the hinge limited the lid");
-        let tail = &answer["joints"][0]["tail"];
-        assert!((tail[1].as_f64().expect("y") - 100.0).abs() < 1e-2, "thirty degrees up: {tail}");
-        assert!((tail[2].as_f64().expect("z") - 173.205).abs() < 1e-2, "{tail}");
-        // Switching the clamp off reports the raw turn instead.
-        let raw = limited.replace("\"rotations\"", "\"clamp\":false,\"rotations\"");
-        let answer: Value = serde_json::from_str(&pose(&raw).expect("a pose")).expect("json");
-        assert_eq!(answer["clamped"], json!([]));
-        assert!((answer["joints"][0]["tail"][1].as_f64().expect("y") - 200.0).abs() < 1e-2);
+    fn a_hinge_limit_arrives_through_the_declaration() {
+        let mut limited = declaration(vec![JointDeclaration {
+            hinge: Some(HingeDeclaration { axis: [1.0, 0.0, 0.0], low: -30.0, high: 30.0 }),
+            ..lid()
+        }]);
+        limited.rotations.push(rotation("lid", [1.0, 0.0, 0.0], 90.0));
+        let answer = pose_typed(&limited, true).expect("a pose");
+        assert_eq!(answer.clamped, vec!["lid".to_owned()], "the hinge limited the lid");
+        let tail = answer.joints[0].tail;
+        assert!((tail[1] - 100.0).abs() < 1e-2, "thirty degrees up: {tail:?}");
+        assert!((tail[2] - 173.205).abs() < 1e-2, "{tail:?}");
+        let raw = pose_typed(&limited, false).expect("a raw pose");
+        assert!(raw.clamped.is_empty());
+        assert!((raw.joints[0].tail[1] - 200.0).abs() < 1e-2, "{:?}", raw.joints[0].tail);
     }
 
     #[test]
     fn a_rotation_of_an_unknown_joint_is_refused() {
-        let error = pose(r#"{"joints":[{"name":"lid","head":[0,0,0],"tail":[0,0,200],"up":[0,1,0]}],
-            "rotations":[{"joint":"wing","axis":[1,0,0],"degrees":10}]}"#)
-        .expect_err("no such joint");
+        let mut posed = declaration(vec![lid()]);
+        posed.rotations.push(rotation("wing", [1.0, 0.0, 0.0], 10.0));
+        let error = pose_typed(&posed, true).expect_err("no such joint");
         assert!(error.message.contains("unknown joint"), "{}", error.message);
-    }
-
-    fn waving(frame: f32) -> String {
-        format!(
-            r#"{{"joints":[{{"name":"lid","head":[0,0,0],"tail":[0,0,200],"up":[0,1,0]}}],
-                "clip":{{"name":"wave","length":12,"tracks":[{{"joint":"lid","keys":[
-                    {{"at":0,"axis":[1,0,0],"degrees":0}},{{"at":6,"axis":[1,0,0],"degrees":90}}]}}]}},
-                "frame":{frame}}}"#
-        )
     }
 
     #[test]
     fn a_sampled_clip_answers_turns_a_pose_can_take() {
-        let answer: Value = serde_json::from_str(&sample(&waving(3.0)).expect("a sample")).expect("json");
-        assert_eq!(answer["frame"].as_f64(), Some(3.0));
-        assert_eq!(answer["length"].as_i64(), Some(12));
-        let rotations = answer["rotations"].as_array().expect("rotations");
-        assert_eq!(rotations.len(), 1, "only the keyed joint turns");
-        assert_eq!(rotations[0]["joint"].as_str(), Some("lid"));
-        assert!((rotations[0]["degrees"].as_f64().expect("degrees") - 45.0).abs() < 1e-3, "{answer}");
-        assert_eq!(rotations[0]["axis"], json!([1.0, 0.0, 0.0]));
-        // 采样结果原样喂回姿势协议：尾端确实抬到半程。
-        let posed = format!(
-            r#"{{"joints":[{{"name":"lid","head":[0,0,0],"tail":[0,0,200],"up":[0,1,0]}}],"rotations":{}}}"#,
-            serde_json::to_string(rotations).expect("json")
-        );
-        let posed: Value = serde_json::from_str(&pose(&posed).expect("a pose")).expect("json");
-        let tail = &posed["joints"][0]["tail"];
-        assert!((tail[1].as_f64().expect("y") - 141.42).abs() < 1e-2, "半程四十五度抬起尾端：{tail}");
-        assert!((tail[2].as_f64().expect("z") - 141.42).abs() < 1e-2, "{tail}");
+        let clip = waving(3.0, LoopMode::Once);
+        let answer = sample_typed(&[lid()], &clip, 3.0, true).expect("a sample");
+        assert_eq!(answer.frame, 3.0);
+        assert_eq!(answer.length, 12);
+        assert_eq!(answer.rotations.len(), 1, "only the keyed joint turns");
+        assert_eq!(answer.rotations[0].joint, "lid");
+        assert!((answer.rotations[0].degrees - 45.0).abs() < 1e-3);
+        assert_eq!(answer.rotations[0].axis, [1.0, 0.0, 0.0]);
+        // 采样结果原样喂回姿势声明：尾端确实抬到半程。
+        let mut posed = declaration(vec![lid()]);
+        posed.rotations.push(rotation(&answer.rotations[0].joint, answer.rotations[0].axis, answer.rotations[0].degrees));
+        let posed = pose_typed(&posed, true).expect("a pose");
+        let tail = posed.joints[0].tail;
+        assert!((tail[1] - 141.42).abs() < 1e-2, "半程四十五度抬起尾端：{tail:?}");
+        assert!((tail[2] - 141.42).abs() < 1e-2, "{tail:?}");
     }
 
     #[test]
-    fn a_loop_mode_arrives_through_the_protocol() {
-        let repeating = waving(9.0).replace("\"length\":12", "\"length\":12,\"loopMode\":\"repeat\"");
-        let answer: Value = serde_json::from_str(&sample(&repeating).expect("a sample")).expect("json");
-        assert_eq!(answer["loopMode"].as_str(), Some("repeat"));
-        let degrees = answer["rotations"][0]["degrees"].as_f64().expect("degrees");
-        assert!((degrees - 45.0).abs() < 1e-3, "末键到片段结尾收回首姿势：{answer}");
-        let seam: Value =
-            serde_json::from_str(&sample(&waving(12.0).replace("\"length\":12", "\"length\":12,\"loopMode\":\"repeat\""))
-                .expect("a sample"))
-            .expect("json");
-        assert_eq!(seam["rotations"], json!([]), "末帧与首帧同为静止，没有非恒等旋转");
+    fn a_loop_mode_decides_what_happens_after_one_pass() {
+        let repeating = sample_typed(&[lid()], &waving(9.0, LoopMode::Repeat), 9.0, true).expect("a sample");
+        assert_eq!(repeating.loop_mode, LoopMode::Repeat);
+        assert!((repeating.rotations[0].degrees - 45.0).abs() < 1e-3, "末键到片段结尾收回首姿势");
+        let seam = sample_typed(&[lid()], &waving(12.0, LoopMode::Repeat), 12.0, true).expect("a seam sample");
+        assert!(seam.rotations.is_empty(), "末帧与首帧同为静止，没有非恒等旋转");
         // 往复：第 15 帧折回第 9 帧，仍在末键上，不是跳回首姿势。
-        let mirrored: Value =
-            serde_json::from_str(&sample(&waving(15.0).replace("\"length\":12", "\"length\":12,\"loopMode\":\"ping-pong\""))
-                .expect("a sample"))
-            .expect("json");
-        assert_eq!(mirrored["loopMode"].as_str(), Some("ping-pong"));
-        let degrees = mirrored["rotations"][0]["degrees"].as_f64().expect("degrees");
-        assert!((degrees - 90.0).abs() < 1e-3, "往复原路退回：{mirrored}");
-        // 默认是停住。
-        let standing: Value = serde_json::from_str(&sample(&waving(9.0)).expect("a sample")).expect("json");
-        assert_eq!(standing["loopMode"].as_str(), Some("once"));
+        let mirrored = sample_typed(&[lid()], &waving(15.0, LoopMode::PingPong), 15.0, true).expect("a mirrored sample");
+        assert_eq!(mirrored.loop_mode, LoopMode::PingPong);
+        assert!((mirrored.rotations[0].degrees - 90.0).abs() < 1e-3, "往复原路退回");
+        let standing = sample_typed(&[lid()], &waving(9.0, LoopMode::Once), 9.0, true).expect("a standing sample");
+        assert_eq!(standing.loop_mode, LoopMode::Once);
     }
 
     #[test]
-    fn a_key_ease_arrives_through_the_protocol() {
+    fn a_key_ease_and_curve_validate_through_the_declaration() {
         // 同一段 0°→90° 的关键帧，换成 out-cubic 后第三帧已经走过 78.75°。
-        let eased = waving(3.0).replace("{\"at\":6,\"axis\":[1,0,0],\"degrees\":90}", "{\"at\":6,\"axis\":[1,0,0],\"degrees\":90,\"ease\":\"out-cubic\"}");
-        let answer: Value = serde_json::from_str(&sample(&eased).expect("a sample")).expect("json");
-        let degrees = answer["rotations"][0]["degrees"].as_f64().expect("degrees");
-        assert!((degrees - 78.75).abs() < 1e-2, "缓动改变了半帧的进度：{answer}");
-        // A curve with an out-of-range control point refuses the key instead of
-        // sampling a progress nobody authored.
-        let broken = waving(3.0).replace(
-            "{\"at\":6,\"axis\":[1,0,0],\"degrees\":90}",
-            "{\"at\":6,\"axis\":[1,0,0],\"degrees\":90,\"curve\":{\"x1\":1.2,\"y1\":0,\"x2\":0.5,\"y2\":1}}",
-        );
-        let error = sample(&broken).expect_err("x must stay within 0..=1");
+        let mut eased = waving(3.0, LoopMode::Once);
+        eased.tracks[0].keys[1].ease = Ease::OutCubic;
+        let answer = sample_typed(&[lid()], &eased, 3.0, true).expect("a sample");
+        assert!((answer.rotations[0].degrees - 78.75).abs() < 1e-2);
+        let mut broken = waving(3.0, LoopMode::Once);
+        broken.tracks[0].keys[1].curve = Some(media_skeletal_animation::Curve { x1: 1.2, y1: 0.0, x2: 0.5, y2: 1.0 });
+        let error = sample_typed(&[lid()], &broken, 3.0, true).expect_err("x must stay within 0..=1");
         assert!(error.message.contains("curve"), "{}", error.message);
     }
 
     #[test]
     fn a_clip_naming_an_unknown_joint_is_refused() {
-        let error = sample(&waving(3.0).replace("\"joint\":\"lid\"", "\"joint\":\"wing\""))
-            .expect_err("no such joint");
+        let mut wrong = waving(3.0, LoopMode::Once);
+        wrong.tracks[0].joint = "wing".to_owned();
+        let error = sample_typed(&[lid()], &wrong, 3.0, true).expect_err("no such joint");
         assert!(error.message.contains("unknown joint"), "{}", error.message);
-        let outside = sample(&waving(3.0).replace("\"at\":6", "\"at\":13")).expect_err("frame 13 is past the end");
+        let mut beyond = waving(3.0, LoopMode::Once);
+        beyond.tracks[0].keys[1].at = 13;
+        let outside = sample_typed(&[lid()], &beyond, 3.0, true).expect_err("a key at 13 is past the end");
         assert!(outside.message.contains("outside"), "{}", outside.message);
     }
 }
