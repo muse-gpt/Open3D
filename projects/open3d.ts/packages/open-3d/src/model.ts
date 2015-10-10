@@ -110,7 +110,17 @@ export function defineModel<P extends ModelParams>(specification: ModelSpecifica
 type Rigid = { readonly translation: readonly [number, number, number]; readonly rotation: readonly [number, number, number, number] };
 const IDENTITY_RIGID: Rigid = { translation: [0, 0, 0], rotation: [0, 0, 0, 1] };
 /** Commands that allocate a new definition and answer its local id. */
-const DEFINITION_COMMAND_KINDS = new Set(['add-mesh', 'add-boxy', 'loft', 'sweep', 'add-tube', 'add-ellipsoid', 'add-strand', 'add-bezier-tube']);
+const DEFINITION_COMMAND_KINDS = new Set([
+    'add-mesh',
+    'add-boxy',
+    'loft',
+    'sweep',
+    'add-tube',
+    'add-profile-grid',
+    'add-ellipsoid',
+    'add-strand',
+    'add-bezier-tube',
+]);
 
 /** Transforms one batch of points and directions in the native geometry crate. */
 function transformBatch(

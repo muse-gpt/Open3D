@@ -16,8 +16,8 @@ use std::collections::HashMap;
 
 use open3d::command::{
     Axis, BoneSegment, Command as CoreCommand, FaceSelection, FieldBasis, FieldMask, GaussianField, Hinge, Influence, JointRecord,
-    JointRole, Modifier, Morph, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove, VertexOffset, UvSample as CoreUvSample,
-    WeightedVertex,
+    JointRole, Modifier, Morph, ProfileRow, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove, VertexOffset,
+    UvSample as CoreUvSample, WeightedVertex,
 };
 use open3d::{Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
 use wae_wasm::{Bytes, Nullable, NullableField, wasm_function, wasm_object};
@@ -178,6 +178,14 @@ struct VertexMoveDto {
 }
 
 #[wasm_object(deny_unknown_fields)]
+struct ProfileRowDto {
+    y: f32,
+    rx: f32,
+    rz: f32,
+    zc: f32,
+}
+
+#[wasm_object(deny_unknown_fields)]
 struct BoneSegmentDto {
     joint: u32,
     head: [f32; 3],
@@ -290,6 +298,16 @@ enum CommandDto {
         up: Option<[f32; 3]>,
         cap_start: Option<bool>,
         cap_end: Option<bool>,
+    },
+    AddProfileGrid {
+        name: String,
+        profile: Vec<ProfileRowDto>,
+        rows: Option<u32>,
+        angles: Vec<f32>,
+        closed_u: Option<bool>,
+        caps: Option<bool>,
+        cap_offset: Option<f32>,
+        orient: Option<bool>,
     },
     AddEllipsoid {
         name: String,
@@ -552,6 +570,18 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand, String> {
         },
         CommandDto::AddTube { name, points, radii, sides, aspect, up, cap_start, cap_end } => {
             CoreCommand::AddTube { name, points, radii, sides, aspect, up, cap_start, cap_end }
+        }
+        CommandDto::AddProfileGrid { name, profile, rows, angles, closed_u, caps, cap_offset, orient } => {
+            CoreCommand::AddProfileGrid {
+                name,
+                profile: profile.into_iter().map(|row| ProfileRow { y: row.y, rx: row.rx, rz: row.rz, zc: row.zc }).collect(),
+                rows,
+                angles,
+                closed_u,
+                caps,
+                cap_offset,
+                orient,
+            }
         }
         CommandDto::AddEllipsoid { name, center, radii, rows, columns } => {
             CoreCommand::AddEllipsoid { name, center, radii, rows, columns }

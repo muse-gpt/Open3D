@@ -11,6 +11,7 @@ pub use media_mesh::{
     AutoWeightOptions, Axis, BoneSegment, FaceSelection, FieldBasis, FieldMask, FieldReport, GaussianField, Influence, Modifier, Morph,
     Symmetry, TextureUsage, VertexId, VertexOffset, WeightedVertex,
 };
+pub use media_mesh::surface::{ProfileGridOptions, ProfileRow};
 pub use media_skeletal_animation::{Hinge, JointRecord, JointRole};
 
 use crate::clip::ClipDeclaration;
@@ -101,6 +102,25 @@ pub enum Command {
         cap_start: Option<bool>,
         /// Cap the end; defaults to true.
         cap_end: Option<bool>,
+    },
+    /// Adds an elliptical profile grid sampled from profile keys and column angles.
+    AddProfileGrid {
+        /// Definition name.
+        name: String,
+        /// Profile keys ordered by increasing height.
+        profile: Vec<ProfileRow>,
+        /// Sampled row count; zero uses the keys themselves.
+        rows: Option<u32>,
+        /// Column angles in radians, measured from +Z toward +X.
+        angles: Vec<f32>,
+        /// Wrap the last column back to the first; defaults to true.
+        closed_u: Option<bool>,
+        /// Cap both ends with pole centres; defaults to false.
+        caps: Option<bool>,
+        /// Pole offset along Y in millimetres; defaults to zero.
+        cap_offset: Option<f32>,
+        /// Orient closed surfaces outward by signed volume; defaults to false.
+        orient: Option<bool>,
     },
     /// Adds a latitude/longitude ellipsoid.
     AddEllipsoid {
