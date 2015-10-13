@@ -8,7 +8,9 @@
 use open3d::command::{
     BoneSegment, Command, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, ProfileRow, Symmetry,
 };
-use open3d::doc::{Trs, apply, apply_commands, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary, vertices};
+use open3d::doc::{
+    Trs, apply, apply_commands, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp_typed, summary, vertices,
+};
 use serde_json::Value;
 
 /// Runs a batch and returns the new document text plus the per-command results.
@@ -174,10 +176,10 @@ fn ids_keep_growing_after_a_save_and_reload() {
 #[test]
 fn a_restored_document_claims_a_newer_revision_and_keeps_its_body() {
     let document = boxed();
-    let stamped: Value = serde_json::from_str(&stamp(&document, r#"{"revision":5}"#).expect("a newer revision")).expect("json");
+    let stamped: Value = serde_json::from_str(&stamp_typed(&document, 5).expect("a newer revision")).expect("json");
     assert_eq!(stamped["revision"].as_u64(), Some(5));
     assert_eq!(stamped["definitions"].as_array().map(Vec::len), Some(1), "the body is untouched");
-    let error = stamp(&document, r#"{"revision":0}"#).expect_err("a revision never moves backwards");
+    let error = stamp_typed(&document, 0).expect_err("a revision never moves backwards");
     assert_eq!(error.code(), "stale_revision");
     let error = apply(&stamped.to_string(), r#"[{"kind":"add-boxy","name":"lid","size":[10,10,10]}]"#, Some(1)).expect_err("the old base is still stale");
     assert_eq!(error.code(), "stale_revision", "restoring content never revives an old base");
