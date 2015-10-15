@@ -578,24 +578,6 @@ pub fn export_obj_typed(document: &str, request: &ExportObjRequest) -> Result<St
     Ok(to_obj_with(&mesh, &options))
 }
 
-/// Static OBJ text of one definition, or of every visible placement merged.
-///
-/// A merged export bakes each object transform into its copy of the definition
-/// and emits one mesh, which is what a static consumer can read. Positions stay
-/// in millimetres exactly as authored.
-pub fn export_obj(document: &str, request: &str) -> Result<String, Error> {
-    let request: ExportRequest = decode_request(request)?;
-    export_obj_typed(
-        document,
-        &ExportObjRequest {
-            definition: request.definition,
-            name: request.name,
-            precision: request.precision,
-            stage: request.stage,
-        },
-    )
-}
-
 /// 按 `stage` 取控制笼或求值网格；缺省是求值网格。
 fn stage_mesh(document: &MeshDocument, id: DefinitionId, stage: Option<&str>) -> Result<Mesh, Error> {
     match stage.unwrap_or("evaluated") {
@@ -2641,16 +2623,6 @@ struct DeleteVertices {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-struct ExportRequest {
-    definition: Option<u32>,
-    name: Option<String>,
-    precision: Option<usize>,
-    /// `evaluated` (the default) or `control`.
-    stage: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
 struct GlbRequest {
     /// Optional generator string stored in the glTF asset.
     generator: Option<String>,
@@ -3039,7 +3011,7 @@ mod tests {
         assert_eq!(report["missing"].as_array().map(Vec::len), Some(0));
         assert_eq!(report["overlapCells"].as_u64(), Some(0));
         assert_eq!(report["preview"]["uvCorners"].as_u64(), Some(8), "two quads with four corners each");
-        let obj = export_obj(&unwrapped, r#"{"definition":0}"#).expect("an obj");
+        let obj = export_obj_typed(&unwrapped, &ExportObjRequest { definition: Some(0), ..ExportObjRequest::default() }).expect("an obj");
         assert_eq!(obj.lines().filter(|line| line.starts_with("vt ")).count(), 8, "each island keeps its own corners");
         assert!(
             obj.lines().filter(|line| line.starts_with("f ")).all(|line| line.split_whitespace().skip(1).all(|token| token.contains('/'))),
@@ -3075,9 +3047,14 @@ mod tests {
         assert_eq!(envelope["results"][0]["preview"]["evaluatedFaces"].as_u64(), Some(24));
         assert_eq!(envelope["results"][0]["preview"]["stackOk"].as_bool(), Some(true));
         let document = envelope["document"].to_string();
-        let evaluated = export_obj(&document, r#"{"definition":0}"#).expect("an evaluated obj");
+        let evaluated = export_obj_typed(&document, &ExportObjRequest { definition: Some(0), ..ExportObjRequest::default() })
+            .expect("an evaluated obj");
         assert_eq!(evaluated.lines().filter(|line| line.starts_with("f ")).count(), 24, "the export is the evaluated mesh");
-        let control = export_obj(&document, r#"{"definition":0,"stage":"control"}"#).expect("a cage obj");
+        let control = export_obj_typed(
+            &document,
+            &ExportObjRequest { definition: Some(0), stage: Some("control".to_owned()), ..ExportObjRequest::default() },
+        )
+        .expect("a cage obj");
         assert_eq!(control.lines().filter(|line| line.starts_with("f ")).count(), 6);
         let report = diagnose_typed(&document, &DiagnoseOptions::default()).expect("diagnose");
         assert_eq!(report.meshes[0].stage, "evaluated");
