@@ -9,7 +9,8 @@ use open3d::command::{
     BoneSegment, Command, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, ProfileRow, Symmetry,
 };
 use open3d::doc::{
-    Trs, apply, apply_commands, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp_typed, summary, vertices,
+    DiagnoseOptions, Trs, apply, apply_commands, check, diagnose_typed, evaluate, export_glb, export_obj, new_document, render,
+    stamp_typed, summary, vertices_typed,
 };
 use serde_json::Value;
 
@@ -114,14 +115,14 @@ fn a_hinged_placement_lands_on_hand_computed_bounds() {
 #[test]
 fn a_closed_box_is_measured_closed_with_the_expected_area_and_volume() {
     let document = boxed();
-    let report: Value = serde_json::from_str(&diagnose(&document, "{}").expect("a diagnosis")).expect("json");
-    assert_eq!(report["closed"].as_bool(), Some(true), "{report}");
-    let mesh = &report["meshes"][0];
-    assert!(near(&mesh["surfaceArea"], 60_000.0, 1e-3), "six 100 mm faces: {mesh}");
+    let report = diagnose_typed(&document, &DiagnoseOptions::default()).expect("a diagnosis");
+    assert!(report.closed, "{report:?}");
+    let mesh = &report.meshes[0];
+    assert!((mesh.surface_area - 60_000.0).abs() < 0.5, "six 100 mm faces: {mesh:?}");
     // The sign is the contract: a positive volume means the winding is outward,
     // and one `f32` unit of a million is 1/16 mm³.
-    assert!(near(&mesh["signedVolume"], 1_000_000.0, 1.0), "positive winding is outward: {mesh}");
-    assert_eq!(mesh["boundaryEdges"].as_array().map(Vec::len), Some(0));
+    assert!((mesh.signed_volume - 1_000_000.0).abs() < 1.0, "positive winding is outward: {mesh:?}");
+    assert!(mesh.boundary_edges.is_empty());
 }
 
 #[test]
@@ -221,8 +222,8 @@ fn a_rim_bevel_keeps_the_crate_closed_and_stays_inside_the_box() {
     assert_eq!(results[0]["edges"].as_u64(), Some(4), "the top rim has four edges");
     assert_eq!(results[0]["preview"]["faces"].as_u64(), Some(10), "six faces and four strips");
     assert_eq!(results[0]["preview"]["bounds"]["max"][1].as_f64(), Some(50.0), "a chamfer never grows the box");
-    let report: Value = serde_json::from_str(&diagnose(&document, "{}").expect("a diagnosis")).expect("json");
-    assert_eq!(report["closed"].as_bool(), Some(true), "{report}");
+    let report = diagnose_typed(&document, &DiagnoseOptions::default()).expect("a diagnosis");
+    assert!(report.closed, "{report:?}");
 
     let error = apply(
         &document,
@@ -594,11 +595,11 @@ fn smoothing_a_fan_pulls_the_centre_towards_its_neighbors() {
     );
     assert_eq!(results[1]["smoothed"].as_u64(), Some(1));
     assert_eq!(results[1]["iterations"].as_u64(), Some(2));
-    let answered: Value = serde_json::from_str(&vertices(&document, r#"{"definition":0}"#).expect("vertices")).expect("json");
-    let positions = answered["vertices"].as_array().expect("records");
-    assert_eq!(positions[0]["id"].as_u64(), Some(0));
-    assert!((positions[0]["position"][1].as_f64().expect("height") - 2.5).abs() < 1e-4, "10 -> 5 -> 2.5");
-    assert_eq!(positions[1]["position"], serde_json::json!([-10.0, 0.0, -10.0]), "other vertices stay put");
+    let answered = vertices_typed(&document, 0).expect("vertices");
+    let positions = &answered.vertices;
+    assert_eq!(positions[0].id, 0);
+    assert!((positions[0].position[1] - 2.5).abs() < 1e-4, "10 -> 5 -> 2.5");
+    assert_eq!(positions[1].position, [-10.0, 0.0, -10.0], "other vertices stay put");
     let error = apply(&document, r#"[{"kind":"smooth-vertices","definition":0,"vertices":[0],"strength":2.0}]"#, None)
         .expect_err("strength above one is refused");
     assert!(error.message.contains("outside [0, 1]"), "{}", error.message);
@@ -628,11 +629,11 @@ fn a_gaussian_shape_field_uses_the_standard_kernel_and_masks() {
         apply_commands(&document, &[add, Command::SculptField { definition: 0, fields: vec![field.clone()] }], None).expect("a field");
     assert_eq!(result.results[1]["affected"].as_u64(), Some(3));
     assert_eq!(result.results[1]["layers"][0]["affected"].as_u64(), Some(3));
-    let answered: Value = serde_json::from_str(&vertices(&result.document, r#"{"definition":0}"#).expect("vertices")).expect("json");
-    let positions = answered["vertices"].as_array().expect("records");
-    assert!((positions[0]["position"][2].as_f64().expect("z") - 10.0).abs() < 1e-4, "centre peak is one");
+    let answered = vertices_typed(&result.document, 0).expect("vertices");
+    let positions = &answered.vertices;
+    assert!((positions[0].position[2] - 10.0).abs() < 1e-4, "centre peak is one");
     let expected = 10.0 * (-0.5f32).exp();
-    assert!((positions[1]["position"][2].as_f64().expect("z") - f64::from(expected)).abs() < 1e-4, "one sigma half decay");
+    assert!((positions[1].position[2] - expected).abs() < 1e-4, "one sigma half decay");
 
     let masked = GaussianField {
         mask: FieldMask::Bounds { min: Some([5.0, -1.0, -1.0]), max: None },

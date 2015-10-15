@@ -524,40 +524,6 @@ pub fn diagnose_typed(document: &str, options: &DiagnoseOptions) -> Result<Diagn
     Ok(DiagnoseResult { tolerance, closed, meshes })
 }
 
-/// Measures one definition (or every definition) instead of presuming it.
-///
-/// Returns boundary and non-manifold edges, degenerate and dangling faces,
-/// duplicate vertices, plus surface area and signed volume per mesh. A closed
-/// body is therefore a measurement, not a promise.
-pub fn diagnose(document: &str, request: &str) -> Result<String, Error> {
-    let request: DiagnoseRequest = decode_request(request)?;
-    let options = DiagnoseOptions { definition: request.definition, tolerance: request.tolerance, stage: request.stage };
-    let result = diagnose_typed(document, &options)?;
-    let meshes: Vec<Value> = result
-        .meshes
-        .iter()
-        .map(|mesh| {
-            let edges = |edges: &[DiagnosedEdge]| edges.iter().map(|edge| json!({ "a": edge.a, "b": edge.b })).collect::<Vec<_>>();
-            json!({
-                "definition": mesh.definition,
-                "name": mesh.name,
-                "stage": mesh.stage,
-                "modifiers": mesh.modifiers,
-                "closed": mesh.closed,
-                "boundaryEdges": edges(&mesh.boundary_edges),
-                "nonManifoldEdges": edges(&mesh.non_manifold_edges),
-                "degenerateFaces": mesh.degenerate_faces,
-                "duplicateVertices": mesh.duplicate_vertices,
-                "danglingFaces": mesh.dangling_faces,
-                "surfaceArea": mesh.surface_area,
-                "signedVolume": mesh.signed_volume,
-                "bounds": { "min": mesh.bounds_min, "max": mesh.bounds_max },
-            })
-        })
-        .collect();
-    Ok(json!({ "tolerance": result.tolerance, "closed": result.closed, "meshes": meshes }).to_string())
-}
-
 /// One live vertex: stable id and local position in millimetres.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VertexRecord {
@@ -585,17 +551,6 @@ pub fn vertices_typed(document: &str, definition: u32) -> Result<VerticesResult,
         definition: id.0,
         vertices: mesh.vertices().map(|vertex| VertexRecord { id: vertex.id.0, position: vertex.position }).collect(),
     })
-}
-
-/// Lists the live vertices of one definition, so a host can bind weights by id.
-///
-/// Positions are local millimetres; the ids are the same stable ids the commands
-/// answer with, so a weight set written now keeps pointing at the same corners.
-pub fn vertices(document: &str, request: &str) -> Result<String, Error> {
-    let request: VerticesRequest = decode_request(request)?;
-    let result = vertices_typed(document, request.definition)?;
-    let vertices: Vec<Value> = result.vertices.iter().map(|vertex| json!({ "id": vertex.id, "position": vertex.position })).collect();
-    Ok(json!({ "definition": result.definition, "vertices": vertices }).to_string())
 }
 
 /// What a static OBJ export needs: which definition, name and stage.
@@ -2391,12 +2346,6 @@ struct MorphRemove {
 
 /// One query: which definition to list vertices for.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VerticesRequest {
-    definition: u32,
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ModifierAdd {
     definition: u32,
@@ -2692,15 +2641,6 @@ struct DeleteVertices {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-struct DiagnoseRequest {
-    definition: Option<u32>,
-    tolerance: Option<f32>,
-    /// `evaluated` (the default) or `control`.
-    stage: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
 struct ExportRequest {
     definition: Option<u32>,
     name: Option<String>,
@@ -2838,22 +2778,20 @@ mod tests {
         let counts: Value = serde_json::from_str(&summary(&bound).expect("a summary")).expect("json");
         assert_eq!(counts["counts"]["joints"].as_u64(), Some(1));
         // A binding that names a joint outside the skeleton is refused.
-        let vertices: Value = serde_json::from_str(&vertices(&bound, r#"{"definition":0}"#).expect("vertices")).expect("json");
-        let bad: Vec<Value> = vertices["vertices"]
-            .as_array()
-            .expect("a list")
+        let vertices = vertices_typed(&bound, 0).expect("vertices");
+        let bad: Vec<Value> = vertices
+            .vertices
             .iter()
-            .map(|vertex| json!({ "vertex": vertex["id"], "influences": [{ "joint": 3, "weight": 1.0 }] }))
+            .map(|vertex| json!({ "vertex": vertex.id, "influences": [{ "joint": 3, "weight": 1.0 }] }))
             .collect();
         let weights = json!([{ "kind": "set-weights", "definition": 0, "weights": bad }]).to_string();
         let error = apply(&bound, &weights, None).expect_err("joint three does not exist");
         assert!(error.message.contains("joint 3 of 1"), "{}", error.message);
         // The skeleton cannot be dropped while a binding still names it.
-        let good: Vec<Value> = vertices["vertices"]
-            .as_array()
-            .expect("a list")
+        let good: Vec<Value> = vertices
+            .vertices
             .iter()
-            .map(|vertex| json!({ "vertex": vertex["id"], "influences": [{ "joint": 0, "weight": 1.0 }] }))
+            .map(|vertex| json!({ "vertex": vertex.id, "influences": [{ "joint": 0, "weight": 1.0 }] }))
             .collect();
         let weights = json!([{ "kind": "set-weights", "definition": 0, "weights": good }]).to_string();
         let rigged = apply(&bound, &weights, None).expect("a binding");
@@ -3074,8 +3012,8 @@ mod tests {
         let envelope: Value = serde_json::from_str(&applied).expect("json");
         assert_eq!(envelope["results"][0]["preview"]["faces"].as_u64(), Some(10), "eight bands and two caps");
         let document = envelope["document"].to_string();
-        let report: Value = serde_json::from_str(&diagnose(&document, "{}").expect("diagnose")).expect("json");
-        assert_eq!(report["closed"].as_bool(), Some(true), "a capped loft is a closed body");
+        let report = diagnose_typed(&document, &DiagnoseOptions::default()).expect("diagnose");
+        assert!(report.closed, "a capped loft is a closed body");
         let error =
             apply(&document, r#"[{"kind":"bridge","definition":0,"a":[0,1,2,3],"b":[4,5,6]}]"#, None).expect_err("uneven rings");
         assert!(error.message.contains("same length"), "{}", error.message);
@@ -3141,9 +3079,9 @@ mod tests {
         assert_eq!(evaluated.lines().filter(|line| line.starts_with("f ")).count(), 24, "the export is the evaluated mesh");
         let control = export_obj(&document, r#"{"definition":0,"stage":"control"}"#).expect("a cage obj");
         assert_eq!(control.lines().filter(|line| line.starts_with("f ")).count(), 6);
-        let report: Value = serde_json::from_str(&diagnose(&document, "{}").expect("diagnose")).expect("json");
-        assert_eq!(report["meshes"][0]["stage"].as_str(), Some("evaluated"));
-        assert_eq!(report["meshes"][0]["closed"].as_bool(), Some(true));
+        let report = diagnose_typed(&document, &DiagnoseOptions::default()).expect("diagnose");
+        assert_eq!(report.meshes[0].stage, "evaluated");
+        assert!(report.meshes[0].closed);
         let baked = apply(&document, r#"[{"kind":"modifier-apply","definition":0,"index":0}]"#, None).expect("bake");
         let envelope: Value = serde_json::from_str(&baked).expect("json");
         assert_eq!(envelope["results"][0]["modifiers"].as_u64(), Some(0));
@@ -3468,12 +3406,11 @@ mod tests {
         // Bind every corner of the crate to one bone that runs through its middle.
         let document = boxed();
         let placed = apply(&document, r#"[{"kind":"place","name":"crate","definition":0}]"#, None).expect("place");
-        let vertices: Value = serde_json::from_str(&vertices(&placed, r#"{"definition":0}"#).expect("vertices")).expect("json");
-        let weights: Vec<Value> = vertices["vertices"]
-            .as_array()
-            .expect("a list")
+        let vertices = vertices_typed(&placed, 0).expect("vertices");
+        let weights: Vec<Value> = vertices
+            .vertices
             .iter()
-            .map(|vertex| json!({ "vertex": vertex["id"], "influences": [{ "joint": 0, "weight": 1.0 }] }))
+            .map(|vertex| json!({ "vertex": vertex.id, "influences": [{ "joint": 0, "weight": 1.0 }] }))
             .collect();
         let bound = apply(&placed, &json!([{ "kind": "set-weights", "definition": 0, "weights": weights }]).to_string(), None).expect("weights");
         let camera = r#""camera": {"eye": [0, 0, 5000], "target": [0, 0, 0], "projection": {"kind": "orthographic", "verticalSize": 2000}}"#;
