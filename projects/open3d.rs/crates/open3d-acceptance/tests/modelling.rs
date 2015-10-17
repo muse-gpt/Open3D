@@ -9,9 +9,12 @@ use open3d::command::{
     BoneSegment, Command, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, ProfileRow, Symmetry,
 };
 use open3d::doc::{
-    DiagnoseOptions, ExportObjRequest, Trs, apply, apply_commands, check, diagnose_typed, evaluate, export_glb, export_obj_typed,
-    new_document, render, stamp_typed, summary, vertices_typed,
+    CheckOptions, DiagnoseOptions, ExportObjRequest, Trs, apply, apply_commands, check_typed, diagnose_typed, evaluate, export_glb,
+    export_obj_typed, new_document, render, stamp_typed, summary, vertices_typed,
 };
+use open3d::review::{RenderClip, RenderPose};
+use open3d::skeletal_animation::SkeletonDeclaration;
+use media_mesh::AnchorSpec;
 use serde_json::Value;
 
 /// Runs a batch and returns the new document text plus the per-command results.
@@ -490,36 +493,54 @@ fn a_posed_view_keeps_material_slots_textures_and_object_ids() {
 #[test]
 fn a_health_check_reports_rest_error_strain_and_anchor_slide() {
     let document = staged_document();
-    let rest: Value = serde_json::from_str(
-        &check(&document, r#"{"anchors":[{"name":"corner","object":"part","vertex":0}]}"#).expect("a rest check"),
-    )
-    .expect("json");
-    assert_eq!(rest["ok"].as_bool(), Some(true), "rest findings: {:?}", rest["findings"]);
-    assert!(near(&rest["rest"]["maxErrorMm"], 0.0, 1e-3), "rest restores the placed cage: {}", rest["rest"]);
-    assert_eq!(rest["rest"]["objects"].as_u64(), Some(2));
-    assert_eq!(rest["weights"]["valid"].as_bool(), Some(true));
-    assert_eq!(rest["weights"]["boundVertices"].as_u64(), Some(8));
-    assert_eq!(rest["morphs"].as_array().map(Vec::len), Some(1));
-    assert!(near(&rest["strain"]["maxStretch"], 1.0, 1e-5), "rest has no strain");
-    assert_eq!(rest["strain"]["flippedFaces"].as_u64(), Some(0));
-    assert!(near(&rest["anchors"][0]["displacementMm"], 0.0, 1e-4), "the rest anchor does not move");
+    let corner = AnchorSpec { name: "corner".into(), object: "part".into(), vertex: 0 };
+    let rest = check_typed(&document, &CheckOptions { anchors: vec![corner.clone()], ..CheckOptions::default() })
+        .expect("a rest check");
+    assert!(rest.ok, "rest findings: {:?}", rest.findings);
+    assert!(rest.rest.max_error_mm.abs() < 1e-3, "rest restores the placed cage: {:?}", rest.rest);
+    assert_eq!(rest.rest.objects, 2);
+    assert!(rest.weights.valid);
+    assert_eq!(rest.weights.bound_vertices, 8);
+    assert_eq!(rest.morphs.len(), 1);
+    assert!((rest.strain.max_stretch - 1.0).abs() < 1e-5, "rest has no strain");
+    assert_eq!(rest.strain.flipped_faces, 0);
+    assert!(rest.anchors[0].displacement_mm.abs() < 1e-4, "the rest anchor does not move");
     // Window frame 14 is local frame 4: the root turns 45 degrees, lifts 40 mm
     // and the shape key opens halfway, so the anchor slides and edges stretch.
-    let posed: Value = serde_json::from_str(
-        &check(
-            &document,
-            r#"{"clip":{"name":"mix","frame":14},"anchors":[{"name":"corner","object":"part","vertex":0}]}"#,
-        )
-        .expect("a posed check"),
+    let posed = check_typed(
+        &document,
+        &CheckOptions {
+            clip: Some(RenderClip { name: "mix".into(), frame: 14.0 }),
+            anchors: vec![corner],
+            ..CheckOptions::default()
+        },
     )
-    .expect("json");
-    assert_eq!(posed["ok"].as_bool(), Some(true), "a 45 degree free joint passes: {:?}", posed["findings"]);
-    assert!(posed["anchors"][0]["displacementMm"].as_f64().expect("slide") > 10.0, "anchor slide: {}", posed["anchors"][0]);
-    assert!(posed["strain"]["maxStretch"].as_f64().expect("stretch") > 1.0, "the morph strains edges: {}", posed["strain"]);
-    assert_eq!(posed["strain"]["degenerateFaces"].as_u64(), Some(0));
-    assert_eq!(posed["revision"].as_u64(), rest["revision"].as_u64());
-    assert!(check(&document, r#"{"anchors":[{"name":"x","object":"ghost","vertex":0}]}"#).is_err());
-    assert!(check(&document, r#"{"clip":{"name":"mix","frame":14},"pose":{"joints":[],"rotations":[]}}"#).is_err());
+    .expect("a posed check");
+    assert!(posed.ok, "a 45 degree free joint passes: {:?}", posed.findings);
+    assert!(posed.anchors[0].displacement_mm > 10.0, "anchor slide: {:?}", posed.anchors[0]);
+    assert!(posed.strain.max_stretch > 1.0, "the morph strains edges: {:?}", posed.strain);
+    assert_eq!(posed.strain.degenerate_faces, 0);
+    assert_eq!(posed.revision, rest.revision);
+    assert!(check_typed(
+        &document,
+        &CheckOptions {
+            anchors: vec![AnchorSpec { name: "x".into(), object: "ghost".into(), vertex: 0 }],
+            ..CheckOptions::default()
+        }
+    )
+    .is_err());
+    assert!(check_typed(
+        &document,
+        &CheckOptions {
+            clip: Some(RenderClip { name: "mix".into(), frame: 14.0 }),
+            pose: Some(RenderPose {
+                skeleton: SkeletonDeclaration { joints: vec![], rotations: vec![], translations: vec![] },
+                clamp: true,
+            }),
+            ..CheckOptions::default()
+        }
+    )
+    .is_err());
 }
 
 #[test]
