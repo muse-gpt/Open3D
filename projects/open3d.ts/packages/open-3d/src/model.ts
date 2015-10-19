@@ -3,7 +3,7 @@ import { native } from './native.js';
 import type { Project } from './project.js';
 
 /** A numeric parameter declaration for a reusable model module. */
-export interface ModelParamSpec {
+export interface NumericParamSpec {
     readonly kind: 'length' | 'scalar' | 'count';
     readonly default: number;
     readonly min?: number;
@@ -12,21 +12,35 @@ export interface ModelParamSpec {
     readonly note?: string;
 }
 
-/** Builds the three numeric parameter kinds. */
+/** A colour parameter declaration: `#rrggbb` or `#rrggbbaa`. */
+export interface ColorParamSpec {
+    readonly kind: 'color';
+    readonly default: string;
+    readonly note?: string;
+}
+
+/** One module parameter: numeric with optional bounds, or an sRGB colour. */
+export type ModelParamSpec = NumericParamSpec | ColorParamSpec;
+
+/** Builds the numeric and colour parameter kinds. */
 export const param = {
-    length(options: Omit<ModelParamSpec, 'kind'>): ModelParamSpec {
+    length(options: Omit<NumericParamSpec, 'kind'>): NumericParamSpec {
         return Object.freeze({ kind: 'length', ...options });
     },
-    scalar(options: Omit<ModelParamSpec, 'kind'>): ModelParamSpec {
+    scalar(options: Omit<NumericParamSpec, 'kind'>): NumericParamSpec {
         return Object.freeze({ kind: 'scalar', ...options });
     },
-    count(options: Omit<ModelParamSpec, 'kind'>): ModelParamSpec {
+    count(options: Omit<NumericParamSpec, 'kind'>): NumericParamSpec {
         return Object.freeze({ kind: 'count', ...options });
+    },
+    color(options: Omit<ColorParamSpec, 'kind'>): ColorParamSpec {
+        return Object.freeze({ kind: 'color', ...options });
     },
 } as const;
 
 export type ModelParams = Readonly<Record<string, ModelParamSpec>>;
-export type ParamValues<P extends ModelParams> = { readonly [K in keyof P]: number };
+type ParamValueFor<S> = S extends { readonly kind: 'color' } ? string : number;
+export type ParamValues<P extends ModelParams> = { readonly [K in keyof P]: ParamValueFor<P[K]> };
 
 /** A named anchor in model space where another module can attach. */
 export interface ModelPort {
@@ -70,7 +84,7 @@ export interface ModelInstanceRef {
     readonly key: string;
     readonly path: string;
     readonly definitionKey: string;
-    readonly params: Readonly<Record<string, number>>;
+    readonly params: Readonly<Record<string, number | string>>;
     readonly ports: Readonly<Record<string, ModelPort>>;
     readonly objects: readonly number[];
     readonly definitions: readonly number[];
@@ -302,9 +316,21 @@ function rewrite(command: Command, namespace: string, rigid: Rigid, definitions:
     return next as unknown as Command;
 }
 
-function resolveParams<P extends ModelParams>(definition: ModelDef<P>, overrides: Partial<ParamValues<P>> | undefined): Record<string, number> {
-    const values: Record<string, number> = {};
+function resolveParams<P extends ModelParams>(
+    definition: ModelDef<P>,
+    overrides: Partial<ParamValues<P>> | undefined,
+): Record<string, number | string> {
+    const values: Record<string, number | string> = {};
     for (const [name, spec] of Object.entries(definition.params)) {
+        if (spec.kind === 'color') {
+            const supplied = (overrides as Record<string, string | undefined> | undefined)?.[name];
+            const value = supplied ?? spec.default;
+            if (typeof value !== 'string' || !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value)) {
+                throw new RangeError(`model \`${definition.key}\`: parameter \`${name}\` must be a #rrggbb colour`);
+            }
+            values[name] = value;
+            continue;
+        }
         const supplied = (overrides as Record<string, number | undefined> | undefined)?.[name];
         const value = supplied ?? spec.default;
         if (!Number.isFinite(value)) {
