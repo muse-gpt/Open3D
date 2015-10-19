@@ -72,6 +72,20 @@ export interface NativePickAnswer {
     hit: NativePickHit | null;
 }
 
+/** Counts and warnings of an imported asset as the native binding returns them. */
+export interface NativeImportReport {
+    definitions: number;
+    objects: number;
+    materials: number;
+    vertices: number;
+    faces: number;
+    uvCorners: number;
+    joints: number;
+    textures: number;
+    animations: number;
+    warnings: string[];
+}
+
 export interface NativeBinding {
     version(): string;
     build(): BuildInfo;
@@ -135,6 +149,8 @@ export interface NativeBinding {
     };
     /** Builds a unit quaternion from an axis and a turn in degrees. */
     rotationFromAxisAngle(axis: readonly [number, number, number], degrees: number): [number, number, number, number];
+    /** Imports an OBJ text or GLB binary as a fresh document plus its report. */
+    docImportAsset(format: string, bytes: Uint8Array): { document: string; report: NativeImportReport };
 }
 
 const PLATFORM_PACKAGE = '@wae/open-3d-win32-x64';

@@ -97,6 +97,52 @@ pub fn stamp_typed(document: &str, revision: u32) -> Result<String, Error> {
     document.to_json()
 }
 
+/// Exchange formats an asset import accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetFormat {
+    /// Wavefront OBJ text.
+    Obj,
+    /// Binary glTF container.
+    Glb,
+}
+
+impl AssetFormat {
+    /// Parses the lowercase or uppercase format name used by hosts.
+    pub fn parse(name: &str) -> Result<Self, Error> {
+        match name.to_ascii_lowercase().as_str() {
+            "obj" => Ok(Self::Obj),
+            "glb" => Ok(Self::Glb),
+            _ => Err(Error::invalid_input(format!("import format `{name}` is not `obj` or `glb`"))),
+        }
+    }
+}
+
+/// One imported project document and what the import carried.
+#[derive(Clone, Debug)]
+pub struct ImportedAsset {
+    /// Canonical JSON text of the new document.
+    pub document: String,
+    /// Counts and warnings of the import.
+    pub report: media_mesh::ImportReport,
+}
+
+/// Imports OBJ text or GLB bytes into a fresh document.
+///
+/// The answer is a new project at revision one; authoring history, modifiers
+/// and hidden controllers are never invented, and dropped source features are
+/// listed in the report instead of being silently discarded.
+pub fn import_asset(format: AssetFormat, bytes: &[u8]) -> Result<ImportedAsset, Error> {
+    let (mut document, report) = match format {
+        AssetFormat::Obj => {
+            let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("obj: the file is not UTF-8: {error}")))?;
+            media_mesh::import_obj(text)?
+        }
+        AssetFormat::Glb => media_mesh::import_glb(bytes)?,
+    };
+    document.stamp(1)?;
+    Ok(ImportedAsset { document: document.to_json()?, report })
+}
+
 /// An axis-aligned bounding box in millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
@@ -1625,6 +1671,23 @@ mod tests {
 
     fn object_reasons(change: &media_mesh::ObjectChange) -> Vec<&'static str> {
         change.reasons.iter().map(|reason| object_reason_name(*reason)).collect()
+    }
+
+    #[test]
+    fn an_obj_import_becomes_a_fresh_placed_document() {
+        let text = "o lid\nv 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl brass\nf 1/1 2/2 3/3 4/4\n";
+        let imported = import_asset(AssetFormat::Obj, text.as_bytes()).expect("an obj imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.uv_corners, 4);
+        let summary = summary_typed(&imported.document).expect("summary");
+        assert_eq!(summary.revision, 1, "an import starts a new project");
+        assert_eq!(summary.counts.definitions, 1);
+        assert_eq!(summary.counts.objects, 1);
+        assert_eq!(summary.materials[1].name, "brass");
+        assert_eq!(summary.previews[0].uv_corners, 4);
+        let error = AssetFormat::parse("dae").expect_err("an unknown format is refused");
+        assert!(error.message.contains("dae"), "{}", error.message);
     }
 
     #[test]
