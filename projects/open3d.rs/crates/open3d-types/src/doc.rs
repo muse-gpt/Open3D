@@ -935,6 +935,54 @@ fn run(document: &mut MeshDocument, command: &Command) -> Result<CommandResult, 
             let id = document.add_definition(name, mesh)?;
             Ok(CommandResult::AddBezierTube(BezierTubeResult { definition: id.0, preview: preview(document, id)?, samples }))
         }
+        Command::AddRuledPatch { name, leading, trailing, rows, columns, billow, ramp, flip } => {
+            let options = media_mesh::surface::RuledPatchOptions {
+                rows: *rows,
+                columns: *columns,
+                billow: billow.unwrap_or([0.0; 3]),
+                ramp: ramp.unwrap_or(1.0),
+                flip: flip.unwrap_or(false),
+            };
+            let mesh = media_mesh::surface::ruled_patch(leading, trailing, options)?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(CommandResult::AddRuledPatch(definition_result(document, id)?))
+        }
+        Command::AddEllipsoidPatch { name, center, radii, cone_angle, rings, segments } => {
+            let mesh = media_mesh::surface::ellipsoid_patch(*center, *radii, *cone_angle, *rings, *segments)?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(CommandResult::AddEllipsoidPatch(definition_result(document, id)?))
+        }
+        Command::AddEllipsoidShell {
+            name,
+            center,
+            outer,
+            inner,
+            theta_min,
+            theta_max,
+            columns,
+            rows,
+            edge_height,
+            edge_slope,
+            edge_power,
+            top_elevation,
+        } => {
+            let options = media_mesh::surface::EllipsoidShellOptions {
+                center: *center,
+                outer: *outer,
+                inner: *inner,
+                theta_min: *theta_min,
+                theta_max: *theta_max,
+                columns: *columns,
+                rows: *rows,
+                edge_height: *edge_height,
+                edge_slope: *edge_slope,
+                edge_power: *edge_power,
+                top_elevation: *top_elevation,
+            };
+            let mesh = media_mesh::surface::ellipsoid_shell(&options)?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(CommandResult::AddEllipsoidShell(definition_result(document, id)?))
+        }
         Command::Bridge { definition, a, b } => {
             let id = DefinitionId(*definition);
             let mut mesh = document

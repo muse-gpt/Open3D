@@ -19,6 +19,7 @@ export type {
     AnchorCheck,
     AnchorSpec,
     AutoWeightsResult,
+    BezierSpan,
     BezierTubeResult,
     BevelResult,
     BoneSegment,

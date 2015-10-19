@@ -163,6 +163,12 @@ export interface ProfileRow {
     readonly zc: number;
 }
 
+/** One cubic Bezier span of a piecewise curve chain; `weight` is its normalized share of the range. */
+export interface BezierSpan {
+    readonly points: readonly [Vec3, Vec3, Vec3, Vec3];
+    readonly weight: number;
+}
+
 /** One bone segment in local millimetres attached to a skeleton joint. */
 export interface BoneSegment {
     readonly joint: number;
@@ -280,6 +286,53 @@ export type Command =
           readonly up?: Vec3;
           readonly capStart?: boolean;
           readonly capEnd?: boolean;
+      }
+    | {
+          readonly kind: 'add-ruled-patch';
+          readonly name: string;
+          /** Leading boundary chain, sampled by weighted spans. */
+          readonly leading: readonly BezierSpan[];
+          /** Trailing boundary chain, sampled by weighted spans. */
+          readonly trailing: readonly BezierSpan[];
+          /** Samples along the chains, at least two. */
+          readonly rows: number;
+          /** Samples across the chord, at least two. */
+          readonly columns: number;
+          /** Middle displacement vector; omit for a flat sheet. */
+          readonly billow?: Vec3;
+          /** Span ramp that pins the billow at both ends; defaults to one. */
+          readonly ramp?: number;
+          /** Reverse face winding when the patch faces the other side. */
+          readonly flip?: boolean;
+      }
+    | {
+          readonly kind: 'add-ellipsoid-patch';
+          readonly name: string;
+          readonly center: Vec3;
+          readonly radii: Vec3;
+          /** Polar cone angle in radians. */
+          readonly coneAngle: number;
+          /** Rings between the pole and the rim. */
+          readonly rings: number;
+          /** Segments around the cap. */
+          readonly segments: number;
+      }
+    | {
+          readonly kind: 'add-ellipsoid-shell';
+          readonly name: string;
+          readonly center: Vec3;
+          readonly outer: Vec3;
+          readonly inner: Vec3;
+          /** Start azimuth in radians. */
+          readonly thetaMin: number;
+          /** End azimuth in radians. */
+          readonly thetaMax: number;
+          readonly columns: number;
+          readonly rows: number;
+          readonly edgeHeight: number;
+          readonly edgeSlope: number;
+          readonly edgePower: number;
+          readonly topElevation: number;
       }
     | {
           readonly kind: 'bridge';
@@ -463,6 +516,9 @@ export type DefinitionResultKind =
     | 'sweep'
     | 'add-tube'
     | 'add-profile-grid'
+    | 'add-ruled-patch'
+    | 'add-ellipsoid-patch'
+    | 'add-ellipsoid-shell'
     | 'add-ellipsoid'
     | 'add-strand'
     | 'bridge'
@@ -1265,6 +1321,9 @@ export interface CommandResultMap {
     'sweep': DefinitionResult;
     'add-tube': DefinitionResult;
     'add-profile-grid': DefinitionResult;
+    'add-ruled-patch': DefinitionResult;
+    'add-ellipsoid-patch': DefinitionResult;
+    'add-ellipsoid-shell': DefinitionResult;
     'add-ellipsoid': DefinitionResult;
     'add-strand': DefinitionResult;
     'add-bezier-tube': BezierTubeResult;

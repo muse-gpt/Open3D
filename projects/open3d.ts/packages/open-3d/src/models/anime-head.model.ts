@@ -1,7 +1,6 @@
 import { composeQuaternions, quaternionFromAxisAngle } from '../document.js';
-import type { Command, GaussianField, ProfileRow, ShapeFieldMask } from '../document.js';
+import type { Command, GaussianField, ProfileRow, ShapeFieldMask, Vec3 as V3 } from '../document.js';
 import { defineModel, param, type ModelPort } from '../model.js';
-import { orientClosed, type SurfaceMesh, type V3 } from './kit.js';
 
 /** Local depth used for the surface fields and a wide z sigma so the face reads as 2D falloff. */
 const FACE_Z = 60;
@@ -148,89 +147,14 @@ export default defineModel({
         const eyeCentre = (side: number): V3 => [side * eyeX, eyeY, 63];
         const eyeRadius = 21.5 * eyeScale;
         const eyeDepth = 0.42;
-        /** A clean raised cap on the flattened eyeball: iris or pupil disc. */
-        const sphericalCap = (centre: V3, radius: number, coneAngle: number, rings = 3, segments = 26): SurfaceMesh => {
-            const positions: V3[] = [[centre[0], centre[1], centre[2] + radius * eyeDepth]];
-            for (let ring = 1; ring <= rings; ring += 1) {
-                const phi = (coneAngle * ring) / rings;
-                for (let segment = 0; segment < segments; segment += 1) {
-                    const theta = (Math.PI * 2 * segment) / segments;
-                    positions.push([
-                        centre[0] + radius * Math.sin(phi) * Math.cos(theta),
-                        centre[1] + radius * Math.sin(phi) * Math.sin(theta),
-                        centre[2] + radius * eyeDepth * Math.cos(phi),
-                    ]);
-                }
-            }
-            const faces: number[][] = [];
-            for (let segment = 0; segment < segments; segment += 1) {
-                const next = (segment + 1) % segments;
-                faces.push([0, 1 + segment, 1 + next]);
-                for (let ring = 1; ring < rings; ring += 1) {
-                    const inner = 1 + (ring - 1) * segments;
-                    const outer = 1 + ring * segments;
-                    faces.push([inner + segment, outer + segment, outer + next, inner + next]);
-                }
-            }
-            return { positions, faces };
-        };
-        const irisL = sphericalCap(eyeCentre(1), eyeRadius * 1.045, 0.52, 3, 24);
-        const irisR = sphericalCap(eyeCentre(-1), eyeRadius * 1.045, 0.52, 3, 24);
-        const pupilL = sphericalCap(eyeCentre(1), eyeRadius * 1.08, 0.22, 2, 18);
-        const pupilR = sphericalCap(eyeCentre(-1), eyeRadius * 1.08, 0.22, 2, 18);
-
-        const lidShell = (side: number): { mesh: SurfaceMesh; lashTube: TubeSpec } => {
+        const lidDepth = eyeDepth + 0.025;
+        // A lash line follows the upper lid's lower edge just outside the shell.
+        const lidLash = (side: number): TubeSpec => {
             const centre = eyeCentre(side);
             const radiusOuter = eyeRadius + 2.4;
-            const radiusInner = eyeRadius + 0.3;
-            const lidDepth = eyeDepth + 0.025;
             const thetaMax = 1.0;
             const columns = 15;
-            const upperRowCount = 4;
-            const openness = (theta: number) => Math.pow(Math.abs(theta) / thetaMax, 1.55);
-            const upperEdge = (theta: number) => 0.5 * (1 - 0.92 * openness(theta));
-            const lowerEdge = (theta: number) => -0.56 * (1 - 0.95 * openness(theta));
-            void lowerEdge;
-            const buildLayer = (radius: number, upper: boolean): V3[] => {
-                const points: V3[] = [];
-                const rowCount = upper ? upperRowCount : 1;
-                for (let row = 0; row < rowCount; row += 1) {
-                    const rowT = row / Math.max(1, rowCount - 1);
-                    for (let column = 0; column < columns; column += 1) {
-                        const theta = -thetaMax + (2 * thetaMax * column) / (columns - 1);
-                        const edge = upperEdge(theta);
-                        const elevation = upper ? edge + (1.52 - edge) * rowT : edge;
-                        points.push([
-                            centre[0] + radius * Math.sin(theta) * Math.cos(elevation),
-                            centre[1] + radius * Math.sin(elevation),
-                            centre[2] + radius * Math.cos(theta) * Math.cos(elevation) * lidDepth,
-                        ]);
-                    }
-                }
-                return points;
-            };
-            const solidPatch = (outer: V3[], inner: V3[], rowCount: number): { positions: V3[]; faces: number[][] } => {
-                const positions = [...outer, ...inner];
-                const faces: number[][] = [];
-                const at = (layer: number, row: number, column: number) => layer * rowCount * columns + row * columns + column;
-                for (let row = 0; row + 1 < rowCount; row += 1) {
-                    for (let column = 0; column + 1 < columns; column += 1) {
-                        faces.push([at(0, row, column), at(0, row, column + 1), at(0, row + 1, column + 1), at(0, row + 1, column)]);
-                        faces.push([at(1, row, column), at(1, row + 1, column), at(1, row + 1, column + 1), at(1, row, column + 1)]);
-                    }
-                }
-                for (let column = 0; column + 1 < columns; column += 1) {
-                    faces.push([at(0, 0, column), at(1, 0, column), at(1, 0, column + 1), at(0, 0, column + 1)]);
-                    faces.push([at(0, rowCount - 1, column), at(0, rowCount - 1, column + 1), at(1, rowCount - 1, column + 1), at(1, rowCount - 1, column)]);
-                }
-                for (let row = 0; row + 1 < rowCount; row += 1) {
-                    faces.push([at(0, row, 0), at(0, row + 1, 0), at(1, row + 1, 0), at(1, row, 0)]);
-                    faces.push([at(0, row, columns - 1), at(1, row, columns - 1), at(1, row + 1, columns - 1), at(0, row + 1, columns - 1)]);
-                }
-                return { positions, faces };
-            };
-            const upper = solidPatch(buildLayer(radiusOuter, true), buildLayer(radiusInner, true), upperRowCount);
-            // A lash line follows the upper lid's lower edge just outside the shell.
+            const upperEdge = (theta: number) => 0.5 * (1 - 0.92 * Math.pow(Math.abs(theta) / thetaMax, 1.55));
             const lashPoints: V3[] = [];
             for (let column = 0; column < columns; column += 1) {
                 const theta = -thetaMax + (2 * thetaMax * column) / (columns - 1);
@@ -246,14 +170,31 @@ export default defineModel({
                 const t = column / (columns - 1);
                 return 0.7 + 2.1 * Math.sin(Math.PI * t);
             });
-            const mesh = orientClosed({ positions: upper.positions, faces: upper.faces });
             // The lash is its own part so it can take the darker eye material,
             // and it shares the same native blink turn around the eye centre.
-            const lashTube: TubeSpec = { points: lashPoints, radii: lashRadii, sides: 6, aspect: 0.5, up: [0, 0, 1] };
-            return { mesh, lashTube };
+            return { points: lashPoints, radii: lashRadii, sides: 6, aspect: 0.5, up: [0, 0, 1] };
         };
-        const lidL = lidShell(1);
-        const lidR = lidShell(-1);
+        const lashL = lidLash(1);
+        const lashR = lidLash(-1);
+        const lidShellCommand = (side: number): Command => {
+            const radiusOuter = eyeRadius + 2.4;
+            const radiusInner = eyeRadius + 0.3;
+            return {
+                kind: 'add-ellipsoid-shell',
+                name: side > 0 ? 'eyelid.L' : 'eyelid.R',
+                center: eyeCentre(side),
+                outer: [radiusOuter, radiusOuter, radiusOuter * lidDepth],
+                inner: [radiusInner, radiusInner, radiusInner * lidDepth],
+                thetaMin: -1.0,
+                thetaMax: 1.0,
+                columns: 15,
+                rows: 4,
+                edgeHeight: 0.5,
+                edgeSlope: 0.92,
+                edgePower: 1.55,
+                topElevation: 1.52,
+            };
+        };
 
         // --- eyebrows and pointed ears --------------------------------------
         const browSpec = (side: number): StrandSpec => ({
@@ -434,26 +375,34 @@ export default defineModel({
             commands.push({ kind: 'place', name, definition: id });
             return id;
         };
-        const addMesh = (name: string, mesh: SurfaceMesh): number =>
-            addDefinition(name, { kind: 'add-mesh', name, positions: mesh.positions, faces: mesh.faces });
         const addProfileGrid = (name: string, spec: ProfileGridSpec): number =>
             addDefinition(name, { kind: 'add-profile-grid', name, ...spec });
         const addEllipsoid = (name: string, center: V3, radii: V3, rows: number, columns: number): number =>
             addDefinition(name, { kind: 'add-ellipsoid', name, center, radii, rows, columns });
+        const ellipsoidPatch = (name: string, side: number, radius: number, coneAngle: number, rings: number, segments: number): number =>
+            addDefinition(name, {
+                kind: 'add-ellipsoid-patch',
+                name,
+                center: eyeCentre(side),
+                radii: [radius, radius, radius * eyeDepth],
+                coneAngle,
+                rings,
+                segments,
+            });
         const addTube = (name: string, spec: TubeSpec): number => addDefinition(name, { kind: 'add-tube', name, ...spec });
         const addStrand = (name: string, spec: StrandSpec): number => addDefinition(name, { kind: 'add-strand', name, ...spec });
         const faceId = addProfileGrid('face', headGrid);
         commands.push({ kind: 'sculpt-field', definition: faceId, fields: faceFields });
         addEllipsoid('eye.L', eyeCentre(1), [eyeRadius, eyeRadius * 0.94, eyeRadius * eyeDepth], 14, 26);
         addEllipsoid('eye.R', eyeCentre(-1), [eyeRadius, eyeRadius * 0.94, eyeRadius * eyeDepth], 14, 26);
-        const irisLId = addMesh('iris.L', irisL);
-        const irisRId = addMesh('iris.R', irisR);
-        const pupilLId = addMesh('pupil.L', pupilL);
-        const pupilRId = addMesh('pupil.R', pupilR);
-        const lidLId = addMesh('eyelid.L', lidL.mesh);
-        const lidRId = addMesh('eyelid.R', lidR.mesh);
-        const lashLId = addTube('lash.L', lidL.lashTube);
-        const lashRId = addTube('lash.R', lidR.lashTube);
+        const irisLId = ellipsoidPatch('iris.L', 1, eyeRadius * 1.045, 0.52, 3, 24);
+        const irisRId = ellipsoidPatch('iris.R', -1, eyeRadius * 1.045, 0.52, 3, 24);
+        const pupilLId = ellipsoidPatch('pupil.L', 1, eyeRadius * 1.08, 0.22, 2, 18);
+        const pupilRId = ellipsoidPatch('pupil.R', -1, eyeRadius * 1.08, 0.22, 2, 18);
+        const lidLId = addDefinition('eyelid.L', lidShellCommand(1));
+        const lidRId = addDefinition('eyelid.R', lidShellCommand(-1));
+        const lashLId = addTube('lash.L', lashL);
+        const lashRId = addTube('lash.R', lashR);
         const browLId = addStrand('brow.L', browL);
         const browRId = addStrand('brow.R', browR);
         addTube('ear.L', earL);
