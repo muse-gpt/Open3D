@@ -3,36 +3,35 @@
 //! the glTF 2.0 formulas only, and compare joints and vertices with the core
 //! evaluation. Nothing here imports the boost exporter, mesh or rig crates.
 
-use open3d::doc::{apply, evaluate, export_glb, new_document};
+use open3d::clip::{
+    ClipDeclaration, LoopMode, MorphTrack, RotationKey, RotationTrack, TimeWindow, TranslationKey, TranslationTrack, WeightKey,
+};
+use open3d::command::{
+    Command, FaceSelection, Influence, JointRecord, JointRole, Morph, TextureUsage, VertexId, VertexOffset, WeightedVertex,
+};
+use open3d::doc::{EvaluateOptions, GlbOptions, Trs, apply_commands, evaluate_typed, export_glb_typed, new_document};
+use open3d::review::RenderClip;
 use serde_json::Value;
 
 type Mat4 = [f32; 16];
 
-fn decode_base64(text: &str) -> Vec<u8> {
-    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let value = |byte: u8| alphabet.iter().position(|candidate| *candidate == byte).map(|index| index as u8);
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index + 3 < bytes.len() {
-        let chunk = &bytes[index..index + 4];
-        let (a, b, c, d) = (
-            value(chunk[0]).unwrap_or(0),
-            value(chunk[1]).unwrap_or(0),
-            value(chunk[2]).unwrap_or(0),
-            value(chunk[3]).unwrap_or(0),
-        );
-        let packed = (u32::from(a) << 18) | (u32::from(b) << 12) | (u32::from(c) << 6) | u32::from(d);
-        out.push((packed >> 16) as u8);
-        if chunk[2] != b'=' {
-            out.push((packed >> 8) as u8);
-        }
-        if chunk[3] != b'=' {
-            out.push(packed as u8);
-        }
-        index += 4;
-    }
-    out
+fn weighted(entries: &[(u32, u32)]) -> Vec<WeightedVertex> {
+    entries
+        .iter()
+        .map(|&(vertex, joint)| WeightedVertex { vertex: VertexId(vertex), influences: vec![Influence { joint, weight: 1.0 }] })
+        .collect()
+}
+
+fn joint_record(name: &str, parent: Option<&str>, head: [f32; 3], tail: [f32; 3]) -> JointRecord {
+    JointRecord { name: name.to_owned(), parent: parent.map(str::to_owned), head, tail, up: [0.0, 0.0, 1.0], role: JointRole::Deform, hinge: None }
+}
+
+fn reference_key(at: i32, axis: [f32; 3], degrees: f32) -> RotationKey {
+    RotationKey { at, axis, degrees, ease: Default::default(), curve: None }
+}
+
+fn weight_key(at: i32, weight: f32) -> WeightKey {
+    WeightKey { at, weight, ease: Default::default(), curve: None }
 }
 
 fn identity() -> Mat4 {
@@ -322,50 +321,62 @@ fn an_independent_gltf_player_matches_joints_vertices_and_morphs_at_start_middle
     // it into the inverse bind matrices and the player must still land the
     // vertices where the core evaluation puts them.
     let empty = new_document().expect("new");
-    let (document, _) = {
-        let envelope: Value = serde_json::from_str(
-            &apply(
-                &empty,
-                r#"[
-                    {"kind":"add-boxy","name":"crate","size":[100,100,100]},
-                    {"kind":"place","name":"crate","definition":0,"transform":{"translation":[200,0,0]}},
-                    {"kind":"skeleton-set","joints":[
-                        {"name":"root","head":[0,0,0],"tail":[0,100,0],"up":[0,0,1]},
-                        {"name":"tip","parent":"root","head":[0,100,0],"tail":[0,200,0],"up":[0,0,1]}
-                    ]},
-                    {"kind":"set-weights","definition":0,"weights":[
-                        {"vertex":0,"influences":[{"joint":0,"weight":1}]},
-                        {"vertex":1,"influences":[{"joint":0,"weight":1}]},
-                        {"vertex":2,"influences":[{"joint":0,"weight":1}]},
-                        {"vertex":3,"influences":[{"joint":0,"weight":1}]},
-                        {"vertex":4,"influences":[{"joint":1,"weight":1}]},
-                        {"vertex":5,"influences":[{"joint":1,"weight":1}]},
-                        {"vertex":6,"influences":[{"joint":1,"weight":1}]},
-                        {"vertex":7,"influences":[{"joint":1,"weight":1}]}
-                    ]},
-                    {"kind":"morph-add","definition":0,"morph":{"name":"puff","weight":0,"offsets":[
-                        {"vertex":4,"offset":[0,0,30]},{"vertex":5,"offset":[0,0,30]},
-                        {"vertex":6,"offset":[0,0,30]},{"vertex":7,"offset":[0,0,30]}
-                    ]}},
-                    {"kind":"clip-add","clip":{
-                        "name":"act","length":4,"loopMode":"once",
-                        "tracks":[
-                            {"joint":"root","keys":[{"at":0,"axis":[0,0,1],"degrees":0},{"at":4,"axis":[0,0,1],"degrees":30}]},
-                            {"joint":"tip","keys":[{"at":0,"axis":[0,0,1],"degrees":0},{"at":4,"axis":[0,0,1],"degrees":-60}]}
-                        ],
-                        "translations":[{"joint":"root","keys":[{"at":0,"offset":[0,0,0]},{"at":4,"offset":[0,0,40]}]}],
-                        "morphs":[{"definition":0,"morph":"puff","keys":[{"at":0,"weight":0},{"at":4,"weight":1}]}]
-                    }}
-                ]"#,
-                None,
-            )
-            .expect("a fixture"),
-        )
-        .expect("json");
-        (envelope["document"].to_string(), ())
-    };
-    let answer: Value = serde_json::from_str(&export_glb(&document, r#"{"clips":["act"],"fps":24}"#).expect("a glb")).expect("json");
-    let bytes = decode_base64(answer["glb"].as_str().expect("payload"));
+    let commands = vec![
+        Command::AddBoxy { name: "crate".into(), size: [100.0; 3] },
+        Command::Place { name: "crate".into(), definition: 0, transform: Trs { translation: [200.0, 0.0, 0.0], ..Trs::default() } },
+        Command::SkeletonSet {
+            joints: vec![
+                joint_record("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0]),
+                joint_record("tip", Some("root"), [0.0, 100.0, 0.0], [0.0, 200.0, 0.0]),
+            ],
+        },
+        Command::SetWeights { definition: 0, weights: weighted(&[(0, 0), (1, 0), (2, 0), (3, 0), (4, 1), (5, 1), (6, 1), (7, 1)]) },
+        Command::MorphAdd {
+            definition: 0,
+            morph: Morph {
+                name: "puff".into(),
+                weight: 0.0,
+                offsets: vec![
+                    VertexOffset { vertex: VertexId(4), offset: [0.0, 0.0, 30.0] },
+                    VertexOffset { vertex: VertexId(5), offset: [0.0, 0.0, 30.0] },
+                    VertexOffset { vertex: VertexId(6), offset: [0.0, 0.0, 30.0] },
+                    VertexOffset { vertex: VertexId(7), offset: [0.0, 0.0, 30.0] },
+                ],
+            },
+        },
+        Command::ClipAdd {
+            clip: ClipDeclaration {
+                name: "act".into(),
+                length: 4,
+                loop_mode: LoopMode::Once,
+                window: None,
+                tracks: vec![
+                    RotationTrack {
+                        joint: "root".into(),
+                        keys: vec![reference_key(0, [0.0, 0.0, 1.0], 0.0), reference_key(4, [0.0, 0.0, 1.0], 30.0)],
+                    },
+                    RotationTrack {
+                        joint: "tip".into(),
+                        keys: vec![reference_key(0, [0.0, 0.0, 1.0], 0.0), reference_key(4, [0.0, 0.0, 1.0], -60.0)],
+                    },
+                ],
+                translations: vec![TranslationTrack {
+                    joint: "root".into(),
+                    keys: vec![
+                        TranslationKey { at: 0, offset: [0.0, 0.0, 0.0], ease: Default::default(), curve: None },
+                        TranslationKey { at: 4, offset: [0.0, 0.0, 40.0], ease: Default::default(), curve: None },
+                    ],
+                }],
+                objects: Vec::new(),
+                morphs: vec![MorphTrack { definition: 0, morph: "puff".into(), keys: vec![weight_key(0, 0.0), weight_key(4, 1.0)] }],
+            },
+        },
+    ];
+    let applied = apply_commands(&empty, &commands, None).expect("a fixture");
+    let document = applied.document;
+    let bytes = export_glb_typed(&document, &GlbOptions { clips: vec!["act".into()], fps: 24.0, ..GlbOptions::default() })
+        .expect("a glb")
+        .glb;
     let glb = Glb::parse(&bytes);
     assert_eq!(glb.json["animations"].as_array().map(Vec::len), Some(1));
     assert_eq!(glb.json["skins"].as_array().map(Vec::len), Some(1), "one skinned placement, one skin");
@@ -399,53 +410,49 @@ fn an_independent_gltf_player_matches_joints_vertices_and_morphs_at_start_middle
         let player = Player { glb: &glb, animation: Some(0), frame };
         let world = player.world_matrices();
         let vertices = player.skinned_vertices_mm(mesh_node, &world);
-        let expected: Value = serde_json::from_str(
-            &evaluate(&document, &format!(r#"{{"clip":{{"name":"act","frame":{frame}}},"fps":24}}"#)).expect("expected evaluation"),
+        let expected = evaluate_typed(
+            &document,
+            &EvaluateOptions { pose: None, clip: Some(RenderClip { name: "act".into(), frame: frame as f32 }), fps: Some(24.0) },
         )
-        .expect("json");
+        .expect("expected evaluation");
         // Joint world matrices and endpoints agree with the core evaluation.
         let joints: Vec<usize> = skin["joints"].as_array().expect("joints").iter().map(|value| value.as_u64().expect("joint") as usize).collect();
-        let expected_joints = expected["joints"].as_array().expect("expected joints");
-        for (index, joint) in expected_joints.iter().enumerate() {
+        for (index, joint) in expected.joints.iter().enumerate() {
             let matrix = &world[joints[index]];
-            let expected_world = joint["world"].as_array().expect("world");
             for column in 0..4 {
                 for row in 0..4 {
                     let actual = if column == 3 && row < 3 { matrix[column * 4 + row] * 1000.0 } else { matrix[column * 4 + row] };
-                    close(actual, expected_world[column * 4 + row].as_f64().expect("matrix") as f32, 1e-2, "joint world component");
+                    close(actual, joint.world[column * 4 + row], 1e-2, "joint world component");
                 }
             }
             let head = transform_point(matrix, [0.0, 0.0, 0.0]);
             let head = [head[0] * 1000.0, head[1] * 1000.0, head[2] * 1000.0];
             for axis in 0..3 {
-                close(head[axis], joint["head"][axis].as_f64().expect("head") as f32, 1e-2, "joint head");
+                close(head[axis], joint.head[axis], 1e-2, "joint head");
             }
-            let length = joint["length"].as_f64().expect("length") as f32;
-            let tail = transform_point(matrix, [0.0, length / 1000.0, 0.0]);
+            let tail = transform_point(matrix, [0.0, joint.length / 1000.0, 0.0]);
             let tail = [tail[0] * 1000.0, tail[1] * 1000.0, tail[2] * 1000.0];
             for axis in 0..3 {
-                close(tail[axis], joint["tail"][axis].as_f64().expect("tail") as f32, 1e-2, "joint tail");
+                close(tail[axis], joint.tail[axis], 1e-2, "joint tail");
             }
         }
         // Every cage vertex evaluated by the core has a matching skinned glTF
         // corner, and every skinned corner matches some evaluated vertex.
-        let object = &expected["objects"][0];
-        let expected_vertices = object["vertices"].as_array().expect("vertices");
+        let object = &expected.objects[0];
+        let expected_vertices = object.vertices.as_ref().expect("vertices");
         for vertex in expected_vertices {
-            let wanted = [0, 1, 2].map(|axis| vertex["position"][axis].as_f64().expect("position") as f32);
+            let wanted = vertex.position;
             let found = vertices.iter().any(|candidate| (0..3).all(|axis| (candidate[axis] - wanted[axis]).abs() <= 1e-2));
-            assert!(found, "frame {frame}: vertex {} at {wanted:?} is missing from the glTF player", vertex["id"]);
+            assert!(found, "frame {frame}: vertex {} at {wanted:?} is missing from the glTF player", vertex.id);
         }
         for candidate in &vertices {
-            let found = expected_vertices.iter().any(|vertex| {
-                (0..3).all(|axis| (candidate[axis] - vertex["position"][axis].as_f64().expect("position") as f32).abs() <= 1e-2)
-            });
+            let found = expected_vertices.iter().any(|vertex| (0..3).all(|axis| (candidate[axis] - vertex.position[axis]).abs() <= 1e-2));
             assert!(found, "frame {frame}: glTF vertex {candidate:?} matches no evaluated vertex");
         }
         // The single-sided morph and the two-bone turn really move things: the
         // middle frame differs from both ends, and the top corners travel with
         // the tip bone rather than the root.
-        let expected_morph = expected["morphs"][0]["weight"].as_f64().expect("weight") as f32;
+        let expected_morph = expected.morphs[0].weight;
         let morph_sample = player.morph_weights(mesh_node, 1);
         close(morph_sample[0], expected_morph, 1e-5, "morph weight");
     }
@@ -489,44 +496,76 @@ impl<'a> Player<'a> {
 /// image must arrive without loss.
 #[test]
 fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
-    let weights = r#"[{"vertex":0,"influences":[{"joint":0,"weight":1}]},{"vertex":1,"influences":[{"joint":0,"weight":1}]},{"vertex":2,"influences":[{"joint":0,"weight":1}]},{"vertex":3,"influences":[{"joint":0,"weight":1}]},{"vertex":4,"influences":[{"joint":0,"weight":1}]},{"vertex":5,"influences":[{"joint":0,"weight":1}]},{"vertex":6,"influences":[{"joint":0,"weight":1}]},{"vertex":7,"influences":[{"joint":0,"weight":1}]}]"#;
-    let blink = r#"[{"vertex":0,"offset":[0,-10,0]},{"vertex":1,"offset":[0,-10,0]},{"vertex":2,"offset":[0,-10,0]},{"vertex":3,"offset":[0,-10,0]},{"vertex":4,"offset":[0,-10,0]},{"vertex":5,"offset":[0,-10,0]},{"vertex":6,"offset":[0,-10,0]},{"vertex":7,"offset":[0,-10,0]}]"#;
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-    let commands = format!(
-        r##"[
-            {{"kind":"add-boxy","name":"body","size":[100,100,100]}},
-            {{"kind":"place","name":"body","definition":0,"transform":{{"translation":[200,0,0],"rotation":[0.258819,0,0,0.965926]}}}},
-            {{"kind":"add-boxy","name":"lid.L","size":[20,8,4]}},
-            {{"kind":"place","name":"lid.L","definition":1,"transform":{{"translation":[220,24,52]}}}},
-            {{"kind":"add-boxy","name":"lid.R","size":[20,8,4]}},
-            {{"kind":"place","name":"lid.R","definition":2,"transform":{{"translation":[180,24,52]}}}},
-            {{"kind":"add-boxy","name":"prop","size":[10,10,10]}},
-            {{"kind":"place","name":"prop","definition":3,"transform":{{"translation":[0,80,0]}}}},
-            {{"kind":"mark-seams","definition":1,"edgesOf":{{"kind":"group","name":"+y"}}}},
-            {{"kind":"unwrap","definition":1,"resolution":64}},
-            {{"kind":"add-material","name":"paint","color":"#cc9933"}},
-            {{"kind":"texture-add","name":"swatch","mediaType":"image/png","data":"{png}"}},
-            {{"kind":"texture-assign","slot":1,"texture":0}},
-            {{"kind":"assign-material","definition":1,"by":{{"kind":"bounds","min":[-100,-100,-100],"max":[100,100,100]}},"slot":1}},
-            {{"kind":"skeleton-set","joints":[{{"name":"root","head":[0,0,0],"tail":[0,100,0],"up":[0,0,1]}}]}},
-            {{"kind":"set-weights","definition":0,"weights":{weights}}},
-            {{"kind":"set-weights","definition":1,"weights":{weights}}},
-            {{"kind":"set-weights","definition":2,"weights":{weights}}},
-            {{"kind":"morph-add","definition":1,"morph":{{"name":"blink","weight":0,"offsets":{blink}}}}},
-            {{"kind":"morph-add","definition":2,"morph":{{"name":"blink","weight":0,"offsets":{blink}}}}},
-            {{"kind":"clip-add","clip":{{
-                "name":"wink","length":8,"loopMode":"once","window":{{"start":12,"len":8,"loopMode":"once"}},
-                "tracks":[{{"joint":"root","keys":[{{"at":0,"axis":[0,0,1],"degrees":0}},{{"at":8,"axis":[0,0,1],"degrees":40}}]}}],
-                "translations":[{{"joint":"root","keys":[{{"at":0,"offset":[0,0,0]}},{{"at":8,"offset":[0,0,30]}}]}}],
-                "morphs":[{{"definition":1,"morph":"blink","keys":[{{"at":0,"weight":0}},{{"at":8,"weight":1}}]}}]
-            }}}}
-        ]"##
-    );
+    let all_weights = weighted(&[(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0), (7, 0)]);
+    let blink_offsets =
+        (0..8).map(|vertex| VertexOffset { vertex: VertexId(vertex), offset: [0.0, -10.0, 0.0] }).collect::<Vec<_>>();
+    let commands = vec![
+        Command::AddBoxy { name: "body".into(), size: [100.0; 3] },
+        Command::Place {
+            name: "body".into(),
+            definition: 0,
+            transform: Trs { translation: [200.0, 0.0, 0.0], rotation: [0.258_819, 0.0, 0.0, 0.965_926], ..Trs::default() },
+        },
+        Command::AddBoxy { name: "lid.L".into(), size: [20.0, 8.0, 4.0] },
+        Command::Place { name: "lid.L".into(), definition: 1, transform: Trs { translation: [220.0, 24.0, 52.0], ..Trs::default() } },
+        Command::AddBoxy { name: "lid.R".into(), size: [20.0, 8.0, 4.0] },
+        Command::Place { name: "lid.R".into(), definition: 2, transform: Trs { translation: [180.0, 24.0, 52.0], ..Trs::default() } },
+        Command::AddBoxy { name: "prop".into(), size: [10.0; 3] },
+        Command::Place { name: "prop".into(), definition: 3, transform: Trs { translation: [0.0, 80.0, 0.0], ..Trs::default() } },
+        Command::MarkSeams { definition: 1, edges: None, edges_of: Some(FaceSelection::Group { name: "+y".into() }) },
+        Command::Unwrap { definition: 1, padding: None, resolution: Some(64) },
+        Command::AddMaterial { name: "paint".into(), color: "#cc9933".into() },
+        Command::TextureAdd { name: "swatch".into(), media_type: Some("image/png".into()), data: png.into() },
+        Command::TextureAssign { slot: 1, texture: Some(0), usage: TextureUsage::Base },
+        Command::AssignMaterial {
+            definition: 1,
+            point: None,
+            by: Some(FaceSelection::Bounds { min: [-100.0; 3], max: [100.0; 3] }),
+            slot: 1,
+            tolerance: None,
+        },
+        Command::SkeletonSet { joints: vec![joint_record("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0])] },
+        Command::SetWeights { definition: 0, weights: all_weights.clone() },
+        Command::SetWeights { definition: 1, weights: all_weights.clone() },
+        Command::SetWeights { definition: 2, weights: all_weights },
+        Command::MorphAdd {
+            definition: 1,
+            morph: Morph { name: "blink".into(), weight: 0.0, offsets: blink_offsets.clone() },
+        },
+        Command::MorphAdd { definition: 2, morph: Morph { name: "blink".into(), weight: 0.0, offsets: blink_offsets } },
+        Command::ClipAdd {
+            clip: ClipDeclaration {
+                name: "wink".into(),
+                length: 8,
+                loop_mode: LoopMode::Once,
+                window: Some(TimeWindow::once(12, 8)),
+                tracks: vec![RotationTrack {
+                    joint: "root".into(),
+                    keys: vec![reference_key(0, [0.0, 0.0, 1.0], 0.0), reference_key(8, [0.0, 0.0, 1.0], 40.0)],
+                }],
+                translations: vec![TranslationTrack {
+                    joint: "root".into(),
+                    keys: vec![
+                        TranslationKey { at: 0, offset: [0.0, 0.0, 0.0], ease: Default::default(), curve: None },
+                        TranslationKey { at: 8, offset: [0.0, 0.0, 30.0], ease: Default::default(), curve: None },
+                    ],
+                }],
+                objects: Vec::new(),
+                morphs: vec![MorphTrack {
+                    definition: 1,
+                    morph: "blink".into(),
+                    keys: vec![weight_key(0, 0.0), weight_key(8, 1.0)],
+                }],
+            },
+        },
+    ];
     let empty = new_document().expect("new");
-    let envelope: Value = serde_json::from_str(&apply(&empty, &commands, None).expect("a fixture")).expect("json");
-    let document = envelope["document"].to_string();
-    let answer: Value = serde_json::from_str(&export_glb(&document, r#"{"clips":["wink"],"fps":24}"#).expect("a glb")).expect("json");
-    let bytes = decode_base64(answer["glb"].as_str().expect("payload"));
+    let applied = apply_commands(&empty, &commands, None).expect("a fixture");
+    let document = applied.document;
+    let bytes = export_glb_typed(&document, &GlbOptions { clips: vec!["wink".into()], fps: 24.0, ..GlbOptions::default() })
+        .expect("a glb")
+        .glb;
     let glb = Glb::parse(&bytes);
 
     // The file carries the animation, one image and a textured material.
@@ -583,29 +622,21 @@ fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
         let project_frame = 12 + local;
         let player = Player { glb: &glb, animation: Some(0), frame: local };
         let world = player.world_matrices();
-        let expected: Value = serde_json::from_str(
-            &evaluate(&document, &format!(r#"{{"clip":{{"name":"wink","frame":{project_frame}}},"fps":24}}"#)).expect("expected evaluation"),
+        let expected = evaluate_typed(
+            &document,
+            &EvaluateOptions { pose: None, clip: Some(RenderClip { name: "wink".into(), frame: project_frame as f32 }), fps: Some(24.0) },
         )
-        .expect("json");
-        assert_eq!(expected["frame"].as_f64(), Some(project_frame as f64), "the SDK samples the project frame inside the window");
+        .expect("expected evaluation");
+        assert_eq!(expected.frame, Some(project_frame as f32), "the SDK samples the project frame inside the window");
         // The left lid's key follows the window while the right lid stays open.
         let left_weight = player.morph_weights(lid_l, 1);
         let right_weight = player.morph_weights(lid_r, 1);
         close(left_weight[0], local as f32 / 8.0, 1e-4, "left lid blink weight");
         assert_eq!(right_weight[0], 0.0, "the right lid stays open at local frame {local}");
-        let expected_morphs = expected["morphs"].as_array().expect("morphs");
-        let expected_left = expected_morphs
-            .iter()
-            .find(|morph| morph["definition"] == 1)
-            .and_then(|morph| morph["weight"].as_f64())
-            .expect("left lid weight");
-        close(left_weight[0], expected_left as f32, 1e-4, "glTF and SDK agree on the blink weight");
-        let expected_right = expected_morphs
-            .iter()
-            .find(|morph| morph["definition"] == 2)
-            .and_then(|morph| morph["weight"].as_f64())
-            .unwrap_or(0.0);
-        close(expected_right as f32, 0.0, 1e-6, "the SDK keeps the right lid closed at zero");
+        let expected_left = expected.morphs.iter().find(|morph| morph.definition == 1).map(|morph| morph.weight).expect("left lid weight");
+        close(left_weight[0], expected_left, 1e-4, "glTF and SDK agree on the blink weight");
+        let expected_right = expected.morphs.iter().find(|morph| morph.definition == 2).map(|morph| morph.weight).unwrap_or(0.0);
+        close(expected_right, 0.0, 1e-6, "the SDK keeps the right lid closed at zero");
         // Rigid prop stays put and matches the core vertices.
         let prop_now = player.rigid_vertices_mm(prop, &world);
         for (a, b) in rest_prop.iter().zip(prop_now.iter()) {
@@ -613,11 +644,10 @@ fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
                 close(b[axis], a[axis], 1e-3, "rigid prop vertex is unchanged by the clip");
             }
         }
-        let expected_objects = expected["objects"].as_array().expect("objects");
         for name in ["body", "lid.L", "lid.R", "prop"] {
             let node_index = node_by_name(name);
-            let object = expected_objects.iter().find(|object| object["name"] == name).unwrap_or_else(|| panic!("SDK object `{name}`"));
-            let positions = object["vertices"].as_array().expect("vertices");
+            let object = expected.objects.iter().find(|object| object.name == name).unwrap_or_else(|| panic!("SDK object `{name}`"));
+            let positions = object.vertices.as_ref().expect("vertices");
             let vertices = if nodes[node_index].get("skin").is_some() {
                 player.skinned_vertices_mm(node_index, &world)
             }
@@ -631,7 +661,7 @@ fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
                 let mut best = usize::MAX;
                 let mut best_distance = f32::INFINITY;
                 for (index, vertex) in positions.iter().enumerate() {
-                    let wanted = [0, 1, 2].map(|axis| vertex["position"][axis].as_f64().expect("position") as f32);
+                    let wanted = vertex.position;
                     let distance = ((corner[0] - wanted[0]).powi(2) + (corner[1] - wanted[1]).powi(2) + (corner[2] - wanted[2]).powi(2)).sqrt();
                     if distance < best_distance {
                         best_distance = distance;

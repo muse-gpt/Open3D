@@ -1,118 +1,231 @@
-//! The first modelling chain, measured rather than asserted by the product.
+//! Modelling acceptance over the neutral core.
 //!
 //! A crate is created once, placed twice, edited once and then exported; every
 //! number below is the millimetre the contract promises. The protocol is the
 //! same one the Node surface forwards, so a green run here means the emitted
 //! addon performs the same edit, not a parallel implementation of it.
 
+use open3d::clip::{
+    ClipDeclaration, LoopMode, MorphTrack, ObjectKey, ObjectTrack, RotationKey, RotationTrack, TimeWindow, TranslationKey,
+    TranslationTrack, WeightKey,
+};
 use open3d::command::{
-    BoneSegment, Command, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, ProfileRow, Symmetry,
+    BoneSegment, Command, CommandResult, FaceSelection, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, Morph, ProfileRow,
+    Symmetry, TextureUsage, VertexId, VertexOffset, WeightedVertex,
 };
 use open3d::doc::{
-    CheckOptions, DiagnoseOptions, ExportObjRequest, Trs, apply, apply_commands, check_typed, diagnose_typed, evaluate, export_glb,
-    export_obj_typed, new_document, render, stamp_typed, summary, vertices_typed,
+    ApplyResult, CheckOptions, DiagnoseOptions, EvaluateOptions, ExportObjRequest, GlbOptions, MeshSummary, Trs, apply_commands,
+    check_typed, diagnose_typed, evaluate_typed, export_glb_typed, export_obj_typed, new_document, stamp_typed, summary_typed,
+    vertices_typed,
 };
-use open3d::review::{RenderClip, RenderPose};
-use open3d::skeletal_animation::SkeletonDeclaration;
+use open3d::review::{Camera, Pass, RenderClip, RenderPose, RenderRequest, RenderResult, ReviewOptions, pass_name};
+use open3d::skeletal_animation::{JointDeclaration, RotationDeclaration, SkeletonDeclaration};
 use media_mesh::AnchorSpec;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-/// Runs a batch and returns the new document text plus the per-command results.
-fn run(document: &str, commands: &str) -> (String, Value) {
-    let envelope: Value =
-        serde_json::from_str(&apply(document, commands, None).expect("the batch applies")).expect("json");
-    (envelope["document"].to_string(), envelope["results"].clone())
+/// Runs a typed batch and returns its canonical document, results and change set.
+fn run(document: &str, commands: &[Command]) -> ApplyResult {
+    apply_commands(document, commands, None).expect("the batch applies")
+}
+
+fn add_box(name: &str, size: f32) -> Command {
+    Command::AddBoxy { name: name.to_owned(), size: [size; 3] }
+}
+
+fn place(name: &str, definition: u32) -> Command {
+    Command::Place { name: name.to_owned(), definition, transform: Trs::default() }
+}
+
+fn placed_at(name: &str, definition: u32, translation: [f32; 3]) -> Command {
+    Command::Place { name: name.to_owned(), definition, transform: Trs { translation, ..Trs::default() } }
+}
+
+fn material(name: &str, color: &str) -> Command {
+    Command::AddMaterial { name: name.to_owned(), color: color.to_owned() }
 }
 
 fn boxed() -> String {
     let empty = new_document().expect("an empty document");
-    let (document, _) = run(&empty, r#"[{"kind":"add-boxy","name":"crate","size":[100,100,100]}]"#);
-    document
+    run(&empty, &[add_box("crate", 100.0)]).document
 }
 
-fn counts(document: &str) -> Value {
-    let summary: Value = serde_json::from_str(&summary(document).expect("a summary")).expect("json");
-    summary["counts"].clone()
+fn summary(document: &str) -> open3d::doc::DocumentSummaryResult {
+    summary_typed(document).expect("a summary")
 }
 
-/// Millimetre comparison that ignores the last `f32` bits of a rotation.
-fn near(value: &Value, expected: f64, tolerance: f64) -> bool {
-    value.as_f64().is_some_and(|actual| (actual - expected).abs() <= tolerance)
+fn near(value: f32, expected: f32, tolerance: f32) -> bool {
+    (value - expected).abs() <= tolerance
+}
+
+fn joint(name: &str, parent: Option<&str>, head: [f32; 3], tail: [f32; 3]) -> JointDeclaration {
+    JointDeclaration { name: name.to_owned(), parent: parent.map(str::to_owned), head, tail, up: [0.0, 0.0, 1.0], hinge: None }
+}
+
+fn joint_record(name: &str, parent: Option<&str>, head: [f32; 3], tail: [f32; 3]) -> JointRecord {
+    JointRecord { name: name.to_owned(), parent: parent.map(str::to_owned), head, tail, up: [0.0, 0.0, 1.0], role: JointRole::Deform, hinge: None }
+}
+
+fn uniform_weights(document: &str, definition: u32, joint: u32) -> Vec<WeightedVertex> {
+    vertices_typed(document, definition)
+        .expect("vertices")
+        .vertices
+        .into_iter()
+        .map(|vertex| WeightedVertex {
+            vertex: VertexId(vertex.id),
+            influences: vec![open3d::command::Influence { joint, weight: 1.0 }],
+        })
+        .collect()
+}
+
+fn preview(result: &CommandResult) -> &MeshSummary {
+    use CommandResult::{
+        AddBezierTube, AddBoxy, AddEllipsoid, AddMesh, AddProfileGrid, AddStrand, AddTube, AutoWeights, Bevel, Bridge, ClearUvs,
+        ClearWeights, DeleteVertices, Extrude, GroupFaces, Inset, Loft, MarkSeams, Mirror, ModifierAdd, ModifierApply, ModifierRemove,
+        ModifierReorder, ModifierUpdate, MorphAdd, MorphFieldAdd, MorphRemove, MorphRotateAdd, MorphWeight, MoveVertices, PaintWeights,
+        SculptField, SetUvs, SetWeights, SmoothVertices, Sweep, Unwrap, Weld,
+    };
+    match result {
+        AddBoxy(r) => &r.preview,
+        AddMesh(r) => &r.preview,
+        Loft(r) => &r.preview,
+        Sweep(r) => &r.preview,
+        AddTube(r) => &r.preview,
+        AddProfileGrid(r) => &r.preview,
+        AddEllipsoid(r) => &r.preview,
+        AddStrand(r) => &r.preview,
+        Bridge(r) => &r.preview,
+        ClearUvs(r) => &r.preview,
+        Mirror(r) => &r.preview,
+        Weld(r) => &r.preview,
+        AddBezierTube(r) => &r.preview,
+        MarkSeams(r) => &r.preview,
+        Unwrap(r) => &r.preview,
+        SetUvs(r) => &r.preview,
+        SetWeights(r) => &r.preview,
+        ClearWeights(r) => &r.preview,
+        PaintWeights(r) => &r.preview,
+        MorphAdd(r) => &r.preview,
+        MorphWeight(r) => &r.preview,
+        MorphRemove(r) => &r.preview,
+        ModifierAdd(r) => &r.preview,
+        ModifierRemove(r) => &r.preview,
+        ModifierUpdate(r) => &r.preview,
+        ModifierReorder(r) => &r.preview,
+        ModifierApply(r) => &r.preview,
+        Extrude(r) => &r.preview,
+        Inset(r) => &r.preview,
+        GroupFaces(r) => &r.preview,
+        Bevel(r) => &r.preview,
+        MoveVertices(r) => &r.preview,
+        SmoothVertices(r) => &r.preview,
+        DeleteVertices(r) => &r.preview,
+        SculptField(r) => &r.preview,
+        MorphFieldAdd(r) => &r.preview,
+        MorphRotateAdd(r) => &r.preview,
+        AutoWeights(r) => &r.preview,
+        _ => panic!("result has no preview"),
+    }
+}
+
+fn pass_bytes(result: &RenderResult, name: &str) -> Vec<u8> {
+    result
+        .passes
+        .iter()
+        .find(|pass| pass_name(pass.pass) == name)
+        .map_or_else(|| panic!("no {name} pass"), |pass| pass.png.clone())
+}
+
+fn glb_header(glb: &[u8]) -> Value {
+    assert_eq!(&glb[0..4], b"glTF");
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().expect("length")) as usize;
+    serde_json::from_slice(&glb[20..20 + json_len]).expect("glTF json")
 }
 
 #[test]
 fn a_crate_placed_twice_keeps_one_definition_and_two_placements() {
     let document = boxed();
-    let (document, results) = run(
-        &document,
-        r#"[
-            {"kind":"place","name":"crate-a","definition":0},
-            {"kind":"place","name":"crate-b","definition":0,"transform":{"translation":[300,0,0]}}
-        ]"#,
-    );
-    assert_eq!(results[1]["worldBounds"]["min"][0].as_f64(), Some(250.0));
-    assert_eq!(results[1]["worldBounds"]["max"][0].as_f64(), Some(350.0));
-    let counts = counts(&document);
-    assert_eq!(counts["definitions"].as_u64(), Some(1), "both placements draw one definition");
-    assert_eq!(counts["objects"].as_u64(), Some(2));
-    assert_eq!(counts["vertices"].as_u64(), Some(8), "the eight vertices are authored once");
+    let applied = run(&document, &[place("crate-a", 0), placed_at("crate-b", 0, [300.0, 0.0, 0.0])]);
+    let CommandResult::Place(second) = &applied.results[1]
+    else {
+        panic!("place result");
+    };
+    let bounds = second.world_bounds.expect("world bounds");
+    assert_eq!(bounds.min[0], 250.0);
+    assert_eq!(bounds.max[0], 350.0);
+    let counts = summary(&applied.document).counts;
+    assert_eq!(counts.definitions, 1, "both placements draw one definition");
+    assert_eq!(counts.objects, 2);
+    assert_eq!(counts.vertices, 8, "the eight vertices are authored once");
 }
 
 #[test]
 fn raising_the_shared_definition_reaches_every_placement() {
     let document = boxed();
-    let (document, _) = run(
-        &document,
-        r#"[
-            {"kind":"place","name":"crate-a","definition":0},
-            {"kind":"place","name":"crate-b","definition":0,"transform":{"translation":[300,0,0]}}
-        ]"#,
-    );
+    let placed = run(&document, &[place("crate-a", 0), placed_at("crate-b", 0, [300.0, 0.0, 0.0])]);
     // Lift the +Y face by 40 mm: the edit belongs to the definition.
-    let (document, results) = run(&document, r#"[{"kind":"extrude","definition":0,"point":[0,50,0],"distance":40}]"#);
-    assert_eq!(results[0]["preview"]["bounds"]["max"][1].as_f64(), Some(90.0));
-    let summary: Value = serde_json::from_str(&summary(&document).expect("a summary")).expect("json");
-    for object in summary["objects"].as_array().expect("objects") {
-        assert_eq!(object["worldBounds"]["max"][1].as_f64(), Some(90.0), "{object}");
+    let applied = run(
+        &placed.document,
+        &[Command::Extrude { definition: 0, point: [0.0, 50.0, 0.0], distance: 40.0, tolerance: None }],
+    );
+    let CommandResult::Extrude(result) = &applied.results[0]
+    else {
+        panic!("extrude result");
+    };
+    assert_eq!(result.preview.bounds.max[1], 90.0);
+    let report = summary(&applied.document);
+    for object in &report.objects {
+        assert_eq!(object.world_bounds.expect("bounds").max[1], 90.0, "{}", object.name);
     }
 }
 
 #[test]
 fn moving_one_placement_leaves_the_other_alone() {
     let document = boxed();
-    let (document, _) = run(
-        &document,
-        r#"[
-            {"kind":"place","name":"crate-a","definition":0},
-            {"kind":"place","name":"crate-b","definition":0,"transform":{"translation":[300,0,0]}}
-        ]"#,
+    let placed = run(&document, &[place("crate-a", 0), placed_at("crate-b", 0, [300.0, 0.0, 0.0])]);
+    let before = summary(&placed.document).objects[1].world_bounds;
+    let moved = run(
+        &placed.document,
+        &[Command::TransformObject {
+            object: 0,
+            transform: Trs { translation: [0.0, 0.0, 150.0], ..Trs::default() },
+        }],
     );
-    let before: Value = serde_json::from_str(&summary(&document).expect("a summary")).expect("json");
-    let untouched = before["objects"][1]["worldBounds"].clone();
-    let (document, results) = run(&document, r#"[{"kind":"transform-object","object":0,"transform":{"translation":[0,0,150]}}]"#);
-    assert_eq!(results[0]["worldBounds"]["min"][2].as_f64(), Some(100.0));
-    let after: Value = serde_json::from_str(&summary(&document).expect("a summary")).expect("json");
-    assert_eq!(after["objects"][1]["worldBounds"], untouched, "the untouched placement is bit-identical");
+    let CommandResult::TransformObject(result) = &moved.results[0]
+    else {
+        panic!("transform result");
+    };
+    assert_eq!(result.world_bounds.expect("bounds").min[2], 100.0);
+    let after = summary(&moved.document);
+    assert_eq!(after.objects[1].world_bounds, before, "the untouched placement is bit-identical");
 }
 
 #[test]
 fn a_hinged_placement_lands_on_hand_computed_bounds() {
     let document = boxed();
     // Hinge along the edge through (0, -50, 50) and swing 90 degrees about +X.
-    let (_document, results) = run(
+    let applied = run(
         &document,
-        r#"[{"kind":"place","name":"lid","definition":0,"transform":{
-            "translation":[0,0,0],
-            "rotation":[0.70710677,0,0,0.70710677],
-            "pivot":[0,-50,50]
-        }}]"#,
+        &[Command::Place {
+            name: "lid".into(),
+            definition: 0,
+            transform: Trs {
+                translation: [0.0, 0.0, 0.0],
+                rotation: [0.707_106_77, 0.0, 0.0, 0.707_106_77],
+                scale: [1.0; 3],
+                pivot: [0.0, -50.0, 50.0],
+            },
+        }],
     );
-    let bounds = &results[0]["worldBounds"];
-    assert!(near(&bounds["min"][1], -50.0, 1e-3), "{bounds}");
-    assert!(near(&bounds["max"][1], 50.0, 1e-3), "the lid stands upright: {bounds}");
-    assert!(near(&bounds["min"][2], 50.0, 1e-3), "it stops on the hinge plane: {bounds}");
-    assert!(near(&bounds["max"][2], 150.0, 1e-3), "it rises 100 mm: {bounds}");
-    assert!(near(&bounds["min"][0], -50.0, 1e-3), "the hinge keeps its own span: {bounds}");
+    let CommandResult::Place(result) = &applied.results[0]
+    else {
+        panic!("place result");
+    };
+    let bounds = result.world_bounds.expect("world bounds");
+    assert!(near(bounds.min[1], -50.0, 1e-3), "{bounds:?}");
+    assert!(near(bounds.max[1], 50.0, 1e-3), "the lid stands upright: {bounds:?}");
+    assert!(near(bounds.min[2], 50.0, 1e-3), "it stops on the hinge plane: {bounds:?}");
+    assert!(near(bounds.max[2], 150.0, 1e-3), "it rises 100 mm: {bounds:?}");
+    assert!(near(bounds.min[0], -50.0, 1e-3), "the hinge keeps its own span: {bounds:?}");
 }
 
 #[test]
@@ -145,14 +258,8 @@ fn obj_export_writes_millimetres_with_stable_vertex_order() {
 #[test]
 fn a_merged_export_bakes_each_placement_into_its_own_copy() {
     let document = boxed();
-    let (document, _) = run(
-        &document,
-        r#"[
-            {"kind":"place","name":"crate-a","definition":0},
-            {"kind":"place","name":"crate-b","definition":0,"transform":{"translation":[300,0,0]}}
-        ]"#,
-    );
-    let obj = export_obj_typed(&document, &ExportObjRequest::default()).expect("an export");
+    let placed = run(&document, &[place("crate-a", 0), placed_at("crate-b", 0, [300.0, 0.0, 0.0])]);
+    let obj = export_obj_typed(&placed.document, &ExportObjRequest::default()).expect("an export");
     assert_eq!(obj.lines().filter(|line| line.starts_with("v ")).count(), 16);
     assert!(obj.contains("v 350.000000"), "the far placement is baked in: {obj}");
 }
@@ -160,10 +267,17 @@ fn a_merged_export_bakes_each_placement_into_its_own_copy() {
 #[test]
 fn a_material_slot_reaches_the_export_as_a_usemtl_group() {
     let document = boxed();
-    let (document, results) = run(&document, r##"[{"kind":"add-material","name":"brass","color":"#cc9933"}]"##);
-    assert_eq!(results[0]["slot"].as_u64(), Some(1), "the neutral slot keeps index zero");
-    let (document, _) = run(&document, r#"[{"kind":"assign-material","definition":0,"point":[0,50,0],"slot":1}]"#);
-    let obj = export_obj_typed(&document, &ExportObjRequest { definition: Some(0), ..ExportObjRequest::default() })
+    let added = run(&document, &[material("brass", "#cc9933")]);
+    let CommandResult::AddMaterial(slot) = &added.results[0]
+    else {
+        panic!("material result");
+    };
+    assert_eq!(slot.slot, 1, "the neutral slot keeps index zero");
+    let assigned = run(
+        &added.document,
+        &[Command::AssignMaterial { definition: 0, point: Some([0.0, 50.0, 0.0]), by: None, slot: 1, tolerance: None }],
+    );
+    let obj = export_obj_typed(&assigned.document, &ExportObjRequest { definition: Some(0), ..ExportObjRequest::default() })
         .expect("an export");
     assert!(obj.contains("usemtl brass"), "{obj}");
 }
@@ -174,9 +288,13 @@ fn ids_keep_growing_after_a_save_and_reload() {
     let saved: Value = serde_json::from_str(&document).expect("json");
     assert_eq!(saved["schema"].as_str(), Some("open-3d.doc/v0"));
     let reloaded = saved.to_string();
-    let (document, results) = run(&reloaded, r#"[{"kind":"add-boxy","name":"lid","size":[100,20,100]}]"#);
-    assert_eq!(results[0]["definition"].as_u64(), Some(1), "a re-opened document never reuses an id");
-    assert_eq!(counts(&document)["objects"].as_u64(), Some(0));
+    let applied = run(&reloaded, &[Command::AddBoxy { name: "lid".into(), size: [100.0, 20.0, 100.0] }]);
+    let CommandResult::AddBoxy(result) = &applied.results[0]
+    else {
+        panic!("boxy result");
+    };
+    assert_eq!(result.definition, 1, "a re-opened document never reuses an id");
+    assert_eq!(summary(&applied.document).counts.objects, 0);
 }
 
 #[test]
@@ -187,7 +305,7 @@ fn a_restored_document_claims_a_newer_revision_and_keeps_its_body() {
     assert_eq!(stamped["definitions"].as_array().map(Vec::len), Some(1), "the body is untouched");
     let error = stamp_typed(&document, 0).expect_err("a revision never moves backwards");
     assert_eq!(error.code(), "stale_revision");
-    let error = apply(&stamped.to_string(), r#"[{"kind":"add-boxy","name":"lid","size":[10,10,10]}]"#, Some(1)).expect_err("the old base is still stale");
+    let error = apply_commands(&stamped.to_string(), &[add_box("lid", 10.0)], Some(1)).expect_err("the old base is still stale");
     assert_eq!(error.code(), "stale_revision", "restoring content never revives an old base");
 }
 
@@ -195,44 +313,101 @@ fn a_restored_document_claims_a_newer_revision_and_keeps_its_body() {
 fn the_box_offers_its_six_sides_and_a_named_region_round_trips() {
     let document = boxed();
     // `+y` is the fifth face the box declares, and the only one facing up.
-    let (document, results) = run(&document, r#"[{"kind":"select-faces","definition":0,"by":{"kind":"group","name":"+y"}}]"#);
-    assert_eq!(results[0]["faces"][0].as_u64(), Some(4));
-    let summary: Value = serde_json::from_str(&summary(&document).expect("a summary")).expect("json");
-    assert_eq!(summary["previews"][0]["groups"].as_array().map(Vec::len), Some(6), "all six sides are named");
-
-    let (document, results) = run(&document, r#"[{"kind":"group-faces","definition":0,"name":"lid","by":{"kind":"ids","ids":[4]}}]"#);
-    assert_eq!(results[0]["name"].as_str(), Some("lid"));
-    assert!(
-        results[0]["preview"]["groups"].as_array().is_some_and(|groups| groups.iter().any(|name| name == "lid")),
-        "the preview lists the new region: {}",
-        results[0]["preview"]
+    let selected = run(
+        &document,
+        &[Command::SelectFaces { definition: 0, by: FaceSelection::Group { name: "+y".into() } }],
     );
+    let CommandResult::SelectFaces(result) = &selected.results[0]
+    else {
+        panic!("selection result");
+    };
+    assert_eq!(result.faces.first().copied(), Some(4));
+    assert_eq!(summary(&selected.document).previews[0].groups.len(), 6, "all six sides are named");
 
-    let (document, results) = run(&document, r#"[{"kind":"select-faces","definition":0,"by":{"kind":"bounds","min":[-60,40,-60],"max":[60,60,60]}}]"#);
-    assert_eq!(results[0]["faces"][0].as_u64(), Some(4), "a box around the top picks the top side");
-    let (document, results) = run(&document, r#"[{"kind":"select-faces","definition":0,"by":{"kind":"group","name":"lid"}}]"#);
-    assert_eq!(results[0]["faces"][0].as_u64(), Some(4), "the named region still points at the same face");
+    let grouped = run(
+        &selected.document,
+        &[Command::GroupFaces {
+            definition: 0,
+            name: "lid".into(),
+            by: FaceSelection::Ids { ids: vec![4] },
+        }],
+    );
+    let CommandResult::GroupFaces(result) = &grouped.results[0]
+    else {
+        panic!("group result");
+    };
+    assert_eq!(result.name, "lid");
+    assert!(result.preview.groups.iter().any(|name| name == "lid"), "the preview lists the new region");
 
-    let (document, results) = run(&document, r#"[{"kind":"ungroup-faces","definition":0,"name":"lid"}]"#);
-    assert_eq!(results[0]["removed"].as_bool(), Some(true));
-    let error = apply(&document, r#"[{"kind":"select-faces","definition":0,"by":{"kind":"group","name":"lid"}}]"#, None)
-        .expect_err("the name is gone");
+    let by_bounds = run(
+        &grouped.document,
+        &[Command::SelectFaces {
+            definition: 0,
+            by: FaceSelection::Bounds { min: [-60.0, 40.0, -60.0], max: [60.0, 60.0, 60.0] },
+        }],
+    );
+    let CommandResult::SelectFaces(result) = &by_bounds.results[0]
+    else {
+        panic!("selection result");
+    };
+    assert_eq!(result.faces.first().copied(), Some(4), "a box around the top picks the top side");
+    let by_name = run(
+        &by_bounds.document,
+        &[Command::SelectFaces { definition: 0, by: FaceSelection::Group { name: "lid".into() } }],
+    );
+    let CommandResult::SelectFaces(result) = &by_name.results[0]
+    else {
+        panic!("selection result");
+    };
+    assert_eq!(result.faces.first().copied(), Some(4), "the named region still points at the same face");
+
+    let ungrouped = run(&by_name.document, &[Command::UngroupFaces { definition: 0, name: "lid".into() }]);
+    let CommandResult::UngroupFaces(result) = &ungrouped.results[0]
+    else {
+        panic!("ungroup result");
+    };
+    assert!(result.removed);
+    let error = apply_commands(
+        &ungrouped.document,
+        &[Command::SelectFaces { definition: 0, by: FaceSelection::Group { name: "lid".into() } }],
+        None,
+    )
+    .expect_err("the name is gone");
     assert!(error.message.contains("no face group"), "{}", error.message);
 }
 
 #[test]
 fn a_rim_bevel_keeps_the_crate_closed_and_stays_inside_the_box() {
     let document = boxed();
-    let (document, results) = run(&document, r#"[{"kind":"bevel","definition":0,"width":5,"edgesOf":{"kind":"group","name":"+y"}}]"#);
-    assert_eq!(results[0]["edges"].as_u64(), Some(4), "the top rim has four edges");
-    assert_eq!(results[0]["preview"]["faces"].as_u64(), Some(10), "six faces and four strips");
-    assert_eq!(results[0]["preview"]["bounds"]["max"][1].as_f64(), Some(50.0), "a chamfer never grows the box");
-    let report = diagnose_typed(&document, &DiagnoseOptions::default()).expect("a diagnosis");
+    let applied = run(
+        &document,
+        &[Command::Bevel {
+            definition: 0,
+            width: 5.0,
+            segments: 1,
+            edges: None,
+            edges_of: Some(FaceSelection::Group { name: "+y".into() }),
+        }],
+    );
+    let CommandResult::Bevel(result) = &applied.results[0]
+    else {
+        panic!("bevel result");
+    };
+    assert_eq!(result.edges, 4, "the top rim has four edges");
+    assert_eq!(result.preview.faces, 10, "six faces and four strips");
+    assert_eq!(result.preview.bounds.max[1], 50.0, "a chamfer never grows the box");
+    let report = diagnose_typed(&applied.document, &DiagnoseOptions::default()).expect("a diagnosis");
     assert!(report.closed, "{report:?}");
 
-    let error = apply(
-        &document,
-        r#"[{"kind":"bevel","definition":0,"width":2,"segments":2,"edgesOf":{"kind":"group","name":"+y"}}]"#,
+    let error = apply_commands(
+        &applied.document,
+        &[Command::Bevel {
+            definition: 0,
+            width: 2.0,
+            segments: 2,
+            edges: None,
+            edges_of: Some(FaceSelection::Group { name: "+y".into() }),
+        }],
         None,
     )
     .expect_err("a rounded bevel is not implemented");
@@ -245,26 +420,46 @@ fn a_hinge_swing_matches_the_hand_computed_world_point() {
     // D1's hinge: the axis sits at the object origin, the lid's front edge is
     // 200 mm along +Z, and a -90 degree turn about +X lands it at (0, 200, 0).
     let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
-    let (document, placed) = run(
+    let placed = run(
         &document,
-        &format!(
-            r#"[{{"kind":"place","name":"flat","definition":0}},{{"kind":"place","name":"lid","definition":0,"transform":{{"rotation":[{},0,0,{}]}}}}]"#,
-            -sin, cos
-        ),
+        &[
+            place("flat", 0),
+            Command::Place {
+                name: "lid".into(),
+                definition: 0,
+                transform: Trs { rotation: [-sin, 0.0, 0.0, cos], ..Trs::default() },
+            },
+        ],
     );
-    let flat = placed[0]["object"].as_u64().expect("the first placement answers its object") as u32;
-    let lid = placed[1]["object"].as_u64().expect("the second placement answers its object") as u32;
-    assert_eq!((flat, lid), (0, 1), "the box added no object, so the placements take the first two ids");
-    let (_, results) = run(&document, &format!(r#"[{{"kind":"world-point","object":{lid},"point":[0,0,200]}}]"#));
-    let point = &results[0]["point"];
-    assert!(near(&point[0], 0.0, 1e-3), "{point}");
-    assert!(near(&point[1], 200.0, 1e-3), "the front edge swings up: {point}");
-    assert!(near(&point[2], 0.0, 1e-3), "{point}");
+    let CommandResult::Place(flat) = &placed.results[0]
+    else {
+        panic!("place result");
+    };
+    let CommandResult::Place(lid) = &placed.results[1]
+    else {
+        panic!("place result");
+    };
+    assert_eq!((flat.object, lid.object), (0, 1), "the box added no object, so the placements take the first two ids");
+    let posed = run(&placed.document, &[Command::WorldPoint { object: lid.object, point: [0.0, 0.0, 200.0] }]);
+    let CommandResult::WorldPoint(point) = &posed.results[0]
+    else {
+        panic!("world-point result");
+    };
+    assert!(near(point.point[0], 0.0, 1e-3), "{:?}", point.point);
+    assert!(near(point.point[1], 200.0, 1e-3), "the front edge swings up: {:?}", point.point);
+    assert!(near(point.point[2], 0.0, 1e-3), "{:?}", point.point);
     // A hinge is a placement, not a definition edit: the flat copy under it stays put.
-    let (_, still) = run(&document, &format!(r#"[{{"kind":"world-point","object":{flat},"point":[0,0,200]}}]"#));
-    let origin = &still[0]["point"];
-    assert!(near(&origin[1], 0.0, 1e-3) && near(&origin[2], 200.0, 1e-3), "the unrotated placement does not move: {origin}");
-    let error = apply(&document, r#"[{"kind":"world-point","object":9,"point":[0,0,200]}]"#, None)
+    let still = run(&placed.document, &[Command::WorldPoint { object: flat.object, point: [0.0, 0.0, 200.0] }]);
+    let CommandResult::WorldPoint(origin) = &still.results[0]
+    else {
+        panic!("world-point result");
+    };
+    assert!(
+        near(origin.point[1], 0.0, 1e-3) && near(origin.point[2], 200.0, 1e-3),
+        "the unrotated placement does not move: {:?}",
+        origin.point
+    );
+    let error = apply_commands(&placed.document, &[Command::WorldPoint { object: 9, point: [0.0, 0.0, 200.0] }], None)
         .expect_err("an object that does not exist is refused");
     assert!(error.message.contains("no object 9"), "{}", error.message);
 }
@@ -272,7 +467,12 @@ fn a_hinge_swing_matches_the_hand_computed_world_point() {
 #[test]
 fn a_refused_command_names_the_command_index() {
     let document = boxed();
-    let error = apply(&document, r#"[{"kind":"extrude","definition":0,"point":[0,900,0],"distance":5}]"#, None).expect_err("no such face");
+    let error = apply_commands(
+        &document,
+        &[Command::Extrude { definition: 0, point: [0.0, 900.0, 0.0], distance: 5.0, tolerance: None }],
+        None,
+    )
+    .expect_err("no such face");
     assert_eq!(error.code(), "invalid_input");
     assert!(error.message.contains("900"), "{}", error.message);
     assert!(error.context().iter().any(|(key, _)| *key == "command"), "{:?}", error.context());
@@ -281,111 +481,142 @@ fn a_refused_command_names_the_command_index() {
 #[test]
 fn an_edit_based_on_an_old_revision_is_refused_whole() {
     let document = boxed();
-    let revision = serde_json::from_str::<Value>(&document).expect("json")["revision"].as_u64().expect("revision");
+    let revision = summary(&document).revision;
     assert_eq!(revision, 1, "the box batch already moved the revision");
-    let error = apply(&document, r#"[{"kind":"add-boxy","name":"lid","size":[10,10,10]}]"#, Some(0)).expect_err("stale base");
+    let error = apply_commands(&document, &[add_box("lid", 10.0)], Some(0)).expect_err("stale base");
     assert_eq!(error.code(), "stale_revision");
     assert!(error.message.contains("revision 1"), "the message names the current revision: {}", error.message);
 
-    let accepted: Value =
-        serde_json::from_str(&apply(&document, r#"[{"kind":"add-boxy","name":"lid","size":[10,10,10]}]"#, Some(1)).expect("current base"))
-            .expect("json");
-    assert_eq!(accepted["revision"].as_u64(), Some(2), "an accepted batch moves the revision once");
-    assert_eq!(accepted["document"]["revision"].as_u64(), Some(2), "the document carries the revision it was saved at");
-    assert_eq!(counts(&accepted["document"].to_string())["definitions"].as_u64(), Some(2));
+    let accepted = apply_commands(&document, &[add_box("lid", 10.0)], Some(1)).expect("current base");
+    assert_eq!(accepted.revision, 2, "an accepted batch moves the revision once");
+    assert_eq!(summary(&accepted.document).revision, 2, "the document carries the revision it was saved at");
+    assert_eq!(summary(&accepted.document).counts.definitions, 2);
 }
 
 /// A rigged crate (object 0) with a shape key plus an unskinned prop (object 1)
 /// and one clip that moves every channel.
 fn staged_document() -> String {
     let document = boxed();
-    let (document, _) = run(
+    let weights = uniform_weights(&document, 0, 0);
+    let clip = ClipDeclaration {
+        name: "mix".into(),
+        length: 8,
+        loop_mode: LoopMode::Once,
+        window: Some(TimeWindow::once(10, 8)),
+        tracks: vec![RotationTrack {
+            joint: "root".into(),
+            keys: vec![
+                RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: Default::default(), curve: None },
+                RotationKey { at: 8, axis: [0.0, 0.0, 1.0], degrees: 90.0, ease: Default::default(), curve: None },
+            ],
+        }],
+        translations: vec![TranslationTrack {
+            joint: "root".into(),
+            keys: vec![
+                TranslationKey { at: 0, offset: [0.0, 0.0, 0.0], ease: Default::default(), curve: None },
+                TranslationKey { at: 8, offset: [0.0, 0.0, 80.0], ease: Default::default(), curve: None },
+            ],
+        }],
+        objects: vec![ObjectTrack {
+            object: "prop".into(),
+            keys: vec![
+                ObjectKey { at: 0, offset: [0.0, 0.0, 0.0], ease: Default::default(), curve: None },
+                ObjectKey { at: 8, offset: [20.0, 0.0, 0.0], ease: Default::default(), curve: None },
+            ],
+        }],
+        morphs: vec![MorphTrack {
+            definition: 0,
+            morph: "lift".into(),
+            keys: vec![
+                WeightKey { at: 0, weight: 0.0, ease: Default::default(), curve: None },
+                WeightKey { at: 8, weight: 1.0, ease: Default::default(), curve: None },
+            ],
+        }],
+    };
+    run(
         &document,
-        r#"[
-            {"kind":"place","name":"part","definition":0},
-            {"kind":"add-boxy","name":"prop","size":[20,20,20]},
-            {"kind":"place","name":"prop","definition":1,"transform":{"translation":[300,0,0]}},
-            {"kind":"skeleton-set","joints":[{"name":"root","head":[0,0,0],"tail":[0,100,0],"up":[0,0,1]}]},
-            {"kind":"set-weights","definition":0,"weights":[
-                {"vertex":0,"influences":[{"joint":0,"weight":1}]},
-                {"vertex":1,"influences":[{"joint":0,"weight":1}]},
-                {"vertex":2,"influences":[{"joint":0,"weight":1}]},
-                {"vertex":3,"influences":[{"joint":0,"weight":1}]},
-                {"vertex":4,"influences":[{"joint":0,"weight":1}]},
-                {"vertex":5,"influences":[{"joint":0,"weight":1}]},
-                {"vertex":6,"influences":[{"joint":0,"weight":1}]},
-                {"vertex":7,"influences":[{"joint":0,"weight":1}]}
-            ]},
-            {"kind":"morph-add","definition":0,"morph":{"name":"lift","weight":0,"offsets":[
-                {"vertex":4,"offset":[0,10,0]},{"vertex":5,"offset":[0,10,0]},
-                {"vertex":6,"offset":[0,10,0]},{"vertex":7,"offset":[0,10,0]}
-            ]}},
-            {"kind":"clip-add","clip":{
-                "name":"mix","length":8,"loopMode":"once","window":{"start":10,"len":8,"loopMode":"once"},
-                "tracks":[{"joint":"root","keys":[
-                    {"at":0,"axis":[0,0,1],"degrees":0},{"at":8,"axis":[0,0,1],"degrees":90}
-                ]}],
-                "translations":[{"joint":"root","keys":[
-                    {"at":0,"offset":[0,0,0]},{"at":8,"offset":[0,0,80]}
-                ]}],
-                "objects":[{"object":"prop","keys":[
-                    {"at":0,"offset":[0,0,0]},{"at":8,"offset":[20,0,0]}
-                ]}],
-                "morphs":[{"definition":0,"morph":"lift","keys":[
-                    {"at":0,"weight":0},{"at":8,"weight":1}
-                ]}]
-            }}
-        ]"#,
-    );
-    document
+        &[
+            place("part", 0),
+            Command::AddBoxy { name: "prop".into(), size: [20.0, 20.0, 20.0] },
+            placed_at("prop", 1, [300.0, 0.0, 0.0]),
+            Command::SkeletonSet { joints: vec![joint_record("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0])] },
+            Command::SetWeights { definition: 0, weights },
+            Command::MorphAdd {
+                definition: 0,
+                morph: Morph {
+                    name: "lift".into(),
+                    weight: 0.0,
+                    offsets: vec![
+                        VertexOffset { vertex: VertexId(4), offset: [0.0, 10.0, 0.0] },
+                        VertexOffset { vertex: VertexId(5), offset: [0.0, 10.0, 0.0] },
+                        VertexOffset { vertex: VertexId(6), offset: [0.0, 10.0, 0.0] },
+                        VertexOffset { vertex: VertexId(7), offset: [0.0, 10.0, 0.0] },
+                    ],
+                },
+            },
+            Command::ClipAdd { clip },
+        ],
+    )
+    .document
 }
 
 #[test]
 fn a_stored_clip_evaluates_rotation_translation_morph_and_placement() {
     let document = staged_document();
-    let revision = serde_json::from_str::<Value>(&document).expect("json")["revision"].as_u64().expect("revision");
-    let report: Value =
-        serde_json::from_str(&evaluate(&document, r#"{"clip":{"name":"mix","frame":14},"fps":24}"#).expect("an evaluation")).expect("json");
-    assert_eq!(report["revision"].as_u64(), Some(revision), "an evaluation never edits the document");
-    assert_eq!(report["frame"].as_f64(), Some(14.0));
-    assert_eq!(report["fps"].as_f64(), Some(24.0));
-    assert!(near(&report["timeSeconds"], 14.0 / 24.0, 1e-5));
-    let joint = &report["joints"][0];
-    assert_eq!(joint["name"].as_str(), Some("root"));
-    // Window frame 14 is local frame 4: 45 degrees, 40 mm up, half morph, 10 mm slide.
-    assert!(near(&joint["rotation"][2], (std::f32::consts::FRAC_PI_8).sin() as f64, 1e-5), "{joint}");
-    assert!(near(&joint["rotation"][3], (std::f32::consts::FRAC_PI_8).cos() as f64, 1e-5));
-    assert!(near(&joint["translation"][2], 40.0, 1e-4), "{joint}");
-    assert!(near(&joint["head"][2], 40.0, 1e-4), "the translation lifts the joint: {joint}");
-    assert!(near(&joint["tail"][0], -70.710_68, 1e-3) && near(&joint["tail"][1], 70.710_68, 1e-3), "{joint}");
-    let morph = &report["morphs"][0];
-    assert_eq!(morph["definition"].as_u64(), Some(0));
-    assert_eq!(morph["morph"].as_str(), Some("lift"));
-    assert!(near(&morph["weight"], 0.5, 1e-5), "{morph}");
-    let prop = report["objects"].as_array().expect("objects").iter().find(|entry| entry["name"] == "prop").expect("prop");
-    assert_eq!(prop["id"].as_u64(), Some(1));
-    assert_eq!(prop["sourceDefinition"].as_u64(), Some(1));
-    assert!(near(&prop["offset"][0], 10.0, 1e-5), "{prop}");
-    assert!(near(&prop["transform"][12], 310.0, 1e-4), "placement transform carries the offset: {prop}");
-    let part = report["objects"].as_array().expect("objects").iter().find(|entry| entry["name"] == "part").expect("part");
-    assert_eq!(part["id"].as_u64(), Some(0));
-    let corner = part["vertices"].as_array().expect("vertices").iter().find(|vertex| vertex["id"] == 0).expect("vertex 0");
-    // Local (-50,-50,-50), turned 45 degrees about +Z, lifted 40 mm.
-    assert!(near(&corner["position"][0], 0.0, 1e-3), "{corner}");
-    assert!(near(&corner["position"][1], -70.710_68, 1e-3), "{corner}");
-    assert!(near(&corner["position"][2], -10.0, 1e-3), "{corner}");
-    // A rest evaluation answers the same joints at rest and no morph override.
-    let rest: Value = serde_json::from_str(&evaluate(&document, "{}").expect("a rest evaluation")).expect("json");
-    assert_eq!(rest["frame"], Value::Null);
-    assert_eq!(rest["joints"].as_array().map(Vec::len), Some(1));
-    assert_eq!(rest["joints"][0]["translation"], serde_json::json!([0.0, 0.0, 0.0]));
-    assert!(near(&rest["morphs"][0]["weight"], 0.0, 1e-6));
-    // Errors name the problem instead of clamping or dropping channels.
-    let outside = evaluate(&document, r#"{"clip":{"name":"mix","frame":9}}"#).expect_err("before the window");
-    assert!(outside.message.contains("outside the window"), "{}", outside.message);
-    let both = evaluate(
+    let revision = summary(&document).revision;
+    let report = evaluate_typed(
         &document,
-        r#"{"clip":{"name":"mix","frame":14},"pose":{"joints":[],"rotations":[]}}"#,
+        &EvaluateOptions { pose: None, clip: Some(RenderClip { name: "mix".into(), frame: 14.0 }), fps: Some(24.0) },
+    )
+    .expect("an evaluation");
+    assert_eq!(report.revision, revision, "an evaluation never edits the document");
+    assert_eq!(report.frame, Some(14.0));
+    assert_eq!(report.fps, 24.0);
+    assert!(near(report.time_seconds.expect("seconds"), 14.0 / 24.0, 1e-5));
+    let joint = &report.joints[0];
+    assert_eq!(joint.name, "root");
+    // Window frame 14 is local frame 4: 45 degrees, 40 mm up, half morph, 10 mm slide.
+    assert!(near(joint.rotation[2], (std::f32::consts::FRAC_PI_8).sin(), 1e-5), "{joint:?}");
+    assert!(near(joint.rotation[3], (std::f32::consts::FRAC_PI_8).cos(), 1e-5));
+    assert!(near(joint.translation[2], 40.0, 1e-4), "{joint:?}");
+    assert!(near(joint.head[2], 40.0, 1e-4), "the translation lifts the joint: {joint:?}");
+    assert!(near(joint.tail[0], -70.710_68, 1e-3) && near(joint.tail[1], 70.710_68, 1e-3), "{joint:?}");
+    let morph = &report.morphs[0];
+    assert_eq!(morph.definition, 0);
+    assert_eq!(morph.morph, "lift");
+    assert!(near(morph.weight, 0.5, 1e-5), "{morph:?}");
+    let prop = report.objects.iter().find(|entry| entry.name == "prop").expect("prop");
+    assert_eq!(prop.id, 1);
+    assert_eq!(prop.source_definition, 1);
+    assert!(near(prop.offset.expect("offset")[0], 10.0, 1e-5), "{prop:?}");
+    assert!(near(prop.transform.as_ref().expect("transform")[12], 310.0, 1e-4), "placement transform carries the offset: {prop:?}");
+    let part = report.objects.iter().find(|entry| entry.name == "part").expect("part");
+    assert_eq!(part.id, 0);
+    let corner = part.vertices.as_ref().expect("vertices").iter().find(|vertex| vertex.id == 0).expect("vertex 0");
+    // Local (-50,-50,-50), turned 45 degrees about +Z, lifted 40 mm.
+    assert!(near(corner.position[0], 0.0, 1e-3), "{corner:?}");
+    assert!(near(corner.position[1], -70.710_68, 1e-3), "{corner:?}");
+    assert!(near(corner.position[2], -10.0, 1e-3), "{corner:?}");
+    // A rest evaluation answers the same joints at rest and no morph override.
+    let rest = evaluate_typed(&document, &EvaluateOptions::default()).expect("a rest evaluation");
+    assert_eq!(rest.frame, None);
+    assert_eq!(rest.joints.len(), 1);
+    assert_eq!(rest.joints[0].translation, [0.0, 0.0, 0.0]);
+    assert!(near(rest.morphs[0].weight, 0.0, 1e-6));
+    // Errors name the problem instead of clamping or dropping channels.
+    let outside = evaluate_typed(
+        &document,
+        &EvaluateOptions { pose: None, clip: Some(RenderClip { name: "mix".into(), frame: 9.0 }), fps: None },
+    )
+    .expect_err("before the window");
+    assert!(outside.message.contains("outside the window"), "{}", outside.message);
+    let both = evaluate_typed(
+        &document,
+        &EvaluateOptions {
+            pose: Some(RenderPose::new(SkeletonDeclaration { joints: Vec::new(), rotations: Vec::new(), translations: Vec::new() })),
+            clip: Some(RenderClip { name: "mix".into(), frame: 14.0 }),
+            fps: None,
+        },
     )
     .expect_err("a pose and a clip are exclusive");
     assert!(both.message.contains("not both"), "{}", both.message);
@@ -394,82 +625,73 @@ fn a_stored_clip_evaluates_rotation_translation_morph_and_placement() {
 #[test]
 fn a_clip_render_applies_every_channel_and_matches_the_pose_entry() {
     let document = staged_document();
-    let camera = serde_json::json!({
-        "eye": [0, 0, 5000],
-        "target": [0, 0, 0],
-        "projection": { "kind": "orthographic", "verticalSize": 1000 }
-    });
-    let rest: Value = serde_json::from_str(
-        &render(&document, &serde_json::json!({ "camera": camera, "width": 48, "height": 48, "passes": ["clay"] }).to_string())
-            .expect("a rest render"),
-    )
-    .expect("json");
-    let posed: Value = serde_json::from_str(
-        &render(
-            &document,
-            &serde_json::json!({
-                "camera": camera, "width": 48, "height": 48, "passes": ["clay"],
-                "clip": { "name": "mix", "frame": 14 }
-            })
-            .to_string(),
-        )
-        .expect("a clip render"),
-    )
-    .expect("json");
-    assert_eq!(posed["revision"].as_u64(), rest["revision"].as_u64(), "a picture never edits the document");
-    assert!(posed["coveredPixels"].as_u64().unwrap_or(0) > 0);
-    assert_ne!(posed["images"]["clay"], rest["images"]["clay"], "every channel reaches the picture");
+    let camera = Camera::orthographic([0.0, 0.0, 5000.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1000.0).expect("a camera");
+    let request = |clip: Option<RenderClip>, pose: Option<RenderPose>| RenderRequest {
+        camera,
+        width: 48,
+        height: 48,
+        pose,
+        clip,
+        options: ReviewOptions { passes: vec![Pass::Clay], ..ReviewOptions::default() },
+    };
+    let rest = open3d::review::render_typed(&document, &request(None, None)).expect("a rest render");
+    let posed = open3d::review::render_typed(&document, &request(Some(RenderClip { name: "mix".into(), frame: 14.0 }), None))
+        .expect("a clip render");
+    assert_eq!(posed.revision, rest.revision, "a picture never edits the document");
+    assert!(posed.covered_pixels > 0);
+    assert_ne!(pass_bytes(&posed, "clay"), pass_bytes(&rest, "clay"), "every channel reaches the picture");
     // A rotation-only stored clip and the explicit pose entry reach one picture.
-    let (rotated, _) = run(
-        &document,
-        r#"[{"kind":"clip-add","clip":{"name":"wave","length":4,"loopMode":"once",
-            "window":{"start":10,"len":4,"loopMode":"once"},
-            "tracks":[{"joint":"root","keys":[
-                {"at":0,"axis":[0,0,1],"degrees":0},{"at":4,"axis":[0,0,1],"degrees":90}]}]}}]"#,
-    );
-    let by_clip: Value = serde_json::from_str(
-        &render(
-            &rotated,
-            &serde_json::json!({
-                "camera": camera, "width": 48, "height": 48, "passes": ["clay"],
-                "clip": { "name": "wave", "frame": 12 }
-            })
-            .to_string(),
-        )
-        .expect("a clip render"),
-    )
-    .expect("json");
-    let by_pose: Value = serde_json::from_str(
-        &render(
-            &rotated,
-            &serde_json::json!({
-                "camera": camera, "width": 48, "height": 48, "passes": ["clay"],
-                "pose": {
-                    "joints": [{"name":"root","head":[0,0,0],"tail":[0,100,0],"up":[0,0,1]}],
-                    "rotations": [{"joint":"root","axis":[0,0,1],"degrees":45}]
-                }
-            })
-            .to_string(),
-        )
-        .expect("a pose render"),
-    )
-    .expect("json");
-    assert_eq!(by_clip["images"]["clay"], by_pose["images"]["clay"], "clip and pose share one evaluation");
+    let wave = ClipDeclaration {
+        name: "wave".into(),
+        length: 4,
+        loop_mode: LoopMode::Once,
+        window: Some(TimeWindow::once(10, 4)),
+        tracks: vec![RotationTrack {
+            joint: "root".into(),
+            keys: vec![
+                RotationKey { at: 0, axis: [0.0, 0.0, 1.0], degrees: 0.0, ease: Default::default(), curve: None },
+                RotationKey { at: 4, axis: [0.0, 0.0, 1.0], degrees: 90.0, ease: Default::default(), curve: None },
+            ],
+        }],
+        translations: Vec::new(),
+        objects: Vec::new(),
+        morphs: Vec::new(),
+    };
+    let rotated = run(&document, &[Command::ClipAdd { clip: wave }]).document;
+    let by_clip = open3d::review::render_typed(&rotated, &request(Some(RenderClip { name: "wave".into(), frame: 12.0 }), None))
+        .expect("a clip render");
+    let pose = RenderPose::new(SkeletonDeclaration {
+        joints: vec![joint("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0])],
+        rotations: vec![RotationDeclaration { joint: "root".into(), axis: [0.0, 0.0, 1.0], degrees: 45.0 }],
+        translations: Vec::new(),
+    });
+    let by_pose = open3d::review::render_typed(&rotated, &request(None, Some(pose))).expect("a pose render");
+    assert_eq!(pass_bytes(&by_clip, "clay"), pass_bytes(&by_pose, "clay"), "clip and pose share one evaluation");
 }
 
 #[test]
 fn a_posed_view_keeps_material_slots_textures_and_object_ids() {
     let document = staged_document();
-    let (document, _) = run(
+    let applied = run(
         &document,
-        r##"[
-            {"kind":"add-material","name":"ember","color":"#c04040"},
-            {"kind":"assign-material","definition":1,"by":{"kind":"bounds","min":[-1e6,-1e6,-1e6],"max":[1e6,1e6,1e6]},"slot":1},
-            {"kind":"texture-add","name":"clay","data":"iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAFklEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC"},
-            {"kind":"texture-assign","slot":1,"texture":0}
-        ]"##,
+        &[
+            material("ember", "#c04040"),
+            Command::AssignMaterial {
+                definition: 1,
+                point: None,
+                by: Some(FaceSelection::Bounds { min: [-1e6, -1e6, -1e6], max: [1e6, 1e6, 1e6] }),
+                slot: 1,
+                tolerance: None,
+            },
+            Command::TextureAdd {
+                name: "clay".into(),
+                media_type: None,
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAFklEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC".into(),
+            },
+            Command::TextureAssign { slot: 1, texture: Some(0), usage: TextureUsage::Base },
+        ],
     );
-    let parsed = media_mesh::MeshDocument::from_json(&document).expect("a neutral document");
+    let parsed = media_mesh::MeshDocument::from_json(&applied.document).expect("a neutral document");
     let state = parsed.evaluate_clip("mix", 14.0).expect("a state");
     let view = parsed.evaluated_view(&state).expect("a posed view");
     assert_eq!(view.objects().len(), parsed.objects().iter().filter(|object| object.visible).count());
@@ -533,10 +755,7 @@ fn a_health_check_reports_rest_error_strain_and_anchor_slide() {
         &document,
         &CheckOptions {
             clip: Some(RenderClip { name: "mix".into(), frame: 14.0 }),
-            pose: Some(RenderPose {
-                skeleton: SkeletonDeclaration { joints: vec![], rotations: vec![], translations: vec![] },
-                clamp: true,
-            }),
+            pose: Some(RenderPose::new(SkeletonDeclaration { joints: vec![], rotations: vec![], translations: vec![] })),
             ..CheckOptions::default()
         }
     )
@@ -546,88 +765,113 @@ fn a_health_check_reports_rest_error_strain_and_anchor_slide() {
 #[test]
 fn a_placement_material_override_survives_summary_render_and_glb() {
     let document = boxed();
-    let (document, _) = run(
+    let placed = run(
         &document,
-        r##"[
-            {"kind":"place","name":"crate-a","definition":0},
-            {"kind":"place","name":"crate-b","definition":0,"transform":{"translation":[300,0,0]}},
-            {"kind":"add-material","name":"ember","color":"#ff0000"}
-        ]"##,
+        &[place("crate-a", 0), placed_at("crate-b", 0, [300.0, 0.0, 0.0]), material("ember", "#ff0000")],
+    )
+    .document;
+    let overridden = run(
+        &placed,
+        &[Command::OverrideMaterial { object: 1, slot: 0, material: Some(1) }],
     );
-    let (overridden, results) = run(&document, r#"[{"kind":"override-material","object":1,"slot":0,"material":1}]"#);
-    assert_eq!(results[0]["material"].as_u64(), Some(1));
-    let summary_json: Value = serde_json::from_str(&summary(&overridden).expect("summary")).expect("json");
-    assert_eq!(summary_json["objects"][0]["materialOverrides"], serde_json::json!([]));
-    assert_eq!(summary_json["objects"][1]["materialOverrides"], serde_json::json!([{"slot":0,"material":1}]));
-    let camera = serde_json::json!({
-        "eye": [150, 0, 5000], "target": [150, 0, 0],
-        "projection": { "kind": "orthographic", "verticalSize": 200 }
-    });
-    let with_override: Value = serde_json::from_str(
-        &render(&overridden, &serde_json::json!({ "camera": camera, "width": 128, "height": 64, "passes": ["material"] }).to_string())
-            .expect("a render"),
-    )
-    .expect("json");
-    let cleared = apply(&overridden, r#"[{"kind":"override-material","object":1,"slot":0}]"#, None).expect("clear");
-    let cleared: Value = serde_json::from_str(&cleared).expect("json");
-    let without: Value = serde_json::from_str(
-        &render(&cleared["document"].to_string(), &serde_json::json!({ "camera": camera, "width": 128, "height": 64, "passes": ["material"] }).to_string())
-            .expect("a render"),
-    )
-    .expect("json");
-    assert_ne!(with_override["images"]["material"], without["images"]["material"], "the override paints only one placement");
-    let glb: Value = serde_json::from_str(&export_glb(&overridden, "{}").expect("a glb")).expect("json");
-    let bytes = media_mesh::base64::decode(glb["glb"].as_str().expect("payload")).expect("decode");
-    let json_len = u32::from_le_bytes(bytes[12..16].try_into().expect("length")) as usize;
-    let header: Value = serde_json::from_slice(&bytes[20..20 + json_len]).expect("json chunk");
+    let CommandResult::OverrideMaterial(result) = &overridden.results[0]
+    else {
+        panic!("override result");
+    };
+    assert_eq!(result.material, Some(1));
+    let report = summary(&overridden.document);
+    assert!(report.objects[0].material_overrides.is_empty());
+    assert_eq!(report.objects[1].material_overrides.len(), 1);
+    assert_eq!((report.objects[1].material_overrides[0].slot, report.objects[1].material_overrides[0].material), (0, 1));
+    let camera = Camera::orthographic([150.0, 0.0, 5000.0], [150.0, 0.0, 0.0], [0.0, 1.0, 0.0], 200.0).expect("a camera");
+    let request = RenderRequest {
+        camera,
+        width: 128,
+        height: 64,
+        pose: None,
+        clip: None,
+        options: ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() },
+    };
+    let with_override = open3d::review::render_typed(&overridden.document, &request).expect("a render");
+    let cleared = run(&overridden.document, &[Command::OverrideMaterial { object: 1, slot: 0, material: None }]).document;
+    let without = open3d::review::render_typed(&cleared, &request).expect("a render");
+    assert_ne!(
+        pass_bytes(&with_override, "material"),
+        pass_bytes(&without, "material"),
+        "the override paints only one placement"
+    );
+    let exported = export_glb_typed(&overridden.document, &GlbOptions::default()).expect("a glb");
+    let header = glb_header(&exported.glb);
     assert_eq!(header["meshes"].as_array().map(Vec::len), Some(2), "the override gets a material variant mesh");
-    let error = apply(&overridden, r#"[{"kind":"override-material","object":1,"slot":0,"material":9}]"#, None).expect_err("no such slot");
+    let error = apply_commands(
+        &overridden.document,
+        &[Command::OverrideMaterial { object: 1, slot: 0, material: Some(9) }],
+        None,
+    )
+    .expect_err("no such slot");
     assert!(error.message.contains("material slot 9"), "{}", error.message);
 }
 
 #[test]
-fn typed_commands_run_the_same_batch_without_wire_text() {
+fn typed_commands_run_a_batch_and_keep_the_document_canonical() {
     let document = new_document().expect("an empty document");
-    let typed = apply_commands(
-        &document,
-        &[
-            Command::AddBoxy { name: "crate".into(), size: [100.0, 100.0, 100.0] },
-            Command::Place { name: "crate-a".into(), definition: 0, transform: Trs::default() },
-        ],
-        None,
-    )
-    .expect("a typed batch");
-    let wire: Value = serde_json::from_str(&apply(&document, r#"[{"kind":"add-boxy","name":"crate","size":[100,100,100]},{"kind":"place","name":"crate-a","definition":0}]"#, None).expect("a wire batch")).expect("json");
-    let wire_document = wire["document"].to_string();
-    assert_eq!(typed.revision, wire["revision"].as_u64().map(|value| value as u32).unwrap_or(0));
-    assert_eq!(typed.results, wire["results"].as_array().cloned().unwrap_or_default());
-    let typed_summary: Value = serde_json::from_str(&summary(&typed.document).expect("typed summary")).expect("json");
-    let wire_summary: Value = serde_json::from_str(&summary(&wire_document).expect("wire summary")).expect("json");
-    assert_eq!(typed_summary, wire_summary, "typed and wire batches produce the same document");
+    let typed = apply_commands(&document, &[add_box("crate", 100.0), place("crate-a", 0)], None).expect("a typed batch");
+    let CommandResult::AddBoxy(boxy) = &typed.results[0]
+    else {
+        panic!("boxy result");
+    };
+    assert_eq!(boxy.definition, 0);
+    assert_eq!(boxy.preview.faces, 6, "a box has six faces");
+    let CommandResult::Place(placed) = &typed.results[1]
+    else {
+        panic!("place result");
+    };
+    assert_eq!(placed.object, 0);
+    let reopened = summary(&typed.document);
+    assert_eq!((reopened.counts.definitions, reopened.counts.objects), (1, 1));
+    let same = apply_commands(&typed.document, &[], Some(typed.revision)).expect("an empty batch on the same base");
+    assert_eq!(same.revision, typed.revision + 1, "an accepted batch moves the revision once");
+    assert_eq!(summary(&same.document).counts.definitions, 1);
 }
 
 #[test]
 fn smoothing_a_fan_pulls_the_centre_towards_its_neighbors() {
     let document = new_document().expect("an empty document");
-    let (document, results) = run(
+    let applied = run(
         &document,
-        r#"[
-            {"kind":"add-mesh","name":"fan","positions":[[0,10,0],[-10,0,-10],[10,0,-10],[10,0,10],[-10,0,10]],"faces":[[0,1,2],[0,2,3],[0,3,4],[0,4,1]]},
-            {"kind":"smooth-vertices","definition":0,"vertices":[0],"strength":0.5,"iterations":2}
-        ]"#,
+        &[
+            Command::AddMesh {
+                name: "fan".into(),
+                positions: vec![[0.0, 10.0, 0.0], [-10.0, 0.0, -10.0], [10.0, 0.0, -10.0], [10.0, 0.0, 10.0], [-10.0, 0.0, 10.0]],
+                faces: vec![vec![0, 1, 2], vec![0, 2, 3], vec![0, 3, 4], vec![0, 4, 1]],
+            },
+            Command::SmoothVertices { definition: 0, vertices: vec![0], iterations: Some(2), strength: Some(0.5) },
+        ],
     );
-    assert_eq!(results[1]["smoothed"].as_u64(), Some(1));
-    assert_eq!(results[1]["iterations"].as_u64(), Some(2));
-    let answered = vertices_typed(&document, 0).expect("vertices");
+    let CommandResult::SmoothVertices(result) = &applied.results[1]
+    else {
+        panic!("smooth result");
+    };
+    assert_eq!(result.smoothed, 1);
+    assert_eq!(result.iterations, 2);
+    let answered = vertices_typed(&applied.document, 0).expect("vertices");
     let positions = &answered.vertices;
     assert_eq!(positions[0].id, 0);
     assert!((positions[0].position[1] - 2.5).abs() < 1e-4, "10 -> 5 -> 2.5");
     assert_eq!(positions[1].position, [-10.0, 0.0, -10.0], "other vertices stay put");
-    let error = apply(&document, r#"[{"kind":"smooth-vertices","definition":0,"vertices":[0],"strength":2.0}]"#, None)
-        .expect_err("strength above one is refused");
+    let error = apply_commands(
+        &applied.document,
+        &[Command::SmoothVertices { definition: 0, vertices: vec![0], iterations: None, strength: Some(2.0) }],
+        None,
+    )
+    .expect_err("strength above one is refused");
     assert!(error.message.contains("outside [0, 1]"), "{}", error.message);
-    let error = apply(&document, r#"[{"kind":"smooth-vertices","definition":0,"vertices":[99]}]"#, None)
-        .expect_err("a missing vertex is refused");
+    let error = apply_commands(
+        &applied.document,
+        &[Command::SmoothVertices { definition: 0, vertices: vec![99], iterations: None, strength: None }],
+        None,
+    )
+    .expect_err("a missing vertex is refused");
     assert!(error.message.contains("does not exist"), "{}", error.message);
 }
 
@@ -650,8 +894,12 @@ fn a_gaussian_shape_field_uses_the_standard_kernel_and_masks() {
     };
     let result =
         apply_commands(&document, &[add, Command::SculptField { definition: 0, fields: vec![field.clone()] }], None).expect("a field");
-    assert_eq!(result.results[1]["affected"].as_u64(), Some(3));
-    assert_eq!(result.results[1]["layers"][0]["affected"].as_u64(), Some(3));
+    let CommandResult::SculptField(sculpt) = &result.results[1]
+    else {
+        panic!("sculpt result");
+    };
+    assert_eq!(sculpt.affected, 3);
+    assert_eq!(sculpt.layers[0].affected, 3);
     let answered = vertices_typed(&result.document, 0).expect("vertices");
     let positions = &answered.vertices;
     assert!((positions[0].position[2] - 10.0).abs() < 1e-4, "centre peak is one");
@@ -664,7 +912,11 @@ fn a_gaussian_shape_field_uses_the_standard_kernel_and_masks() {
     };
     let masked = apply_commands(&result.document, &[Command::SculptField { definition: 0, fields: vec![masked] }], None)
         .expect("a masked field");
-    assert_eq!(masked.results[0]["affected"].as_u64(), Some(1), "only the vertex inside the box moves");
+    let CommandResult::SculptField(sculpt) = &masked.results[0]
+    else {
+        panic!("sculpt result");
+    };
+    assert_eq!(sculpt.affected, 1, "only the vertex inside the box moves");
 
     let morph = apply_commands(
         &result.document,
@@ -672,8 +924,12 @@ fn a_gaussian_shape_field_uses_the_standard_kernel_and_masks() {
         None,
     )
     .expect("a morph field");
-    assert_eq!(morph.results[0]["index"].as_u64(), Some(0));
-    assert_eq!(morph.results[0]["offsets"].as_u64(), Some(3), "threshold drops the far vertex");
+    let CommandResult::MorphFieldAdd(baked) = &morph.results[0]
+    else {
+        panic!("morph-field result");
+    };
+    assert_eq!(baked.index, 0);
+    assert_eq!(baked.offsets, 3, "threshold drops the far vertex");
 
     let bad = GaussianField { sigma: [0.0, 10.0, 10.0], ..field };
     let error = apply_commands(&result.document, &[Command::SculptField { definition: 0, fields: vec![bad] }], None)
@@ -706,9 +962,13 @@ fn a_rotation_morph_bakes_a_rigid_turn_into_a_shape_key() {
         None,
     )
     .expect("a rotation morph");
-    assert_eq!(result.results[1]["index"].as_u64(), Some(0));
-    assert_eq!(result.results[1]["offsets"].as_u64(), Some(2), "the pivot vertex stays put");
-    assert_eq!(result.results[1]["preview"]["morphs"].as_u64(), Some(1));
+    let CommandResult::MorphRotateAdd(baked) = &result.results[1]
+    else {
+        panic!("morph-rotate result");
+    };
+    assert_eq!(baked.index, 0);
+    assert_eq!(baked.offsets, 2, "the pivot vertex stays put");
+    assert_eq!(baked.preview.morphs, 1);
     let error = apply_commands(
         &result.document,
         &[Command::MorphRotateAdd {
@@ -780,15 +1040,18 @@ fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
         None,
     )
     .expect("procedural commands");
-    assert_eq!(result.results[0]["preview"]["vertices"].as_u64(), Some(18), "two octagons and two cap centres");
-    assert_eq!(result.results[1]["preview"]["vertices"].as_u64(), Some(146), "nine rings of sixteen and two poles");
-    assert_eq!(result.results[2]["preview"]["vertices"].as_u64(), Some(58));
-    assert_eq!(result.results[2]["preview"]["faces"].as_u64(), Some(64), "six bands of eight and two caps");
-    let samples = result.results[3]["samples"].as_array().expect("centreline samples");
-    assert_eq!(samples.len(), 5);
-    assert_eq!(samples[0], serde_json::json!([0.0, 0.0, 0.0]));
-    assert!((samples[2][0].as_f64().expect("x") - 2.5).abs() < 1e-4, "{samples:?}");
-    assert!((samples[2][1].as_f64().expect("y") - 3.75).abs() < 1e-4, "{samples:?}");
+    assert_eq!(preview(&result.results[0]).vertices, 18, "two octagons and two cap centres");
+    assert_eq!(preview(&result.results[1]).vertices, 146, "nine rings of sixteen and two poles");
+    assert_eq!(preview(&result.results[2]).vertices, 58);
+    assert_eq!(preview(&result.results[2]).faces, 64, "six bands of eight and two caps");
+    let CommandResult::AddBezierTube(tube) = &result.results[3]
+    else {
+        panic!("bezier tube result");
+    };
+    assert_eq!(tube.samples.len(), 5);
+    assert_eq!(tube.samples[0], [0.0, 0.0, 0.0]);
+    assert!((tube.samples[2][0] - 2.5).abs() < 1e-4, "{:?}", tube.samples);
+    assert!((tube.samples[2][1] - 3.75).abs() < 1e-4, "{:?}", tube.samples);
 
     let error = apply_commands(
         &document,
@@ -838,24 +1101,8 @@ fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
 fn auto_weights_bind_a_mesh_by_inverse_distance_with_diagnostics() {
     let document = new_document().expect("an empty document");
     let joints = vec![
-        JointRecord {
-            name: "root".into(),
-            parent: None,
-            head: [0.0, 0.0, 0.0],
-            tail: [0.0, 10.0, 0.0],
-            up: [0.0, 0.0, 1.0],
-            role: JointRole::Deform,
-            hinge: None,
-        },
-        JointRecord {
-            name: "tip".into(),
-            parent: Some("root".into()),
-            head: [0.0, 10.0, 0.0],
-            tail: [0.0, 20.0, 0.0],
-            up: [0.0, 0.0, 1.0],
-            role: JointRole::Deform,
-            hinge: None,
-        },
+        joint_record("root", None, [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]),
+        joint_record("tip", Some("root"), [0.0, 10.0, 0.0], [0.0, 20.0, 0.0]),
     ];
     let segments = vec![
         BoneSegment { joint: 0, head: [-120.0, 0.0, 0.0], tail: [-80.0, 0.0, 0.0] },
@@ -864,7 +1111,7 @@ fn auto_weights_bind_a_mesh_by_inverse_distance_with_diagnostics() {
     let result = apply_commands(
         &document,
         &[
-            Command::AddBoxy { name: "blob".into(), size: [100.0, 100.0, 100.0] },
+            add_box("blob", 100.0),
             Command::SkeletonSet { joints },
             Command::AutoWeights {
                 definition: 0,
@@ -880,11 +1127,15 @@ fn auto_weights_bind_a_mesh_by_inverse_distance_with_diagnostics() {
         None,
     )
     .expect("auto weights");
-    assert_eq!(result.results[2]["bound"].as_u64(), Some(8));
-    assert_eq!(result.results[2]["unbound"].as_array().map(Vec::len), Some(0));
-    assert_eq!(result.results[2]["locked"].as_u64(), Some(0));
-    assert_eq!(result.results[2]["preview"]["skinned"].as_bool(), Some(true));
-    assert_eq!(result.results[2]["preview"]["weightedVertices"].as_u64(), Some(8));
+    let CommandResult::AutoWeights(bound) = &result.results[2]
+    else {
+        panic!("auto-weights result");
+    };
+    assert_eq!(bound.bound, 8);
+    assert!(bound.unbound.is_empty());
+    assert_eq!(bound.locked, 0);
+    assert!(bound.preview.skinned);
+    assert_eq!(bound.preview.weighted_vertices, 8);
 
     let error = apply_commands(
         &result.document,
@@ -944,8 +1195,8 @@ fn a_profile_grid_command_samples_keys_and_caps_ends() {
         None,
     )
     .expect("a profile grid");
-    assert_eq!(result.results[0]["preview"]["vertices"].as_u64(), Some(5 * 8 + 2));
-    assert_eq!(result.results[0]["preview"]["faces"].as_u64(), Some(4 * 8 + 2 * 8));
+    assert_eq!(preview(&result.results[0]).vertices, 5 * 8 + 2);
+    assert_eq!(preview(&result.results[0]).faces, 4 * 8 + 2 * 8);
 
     let error = apply_commands(
         &document,
@@ -968,15 +1219,15 @@ fn a_profile_grid_command_samples_keys_and_caps_ends() {
 #[test]
 fn a_stored_clip_exports_as_a_valid_glb_animation() {
     let document = staged_document();
-    let answer: Value =
-        serde_json::from_str(&export_glb(&document, r#"{"clips":["mix"],"fps":24,"generator":"acceptance"}"#).expect("an export"))
-            .expect("json");
-    let bytes = media_mesh::base64::decode(answer["glb"].as_str().expect("glb text")).expect("base64");
-    assert_eq!(&bytes[0..4], b"glTF");
-    let json_len = u32::from_le_bytes(bytes[12..16].try_into().expect("length")) as usize;
-    let header: Value = serde_json::from_slice(&bytes[20..20 + json_len]).expect("glTF json");
+    let exported = export_glb_typed(
+        &document,
+        &GlbOptions { generator: Some("acceptance".into()), fps: 24.0, animations: Vec::new(), clips: vec!["mix".into()] },
+    )
+    .expect("an export");
+    let bytes = exported.glb;
+    let header = glb_header(&bytes);
     assert_eq!(header["asset"]["generator"], "acceptance");
-    assert_eq!(header["scenes"][0]["nodes"], serde_json::json!([0, 1, 2]), "root joint and two placements");
+    assert_eq!(header["scenes"][0]["nodes"], json!([0, 1, 2]), "root joint and two placements");
     let animation = &header["animations"][0];
     assert_eq!(animation["name"], "mix");
     let paths: Vec<&str> =
@@ -991,4 +1242,3 @@ fn a_stored_clip_exports_as_a_valid_glb_animation() {
         assert_eq!(view.get("target"), None, "animation input carries no buffer target");
     }
 }
-

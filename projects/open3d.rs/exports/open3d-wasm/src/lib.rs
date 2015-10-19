@@ -15,8 +15,8 @@
 use std::collections::HashMap;
 
 use open3d::command::{
-    Axis, BoneSegment, Command as CoreCommand, FaceSelection, FieldBasis, FieldMask, GaussianField, Hinge, Influence, JointRecord,
-    JointRole, Modifier, Morph, ProfileRow, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove, VertexOffset,
+    Axis, BoneSegment, Command as CoreCommand, CommandResult, FaceSelection, FieldBasis, FieldMask, GaussianField, Hinge, Influence,
+    JointRecord, JointRole, Modifier, Morph, ProfileRow, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove, VertexOffset,
     UvSample as CoreUvSample, WeightedVertex,
 };
 use open3d::{Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
@@ -157,7 +157,7 @@ struct ApplyAnswer {
     /// Canonical JSON text of the document after the batch.
     document: String,
     /// One answer per command, in command order.
-    results: Vec<doc::CommandValue>,
+    results: Vec<CommandResultDto>,
     /// Revision the new document was saved at.
     revision: u32,
     /// Everything the batch changed relative to the input document.
@@ -735,7 +735,7 @@ fn doc_apply(document: String, commands: Vec<CommandDto>, request: Option<ApplyR
     let result = doc::apply_commands(&document, &decoded, request.and_then(|request| request.base)).map_err(failure)?;
     Ok(ApplyAnswer {
         document: result.document,
-        results: result.results,
+        results: result.results.into_iter().map(command_result_dto).collect(),
         revision: result.revision,
         changes: change_set_dto(result.changes),
     })
@@ -1090,6 +1090,393 @@ fn compose_rigid(request: ComposeRigidRequestDto) -> Result<ComposeRigidResultDt
     };
     let result = rigid::compose(&typed).map_err(failure)?;
     Ok(ComposeRigidResultDto { frames: result.frames.into_iter().map(RigidFrameDto::from_core).collect() })
+}
+
+/// JavaScript projection of one typed command answer.
+#[derive(Default)]
+#[wasm_object]
+struct CommandResultDto {
+    kind: String,
+    definition: Option<u32>,
+    preview: Option<MeshSummaryDto>,
+    samples: Option<Vec<[f32; 3]>>,
+    seams: Option<usize>,
+    islands: Option<usize>,
+    #[js_name = "faces"]
+    faces_count: Option<usize>,
+    #[js_name = "faces"]
+    faces_list: Option<Vec<u32>>,
+    missing: Option<Vec<u32>>,
+    outside: Option<usize>,
+    flipped: Option<Vec<u32>>,
+    overlap_cells: Option<usize>,
+    resolution: Option<u32>,
+    corners: Option<usize>,
+    weighted: Option<usize>,
+    painted: Option<usize>,
+    index: Option<usize>,
+    weight: Option<f32>,
+    name: Option<String>,
+    offsets: Option<usize>,
+    modifiers: Option<usize>,
+    #[js_name = "removed"]
+    removed_name: Option<String>,
+    #[js_name = "removed"]
+    removed_flag: Option<bool>,
+    from: Option<usize>,
+    to: Option<usize>,
+    object: Option<u32>,
+    world_bounds: Option<BoundsDto>,
+    visible: Option<bool>,
+    face: Option<Nullable<u32>>,
+    slot: Option<u16>,
+    color: Option<String>,
+    joints: Option<usize>,
+    records: Option<Vec<JointRecordDto>>,
+    texture: Option<Nullable<u16>>,
+    bytes: Option<usize>,
+    usage: Option<String>,
+    clips: Option<usize>,
+    material: Option<Nullable<u16>>,
+    bound: Option<usize>,
+    unbound: Option<Vec<u32>>,
+    locked: Option<usize>,
+    trimmed: Option<usize>,
+    layers: Option<Vec<ShapeFieldLayerDto>>,
+    affected: Option<usize>,
+    edges: Option<usize>,
+    point: Option<[f32; 3]>,
+    moved: Option<usize>,
+    smoothed: Option<usize>,
+    iterations: Option<u32>,
+    deleted: Option<usize>,
+}
+
+#[wasm_object]
+struct ShapeFieldLayerDto {
+    affected: usize,
+    max_displacement: f32,
+}
+
+fn bounds_dto(bounds: doc::Bounds) -> BoundsDto {
+    BoundsDto { min: bounds.min, max: bounds.max }
+}
+
+fn summary_dto(summary: doc::MeshSummary) -> MeshSummaryDto {
+    MeshSummaryDto {
+        definition: summary.definition,
+        name: summary.name,
+        vertices: summary.vertices,
+        faces: summary.faces,
+        bounds: bounds_dto(summary.bounds),
+        groups: summary.groups,
+        uv_corners: summary.uv_corners,
+        seams: summary.seams,
+        modifiers: summary.modifiers,
+        evaluated_faces: summary.evaluated_faces,
+        evaluated_vertices: summary.evaluated_vertices,
+        stack_ok: summary.stack_ok,
+        skinned: summary.skinned,
+        weighted_vertices: summary.weighted_vertices,
+        morphs: summary.morphs,
+    }
+}
+
+fn joint_record_dto(record: JointRecord) -> JointRecordDto {
+    JointRecordDto {
+        name: record.name,
+        parent: record.parent,
+        head: record.head,
+        tail: record.tail,
+        up: record.up,
+        role: Some(open3d::command::joint_role_name(record.role).to_owned()),
+        hinge: record.hinge.map(|hinge| HingeDto { axis: hinge.axis, low: hinge.low, high: hinge.high }),
+    }
+}
+
+fn definition_result_dto(kind: &str, result: open3d::command::DefinitionResult) -> CommandResultDto {
+    CommandResultDto {
+        kind: kind.to_owned(),
+        definition: Some(result.definition),
+        preview: Some(summary_dto(result.preview)),
+        ..CommandResultDto::default()
+    }
+}
+
+fn command_result_dto(result: CommandResult) -> CommandResultDto {
+    let mut out = CommandResultDto::default();
+    match result {
+        CommandResult::AddBoxy(r) => return definition_result_dto("add-boxy", r),
+        CommandResult::AddMesh(r) => return definition_result_dto("add-mesh", r),
+        CommandResult::Loft(r) => return definition_result_dto("loft", r),
+        CommandResult::Sweep(r) => return definition_result_dto("sweep", r),
+        CommandResult::AddTube(r) => return definition_result_dto("add-tube", r),
+        CommandResult::AddProfileGrid(r) => return definition_result_dto("add-profile-grid", r),
+        CommandResult::AddEllipsoid(r) => return definition_result_dto("add-ellipsoid", r),
+        CommandResult::AddStrand(r) => return definition_result_dto("add-strand", r),
+        CommandResult::Bridge(r) => return definition_result_dto("bridge", r),
+        CommandResult::ClearUvs(r) => return definition_result_dto("clear-uvs", r),
+        CommandResult::Mirror(r) => return definition_result_dto("mirror", r),
+        CommandResult::Weld(r) => return definition_result_dto("weld", r),
+        CommandResult::AddBezierTube(r) => {
+            out.kind = "add-bezier-tube".to_owned();
+            out.definition = Some(r.definition);
+            out.preview = Some(summary_dto(r.preview));
+            out.samples = Some(r.samples);
+        }
+        CommandResult::MarkSeams(r) => {
+            out.kind = "mark-seams".to_owned();
+            out.definition = Some(r.definition);
+            out.seams = Some(r.seams);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::Unwrap(r) => {
+            out.kind = "unwrap".to_owned();
+            out.definition = Some(r.definition);
+            out.islands = Some(r.islands);
+            out.faces_count = Some(r.faces);
+            out.missing = Some(r.missing);
+            out.outside = Some(r.outside);
+            out.flipped = Some(r.flipped);
+            out.overlap_cells = Some(r.overlap_cells);
+            out.resolution = Some(r.resolution);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::SetUvs(r) => {
+            out.kind = "set-uvs".to_owned();
+            out.definition = Some(r.definition);
+            out.corners = Some(r.corners);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::SetWeights(r) => {
+            out.kind = "set-weights".to_owned();
+            out.definition = Some(r.definition);
+            out.weighted = Some(r.weighted);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::ClearWeights(r) => {
+            out.kind = "clear-weights".to_owned();
+            out.definition = Some(r.definition);
+            out.weighted = Some(r.weighted);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::PaintWeights(r) => {
+            out.kind = "paint-weights".to_owned();
+            out.definition = Some(r.definition);
+            out.painted = Some(r.painted);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::MorphAdd(r) => {
+            out.kind = "morph-add".to_owned();
+            out.definition = Some(r.definition);
+            out.index = Some(r.index);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::MorphWeight(r) => {
+            out.kind = "morph-weight".to_owned();
+            out.definition = Some(r.definition);
+            out.weight = Some(r.weight);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::MorphRemove(r) => {
+            out.kind = "morph-remove".to_owned();
+            out.definition = Some(r.definition);
+            out.name = Some(r.name);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::ModifierAdd(r) => {
+            out.kind = "modifier-add".to_owned();
+            out.definition = Some(r.definition);
+            out.index = Some(r.index);
+            out.modifiers = Some(r.modifiers);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::ModifierRemove(r) => {
+            out.kind = "modifier-remove".to_owned();
+            out.definition = Some(r.definition);
+            out.removed_name = Some(r.removed);
+            out.modifiers = Some(r.modifiers);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::ModifierUpdate(r) => {
+            out.kind = "modifier-update".to_owned();
+            out.definition = Some(r.definition);
+            out.index = Some(r.index);
+            out.modifiers = Some(r.modifiers);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::ModifierReorder(r) => {
+            out.kind = "modifier-reorder".to_owned();
+            out.definition = Some(r.definition);
+            out.from = Some(r.from);
+            out.to = Some(r.to);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::ModifierApply(r) => {
+            out.kind = "modifier-apply".to_owned();
+            out.definition = Some(r.definition);
+            out.modifiers = Some(r.modifiers);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::Place(r) => {
+            out.kind = "place".to_owned();
+            out.object = Some(r.object);
+            out.world_bounds = r.world_bounds.map(bounds_dto);
+        }
+        CommandResult::TransformObject(r) => {
+            out.kind = "transform-object".to_owned();
+            out.object = Some(r.object);
+            out.world_bounds = r.world_bounds.map(bounds_dto);
+        }
+        CommandResult::ShowObject(r) => {
+            out.kind = "show-object".to_owned();
+            out.object = Some(r.object);
+            out.visible = Some(r.visible);
+        }
+        CommandResult::Extrude(r) => {
+            out.kind = "extrude".to_owned();
+            out.definition = Some(r.definition);
+            out.face = Some(Nullable(Some(r.face)));
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::Inset(r) => {
+            out.kind = "inset".to_owned();
+            out.definition = Some(r.definition);
+            out.face = Some(Nullable(Some(r.face)));
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::AddMaterial(r) => {
+            out.kind = "add-material".to_owned();
+            out.slot = Some(r.slot);
+            out.name = Some(r.name);
+            out.color = Some(r.color);
+        }
+        CommandResult::SkeletonSet(r) => {
+            out.kind = "skeleton-set".to_owned();
+            out.joints = Some(r.joints);
+            out.records = Some(r.records.into_iter().map(joint_record_dto).collect());
+        }
+        CommandResult::SkeletonClear(r) => {
+            out.kind = "skeleton-clear".to_owned();
+            out.joints = Some(r.joints);
+        }
+        CommandResult::TextureAdd(r) => {
+            out.kind = "texture-add".to_owned();
+            out.texture = Some(Nullable(Some(r.texture)));
+            out.name = Some(r.name);
+            out.bytes = Some(r.bytes);
+        }
+        CommandResult::TextureAssign(r) => {
+            out.kind = "texture-assign".to_owned();
+            out.slot = Some(r.slot);
+            out.texture = Some(Nullable(r.texture));
+            out.usage = Some(open3d::command::texture_usage_name(r.usage).to_owned());
+        }
+        CommandResult::ClipAdd(r) => {
+            out.kind = "clip-add".to_owned();
+            out.name = Some(r.name);
+            out.clips = Some(r.clips);
+        }
+        CommandResult::ClipRemove(r) => {
+            out.kind = "clip-remove".to_owned();
+            out.removed_name = Some(r.removed);
+            out.clips = Some(r.clips);
+        }
+        CommandResult::AssignMaterial(r) => {
+            out.kind = "assign-material".to_owned();
+            out.definition = Some(r.definition);
+            out.face = Some(Nullable(r.face));
+            out.faces_list = Some(r.faces);
+            out.slot = Some(r.slot);
+        }
+        CommandResult::OverrideMaterial(r) => {
+            out.kind = "override-material".to_owned();
+            out.object = Some(r.object);
+            out.slot = Some(r.slot);
+            out.material = Some(Nullable(r.material));
+        }
+        CommandResult::SelectFaces(r) => {
+            out.kind = "select-faces".to_owned();
+            out.definition = Some(r.definition);
+            out.faces_list = Some(r.faces);
+        }
+        CommandResult::GroupFaces(r) => {
+            out.kind = "group-faces".to_owned();
+            out.definition = Some(r.definition);
+            out.name = Some(r.name);
+            out.faces_list = Some(r.faces);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::UngroupFaces(r) => {
+            out.kind = "ungroup-faces".to_owned();
+            out.definition = Some(r.definition);
+            out.name = Some(r.name);
+            out.removed_flag = Some(r.removed);
+        }
+        CommandResult::Bevel(r) => {
+            out.kind = "bevel".to_owned();
+            out.definition = Some(r.definition);
+            out.edges = Some(r.edges);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::WorldPoint(r) => {
+            out.kind = "world-point".to_owned();
+            out.object = Some(r.object);
+            out.point = Some(r.point);
+        }
+        CommandResult::MoveVertices(r) => {
+            out.kind = "move-vertices".to_owned();
+            out.definition = Some(r.definition);
+            out.moved = Some(r.moved);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::SmoothVertices(r) => {
+            out.kind = "smooth-vertices".to_owned();
+            out.definition = Some(r.definition);
+            out.smoothed = Some(r.smoothed);
+            out.iterations = Some(r.iterations);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::DeleteVertices(r) => {
+            out.kind = "delete-vertices".to_owned();
+            out.definition = Some(r.definition);
+            out.deleted = Some(r.deleted);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::SculptField(r) => {
+            out.kind = "sculpt-field".to_owned();
+            out.definition = Some(r.definition);
+            out.affected = Some(r.affected);
+            out.layers = Some(
+                r.layers.into_iter().map(|layer| ShapeFieldLayerDto { affected: layer.affected, max_displacement: layer.max_displacement }).collect(),
+            );
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::MorphFieldAdd(r) => {
+            out.kind = "morph-field-add".to_owned();
+            out.definition = Some(r.definition);
+            out.index = Some(r.index);
+            out.offsets = Some(r.offsets);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::MorphRotateAdd(r) => {
+            out.kind = "morph-rotate-add".to_owned();
+            out.definition = Some(r.definition);
+            out.index = Some(r.index);
+            out.offsets = Some(r.offsets);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::AutoWeights(r) => {
+            out.kind = "auto-weights".to_owned();
+            out.definition = Some(r.definition);
+            out.bound = Some(r.bound);
+            out.unbound = Some(r.unbound);
+            out.locked = Some(r.locked);
+            out.trimmed = Some(r.trimmed);
+            out.preview = Some(summary_dto(r.preview));
+        }
+    }
+    out
 }
 
 #[wasm_object]

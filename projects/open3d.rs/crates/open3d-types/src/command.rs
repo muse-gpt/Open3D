@@ -2,9 +2,9 @@
 //!
 //! Commands carry native Rust types and snake_case fields; JavaScript spellings
 //! (`kind` tags, camelCase members, optional-field omission) belong to the WAE
-//! objects at the export boundary. The JSON text adapter that reads stored
-//! batches and test fixtures decodes into this same enum so one execution path
-//! serves every caller.
+//! objects at the export boundary. Each command answers with one typed
+//! [`CommandResult`] variant, so every export surface maps native values
+//! instead of re-reading disguised JSON.
 
 use geometry::Vec3;
 pub use media_mesh::{
@@ -15,7 +15,7 @@ pub use media_mesh::surface::{ProfileGridOptions, ProfileRow};
 pub use media_skeletal_animation::{Hinge, JointRecord, JointRole};
 
 use crate::clip::ClipDeclaration;
-use crate::doc::Trs;
+use crate::doc::{Bounds, MeshSummary, Trs};
 
 /// One corner UV sample in a `set-uvs` command.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -564,4 +564,577 @@ pub enum Command {
         /// Vertices the turn moves; absent moves all live vertices.
         mask: Option<FieldMask>,
     },
+}
+
+/// One definition was created or edited; carries its preview.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DefinitionResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A tube sampled from a cubic Bezier centreline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BezierTubeResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+    /// Centreline samples from `t = 0` to `1`, in local millimetres.
+    pub samples: Vec<Vec3>,
+}
+
+/// Seams were marked on a definition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeamResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Number of seam edges after the edit.
+    pub seams: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// One UV unwrap report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnwrapResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Connected UV islands.
+    pub islands: usize,
+    /// Faces measured.
+    pub faces: usize,
+    /// Faces left without a complete set of coordinates.
+    pub missing: Vec<u32>,
+    /// Corners outside the unit square.
+    pub outside: usize,
+    /// Faces whose normal opposes the island's dominant direction.
+    pub flipped: Vec<u32>,
+    /// Atlas cells claimed by more than one face at `resolution`.
+    pub overlap_cells: usize,
+    /// Resolution the padding and overlap check used.
+    pub resolution: u32,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// Corner UVs were written to a definition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UvWriteResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Corners written.
+    pub corners: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A binding now covers `weighted` vertices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeightedResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Vertices carrying weights.
+    pub weighted: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A weight brush stroke touched `painted` vertices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaintedWeightsResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Vertices touched by the stroke.
+    pub painted: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A shape key was added by name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MorphAddResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Shape-key index.
+    pub index: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A shape key's weight changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MorphWeightResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Effective weight after the edit.
+    pub weight: f32,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A shape key was removed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MorphRemoveResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Name of the removed shape key.
+    pub name: String,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A shape key was baked from fields or a rigid turn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MorphBakeResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Shape-key index.
+    pub index: usize,
+    /// Non-zero offsets stored in the key.
+    pub offsets: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A modifier layer was added.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModifierAddResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Where the layer sits.
+    pub index: usize,
+    /// Layers in the stack now.
+    pub modifiers: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A modifier layer was removed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModifierRemoveResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Kind name of the removed layer.
+    pub removed: String,
+    /// Layers in the stack now.
+    pub modifiers: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A modifier layer was replaced.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModifierUpdateResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Layer index replaced.
+    pub index: usize,
+    /// Layers in the stack now.
+    pub modifiers: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A modifier layer moved in the stack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModifierReorderResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Source index.
+    pub from: usize,
+    /// Destination index.
+    pub to: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A modifier layer was baked into the control cage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModifierApplyResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Layers left after the bake.
+    pub modifiers: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A placement was created or transformed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacementResult {
+    /// Placement id.
+    pub object: u32,
+    /// World bounds, or `None` when nothing visible was drawn.
+    pub world_bounds: Option<Bounds>,
+}
+
+/// A placement's visibility changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShowObjectResult {
+    /// Placement id.
+    pub object: u32,
+    /// Visibility after the edit.
+    pub visible: bool,
+}
+
+/// A face-addressed verb edited a definition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceEditResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Face the point addressed.
+    pub face: u32,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A material slot was created.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialResult {
+    /// Slot index.
+    pub slot: u16,
+    /// Slot name.
+    pub name: String,
+    /// Base colour string.
+    pub color: String,
+}
+
+/// One or more faces were assigned to a material slot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssignMaterialResult {
+    /// Definition id.
+    pub definition: u32,
+    /// First assigned face when the verb reached at least one.
+    pub face: Option<u32>,
+    /// Every face the assignment reached, ascending.
+    pub faces: Vec<u32>,
+    /// Material slot assigned.
+    pub slot: u16,
+}
+
+/// The document skeleton was declared.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkeletonSetResult {
+    /// Joints in the skeleton now.
+    pub joints: usize,
+    /// Author-facing records in numbered order.
+    pub records: Vec<JointRecord>,
+}
+
+/// The document skeleton was cleared.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkeletonClearResult {
+    /// Joints in the skeleton now, always zero.
+    pub joints: usize,
+}
+
+/// One embedded texture was stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureAddResult {
+    /// Texture index.
+    pub texture: u16,
+    /// Texture name.
+    pub name: String,
+    /// Decoded byte count.
+    pub bytes: usize,
+}
+
+/// One material map was pointed at a texture or cleared.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureAssignResult {
+    /// Material slot.
+    pub slot: u16,
+    /// Texture index, or `None` when the map was cleared.
+    pub texture: Option<u16>,
+    /// Which map changed.
+    pub usage: TextureUsage,
+}
+
+/// One clip was stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipAddResult {
+    /// Clip name.
+    pub name: String,
+    /// Clips in the document now.
+    pub clips: usize,
+}
+
+/// One clip was removed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipRemoveResult {
+    /// Removed clip name.
+    pub removed: String,
+    /// Clips in the document now.
+    pub clips: usize,
+}
+
+/// A placement material override was set or cleared.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverrideMaterialResult {
+    /// Placement id.
+    pub object: u32,
+    /// Source slot the override applies to.
+    pub slot: u16,
+    /// Replacement slot, or `None` when the override was cleared.
+    pub material: Option<u16>,
+}
+
+/// A face selection was answered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Faces named by the selection, ascending.
+    pub faces: Vec<u32>,
+}
+
+/// A named face region was stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupFacesResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Group name.
+    pub name: String,
+    /// Faces the region names, ascending.
+    pub faces: Vec<u32>,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A named face region was removed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UngroupFacesResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Group name.
+    pub name: String,
+    /// Whether the group existed.
+    pub removed: bool,
+}
+
+/// A local point mapped into world space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldPointResult {
+    /// Placement id.
+    pub object: u32,
+    /// World point in millimetres.
+    pub point: Vec3,
+}
+
+/// Vertices moved by a batch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MovedVerticesResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Vertices moved.
+    pub moved: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// Vertices were smoothed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SmoothedVerticesResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Distinct vertices smoothed.
+    pub smoothed: usize,
+    /// Iterations applied.
+    pub iterations: u32,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// Vertices were deleted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeletedVerticesResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Vertices removed.
+    pub deleted: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// A definition was chamfered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BevelResult {
+    /// Definition id.
+    pub definition: u32,
+    /// How many edges the chamfer consumed.
+    pub edges: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// One layer of a shape field stack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeFieldLayer {
+    /// Vertices moved by this layer.
+    pub affected: usize,
+    /// Largest displacement magnitude in millimetres.
+    pub max_displacement: f32,
+}
+
+/// A shape field stack ran against a definition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SculptFieldResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Vertices moved across all layers.
+    pub affected: usize,
+    /// Per-layer outcome, in execution order.
+    pub layers: Vec<ShapeFieldLayer>,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// Automatic skin weights were bound to a definition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoWeightsResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Vertices carrying weights afterwards.
+    pub bound: usize,
+    /// Vertices left unbound, ascending.
+    pub unbound: Vec<u32>,
+    /// Locked vertices that kept their existing weights.
+    pub locked: usize,
+    /// Influences removed by the threshold before normalization.
+    pub trimmed: usize,
+    /// Counts and bounds after the edit.
+    pub preview: MeshSummary,
+}
+
+/// The typed answer of one command, mirroring the command directory.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CommandResult {
+    /// A box definition was added.
+    AddBoxy(DefinitionResult),
+    /// An indexed mesh definition was added.
+    AddMesh(DefinitionResult),
+    /// A lofted definition was added.
+    Loft(DefinitionResult),
+    /// A swept definition was added.
+    Sweep(DefinitionResult),
+    /// A tube definition was added.
+    AddTube(DefinitionResult),
+    /// A profile-grid definition was added.
+    AddProfileGrid(DefinitionResult),
+    /// An ellipsoid definition was added.
+    AddEllipsoid(DefinitionResult),
+    /// A strand definition was added.
+    AddStrand(DefinitionResult),
+    /// A Bezier tube definition was added.
+    AddBezierTube(BezierTubeResult),
+    /// Two vertex rings were bridged.
+    Bridge(DefinitionResult),
+    /// Seam edges were marked.
+    MarkSeams(SeamResult),
+    /// A definition was unwrapped.
+    Unwrap(UnwrapResult),
+    /// Corner UVs were written.
+    SetUvs(UvWriteResult),
+    /// Corner UVs were cleared.
+    ClearUvs(DefinitionResult),
+    /// Skin weights were written.
+    SetWeights(WeightedResult),
+    /// Skin weights were cleared.
+    ClearWeights(WeightedResult),
+    /// Weights were painted around a point.
+    PaintWeights(PaintedWeightsResult),
+    /// A shape key was added.
+    MorphAdd(MorphAddResult),
+    /// A shape key's weight changed.
+    MorphWeight(MorphWeightResult),
+    /// A shape key was removed.
+    MorphRemove(MorphRemoveResult),
+    /// A modifier layer was added.
+    ModifierAdd(ModifierAddResult),
+    /// A modifier layer was removed.
+    ModifierRemove(ModifierRemoveResult),
+    /// A modifier layer was updated.
+    ModifierUpdate(ModifierUpdateResult),
+    /// A modifier layer moved in the stack.
+    ModifierReorder(ModifierReorderResult),
+    /// A modifier layer was baked.
+    ModifierApply(ModifierApplyResult),
+    /// A placement was created.
+    Place(PlacementResult),
+    /// A placement transform changed.
+    TransformObject(PlacementResult),
+    /// A placement's visibility changed.
+    ShowObject(ShowObjectResult),
+    /// A face was extruded.
+    Extrude(FaceEditResult),
+    /// A face was inset.
+    Inset(FaceEditResult),
+    /// A definition was mirrored.
+    Mirror(DefinitionResult),
+    /// A definition was welded.
+    Weld(DefinitionResult),
+    /// A material slot was added.
+    AddMaterial(MaterialResult),
+    /// The skeleton was declared.
+    SkeletonSet(SkeletonSetResult),
+    /// The skeleton was cleared.
+    SkeletonClear(SkeletonClearResult),
+    /// A texture was embedded.
+    TextureAdd(TextureAddResult),
+    /// A material map was assigned or cleared.
+    TextureAssign(TextureAssignResult),
+    /// A clip was stored.
+    ClipAdd(ClipAddResult),
+    /// A clip was removed.
+    ClipRemove(ClipRemoveResult),
+    /// Faces were assigned to a material slot.
+    AssignMaterial(AssignMaterialResult),
+    /// A placement material override changed.
+    OverrideMaterial(OverrideMaterialResult),
+    /// A face selection was answered.
+    SelectFaces(SelectionResult),
+    /// A named face region was stored.
+    GroupFaces(GroupFacesResult),
+    /// A named face region was removed.
+    UngroupFaces(UngroupFacesResult),
+    /// Edges were chamfered.
+    Bevel(BevelResult),
+    /// A local point was mapped to world space.
+    WorldPoint(WorldPointResult),
+    /// Vertices moved.
+    MoveVertices(MovedVerticesResult),
+    /// Vertices were smoothed.
+    SmoothVertices(SmoothedVerticesResult),
+    /// Vertices were deleted.
+    DeleteVertices(DeletedVerticesResult),
+    /// Shape fields were applied.
+    SculptField(SculptFieldResult),
+    /// A shape key was baked from fields.
+    MorphFieldAdd(MorphBakeResult),
+    /// A shape key was baked from a rigid turn.
+    MorphRotateAdd(MorphBakeResult),
+    /// Automatic skin weights were bound.
+    AutoWeights(AutoWeightsResult),
+}
+
+/// Canonical name of one texture map usage.
+#[must_use]
+pub fn texture_usage_name(usage: TextureUsage) -> &'static str {
+    match usage {
+        TextureUsage::Base => "base",
+        TextureUsage::Normal => "normal",
+        TextureUsage::MetallicRoughness => "metallic-roughness",
+    }
+}
+
+/// Canonical name of one joint role.
+#[must_use]
+pub fn joint_role_name(role: JointRole) -> &'static str {
+    match role {
+        JointRole::Deform => "deform",
+        JointRole::Helper => "helper",
+    }
 }

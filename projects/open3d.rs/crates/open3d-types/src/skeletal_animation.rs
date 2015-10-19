@@ -12,17 +12,13 @@ use std::collections::BTreeMap;
 use geometry::{Quat, Vec3};
 use media_skeletal_animation::{Clip, Influence, JointId, Key, Pose, Skeleton, Skin, solve_two_bone};
 use media_types::Error;
-use serde::Deserialize;
-
-use crate::doc::Trs;
 
 /// One joint as a host declares it; parents are named, not numbered.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JointDeclaration {
     /// Joint name, unique inside the declaration.
     pub name: String,
     /// Parent joint name; absent for a root joint.
-    #[serde(default)]
     pub parent: Option<String>,
     /// Joint head in rest world millimetres.
     pub head: Vec3,
@@ -32,12 +28,11 @@ pub struct JointDeclaration {
     pub up: Vec3,
     /// Optional hinge; the range is in degrees about an axis in the joint's
     /// own rest space.
-    #[serde(default)]
     pub hinge: Option<HingeDeclaration>,
 }
 
 /// The turn one joint is allowed about one axis.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HingeDeclaration {
     /// Hinge axis in the joint's own rest space.
     pub axis: Vec3,
@@ -48,7 +43,7 @@ pub struct HingeDeclaration {
 }
 
 /// One turn about an axis in the joint's own rest space.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RotationDeclaration {
     /// Joint the turn applies to.
     pub joint: String,
@@ -59,7 +54,7 @@ pub struct RotationDeclaration {
 }
 
 /// One joint translation in its parent's local frame, in millimetres.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TranslationDeclaration {
     /// Joint the offset applies to.
     pub joint: String,
@@ -68,20 +63,18 @@ pub struct TranslationDeclaration {
 }
 
 /// Joints plus the pose to solve.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SkeletonDeclaration {
     /// Declared joints; parents are named rather than numbered.
     pub joints: Vec<JointDeclaration>,
     /// Turns applied after binding the rest pose.
-    #[serde(default)]
     pub rotations: Vec<RotationDeclaration>,
     /// Joint translations applied after binding the rest pose.
-    #[serde(default)]
     pub translations: Vec<TranslationDeclaration>,
 }
 
 /// One vertex's link to a joint, named.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct InfluenceDeclaration {
     /// Joint name.
     pub joint: String,
@@ -412,6 +405,7 @@ pub fn sample_typed(joints: &[JointDeclaration], clip: &ClipDeclaration, frame: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc::Trs;
     use crate::clip::{ClipDeclaration, Ease, LoopMode, RotationKey, RotationTrack};
 
     fn joint(name: &str, parent: Option<&str>, head: Vec3, tail: Vec3, up: Vec3) -> JointDeclaration {
@@ -430,7 +424,7 @@ mod tests {
         TranslationDeclaration { joint: joint.to_owned(), offset }
     }
 
-    fn waving(frame: f32, loop_mode: LoopMode) -> ClipDeclaration {
+    fn waving(_frame: f32, loop_mode: LoopMode) -> ClipDeclaration {
         ClipDeclaration {
             name: "wave".to_owned(),
             length: 12,
