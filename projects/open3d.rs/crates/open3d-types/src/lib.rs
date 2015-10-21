@@ -11,6 +11,7 @@
 
 #![deny(missing_docs)]
 
+pub mod audio;
 pub mod change;
 pub mod check;
 pub mod clip;
