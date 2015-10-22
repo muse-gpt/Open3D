@@ -63,6 +63,50 @@ test('importing a GLB exported from a project recovers placements in millimetres
     assert.ok(project.current().exportGlb().length > 100, 'the imported project exports again');
 });
 
+test('importing a GLB restores its skeleton, weights and clips', async () => {
+    const source = Project.create();
+    source.edit([
+        { kind: 'add-mesh', name: 'blade', positions: [[0, 0, 0], [10, 0, 0], [0, 60, 0]], faces: [[0, 1, 2]] },
+        {
+            kind: 'skeleton-set',
+            joints: [
+                { name: 'root', head: [0, 0, 0], tail: [0, 60, 0], up: [0, 0, 1] },
+                { name: 'arm', parent: 'root', head: [0, 60, 0], tail: [40, 60, 0], up: [0, 0, 1] },
+            ],
+        },
+        {
+            kind: 'set-weights',
+            definition: 0,
+            weights: [
+                { vertex: 0, influences: [{ joint: 0, weight: 1 }] },
+                { vertex: 1, influences: [{ joint: 0, weight: 1 }] },
+                { vertex: 2, influences: [{ joint: 1, weight: 1 }] },
+            ],
+        },
+        { kind: 'place', name: 'blade', definition: 0 },
+    ]);
+    const clip = {
+        name: 'wave',
+        length: 6,
+        tracks: [{ joint: 'arm', keys: [{ at: 0, axis: [1, 0, 0], degrees: 0 }, { at: 6, axis: [1, 0, 0], degrees: 60 }] }],
+        translations: [{ joint: 'root', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 6, offset: [0, 15, 0] }] }],
+    };
+    const glb = source.current().exportGlb({ fps: 24, animations: [clip] });
+    const { project, report } = await importAsset({ format: 'glb', source: glb });
+    assert.equal(report.joints, 2, 'the skin becomes a document skeleton');
+    assert.equal(report.animations, 1, 'the glTF animation becomes a stored clip');
+    assert.deepEqual(report.warnings, []);
+    const summary = project.current().summary();
+    assert.equal(summary.counts.joints, 2);
+    assert.deepEqual(summary.clips, ['wave']);
+    const evaluated = project.current().evaluate({ clip: { name: 'wave', frame: 6 }, fps: 24 });
+    assert.deepEqual(evaluated.joints.map((joint) => joint.name), ['root', 'arm'], 'joint names survive the round trip');
+    assert.deepEqual(evaluated.joints[1].parent, 'root');
+    assert.ok(Math.abs(evaluated.joints[1].rotation[0] - 0.5) < 1e-4, `arm turns sixty degrees about local X: ${evaluated.joints[1].rotation}`);
+    assert.ok(Math.abs(evaluated.joints[1].rotation[3] - 0.8660254) < 1e-4);
+    assert.ok(Math.abs(evaluated.joints[0].translation[1] - 15) < 1e-3, 'root lifts fifteen millimetres');
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'dae', source: new Uint8Array() }), /invalid_input/);
     await assert.rejects(
