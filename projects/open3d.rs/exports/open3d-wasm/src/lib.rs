@@ -275,6 +275,33 @@ struct JointRecordDto {
     hinge: Option<HingeDto>,
 }
 
+#[wasm_object(deny_unknown_fields)]
+struct ModelParamDto {
+    name: String,
+    number: Option<f32>,
+    color: Option<String>,
+}
+
+#[wasm_object(deny_unknown_fields)]
+struct ModelPortDto {
+    name: String,
+    point: [f32; 3],
+    normal: Option<[f32; 3]>,
+    up: Option<[f32; 3]>,
+    rotation: Option<[f32; 4]>,
+}
+
+#[wasm_object(deny_unknown_fields)]
+struct ModelRecordDto {
+    key: String,
+    path: String,
+    definition_key: String,
+    params: Vec<ModelParamDto>,
+    ports: Vec<ModelPortDto>,
+    objects: Vec<u32>,
+    definitions: Vec<u32>,
+}
+
 /// One authoring command in JavaScript spelling, converted to the typed core enum.
 #[wasm_object(tag = "kind", deny_unknown_fields)]
 enum CommandDto {
@@ -442,6 +469,8 @@ enum CommandDto {
     AudioClipSplit { track: String, clip: String, at_frame: u32, new_clip: String },
     AudioClipRemove { track: String, clip: String },
     AudioInsertFrames { at_frame: u32, frames: u32 },
+    RecordModel { record: ModelRecordDto },
+    ForgetModel { path: String },
     AssignMaterial {
         definition: u32,
         point: Option<[f32; 3]>,
@@ -616,6 +645,68 @@ fn joint_record_into_core(value: JointRecordDto) -> Result<JointRecord, String> 
         role: joint_role_into_core(value.role)?,
         hinge: value.hinge.map(|hinge| Hinge { axis: hinge.axis, low: hinge.low, high: hinge.high }),
     })
+}
+
+fn model_record_into_core(record: ModelRecordDto) -> Result<open3d::command::ModelInstanceRecord, String> {
+    let mut params = std::collections::BTreeMap::new();
+    for entry in record.params {
+        if entry.name.trim().is_empty() {
+            return Err(failure(Error::invalid_input("model record parameter needs a name")));
+        }
+        let value = match (entry.number, entry.color) {
+            (Some(number), None) => open3d::command::ModelParamValue::Number(number),
+            (None, Some(color)) => open3d::command::ModelParamValue::Text(color),
+            _ => {
+                return Err(failure(Error::invalid_input(format!(
+                    "model record parameter `{}` needs exactly one number or color",
+                    entry.name
+                ))));
+            }
+        };
+        params.insert(entry.name, value);
+    }
+    let mut ports = std::collections::BTreeMap::new();
+    for port in record.ports {
+        if port.name.trim().is_empty() {
+            return Err(failure(Error::invalid_input("model record port needs a name")));
+        }
+        ports.insert(
+            port.name,
+            open3d::command::ModelPortRecord { point: port.point, normal: port.normal, up: port.up, rotation: port.rotation },
+        );
+    }
+    Ok(open3d::command::ModelInstanceRecord {
+        key: record.key,
+        path: record.path,
+        definition_key: record.definition_key,
+        params,
+        ports,
+        objects: record.objects,
+        definitions: record.definitions,
+    })
+}
+
+fn model_record_dto(record: open3d::command::ModelInstanceRecord) -> ModelRecordDto {
+    ModelRecordDto {
+        key: record.key,
+        path: record.path,
+        definition_key: record.definition_key,
+        params: record
+            .params
+            .into_iter()
+            .map(|(name, value)| match value {
+                open3d::command::ModelParamValue::Number(number) => ModelParamDto { name, number: Some(number), color: None },
+                open3d::command::ModelParamValue::Text(color) => ModelParamDto { name, number: None, color: Some(color) },
+            })
+            .collect(),
+        ports: record
+            .ports
+            .into_iter()
+            .map(|(name, port)| ModelPortDto { name, point: port.point, normal: port.normal, up: port.up, rotation: port.rotation })
+            .collect(),
+        objects: record.objects,
+        definitions: record.definitions,
+    }
 }
 
 fn command_into_core(value: CommandDto) -> Result<CoreCommand, String> {
@@ -818,6 +909,8 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand, String> {
         }
         CommandDto::AudioClipRemove { track, clip } => CoreCommand::AudioClipRemove { track, clip },
         CommandDto::AudioInsertFrames { at_frame, frames } => CoreCommand::AudioInsertFrames { at_frame, frames },
+        CommandDto::RecordModel { record } => CoreCommand::RecordModel { record: model_record_into_core(record)? },
+        CommandDto::ForgetModel { path } => CoreCommand::ForgetModel { path },
         CommandDto::AssignMaterial { definition, point, by, slot, tolerance } => CoreCommand::AssignMaterial {
             definition,
             point,
@@ -990,6 +1083,7 @@ fn doc_summary(document: String) -> Result<DocumentSummaryDto, String> {
                 world_bounds: Nullable(object.world_bounds.map(|bounds| BoundsDto { min: bounds.min, max: bounds.max })),
             })
             .collect(),
+        models: result.models.into_iter().map(model_record_dto).collect(),
         world_bounds: BoundsDto { min: result.world_bounds.min, max: result.world_bounds.max },
     })
 }
@@ -1520,6 +1614,8 @@ struct CommandResultDto {
     smoothed: Option<usize>,
     iterations: Option<u32>,
     deleted: Option<usize>,
+    path: Option<String>,
+    models: Option<usize>,
     numerator: Option<u32>,
     denominator: Option<u32>,
     sample_rate: Option<u32>,
@@ -1892,6 +1988,17 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             out.total_samples = Some(r.total_samples);
             out.moved = Some(r.moved);
         }
+        CommandResult::RecordModel(r) => {
+            out.kind = "record-model".to_owned();
+            out.path = Some(r.path);
+            out.models = Some(r.models);
+        }
+        CommandResult::ForgetModel(r) => {
+            out.kind = "forget-model".to_owned();
+            out.path = Some(r.path);
+            out.removed_flag = Some(r.removed);
+            out.models = Some(r.models);
+        }
         CommandResult::AssignMaterial(r) => {
             out.kind = "assign-material".to_owned();
             out.definition = Some(r.definition);
@@ -2055,6 +2162,7 @@ struct DocumentSummaryDto {
     materials: Vec<MaterialSummaryDto>,
     clips: Vec<String>,
     objects: Vec<ObjectSummaryDto>,
+    models: Vec<ModelRecordDto>,
     world_bounds: BoundsDto,
 }
 
@@ -2325,6 +2433,8 @@ struct ChangeSetDto {
     textures: Vec<TextureChangeDto>,
     skeleton: Option<String>,
     clips: Vec<ClipChangeDto>,
+    audio: Option<String>,
+    models: Option<String>,
 }
 
 #[wasm_object(deny_unknown_fields)]
@@ -2706,6 +2816,8 @@ fn change_set_dto(changes: change::ChangeSet) -> ChangeSetDto {
             .into_iter()
             .map(|item| ClipChangeDto { name: item.name, change: change::presence_name(item.change).to_owned() })
             .collect(),
+        audio: changes.audio.map(|value| change::presence_name(value).to_owned()),
+        models: changes.models.map(|value| change::presence_name(value).to_owned()),
     }
 }
 
