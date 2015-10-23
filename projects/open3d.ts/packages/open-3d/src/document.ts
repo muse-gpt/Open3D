@@ -500,6 +500,8 @@ export type Command =
       }
     | { readonly kind: 'audio-clip-remove'; readonly track: string; readonly clip: string }
     | { readonly kind: 'audio-insert-frames'; readonly atFrame: number; readonly frames: number }
+    | { readonly kind: 'record-model'; readonly record: ModelRecord }
+    | { readonly kind: 'forget-model'; readonly path: string }
     | {
           readonly kind: 'assign-material';
           readonly definition: number;
@@ -1141,6 +1143,8 @@ export type CommandResult =
     | AudioClipSplitResult
     | AudioClipRemoveResult
     | AudioInsertFramesResult
+    | RecordModelResult
+    | ForgetModelResult
     | ShapeFieldResult
     | MorphFieldResult
     | MorphRotateResult
@@ -1316,6 +1320,48 @@ export interface AudioInsertFramesResult {
     readonly moved: number;
 }
 
+/** One persisted model parameter: a finite number or a colour string. */
+export interface ModelParamRecord {
+    readonly name: string;
+    readonly number?: number;
+    readonly color?: string;
+}
+
+/** One persisted public port of a model instance. */
+export interface ModelPortRecord {
+    readonly name: string;
+    readonly point: Vec3;
+    readonly normal?: Vec3;
+    readonly up?: Vec3;
+    readonly rotation?: Quaternion;
+}
+
+/** Persisted metadata of one placed model instance. */
+export interface ModelRecord {
+    readonly key: string;
+    readonly path: string;
+    readonly definitionKey: string;
+    readonly params: readonly ModelParamRecord[];
+    readonly ports: readonly ModelPortRecord[];
+    readonly objects: readonly number[];
+    readonly definitions: readonly number[];
+}
+
+/** One model instance record was written or replaced. */
+export interface RecordModelResult {
+    readonly kind: 'record-model';
+    readonly path: string;
+    readonly models: number;
+}
+
+/** One model instance record removal was answered. */
+export interface ForgetModelResult {
+    readonly kind: 'forget-model';
+    readonly path: string;
+    readonly removed: boolean;
+    readonly models: number;
+}
+
 /** One embedded texture after it was stored. */
 export interface TextureResult {
     readonly kind: 'texture-add';
@@ -1401,6 +1447,8 @@ export interface DocumentSummary {
     /** Names of the clips the document stores, in insertion order. */
     readonly clips: readonly string[];
     readonly objects: readonly DocumentObjectSummary[];
+    /** Persisted model instance records in write order. */
+    readonly models: readonly ModelRecord[];
     readonly worldBounds: Bounds;
 }
 
@@ -1547,6 +1595,10 @@ export interface ChangeSet {
     /** Present when the document skeleton was added, removed or rewritten. */
     readonly skeleton?: PresenceChange;
     readonly clips: readonly ClipChange[];
+    /** Present when the timeline audio changed. */
+    readonly audio?: PresenceChange;
+    /** Present when the persisted model instance records changed. */
+    readonly models?: PresenceChange;
 }
 
 /** Which result shape each command kind answers with. */
@@ -1606,6 +1658,8 @@ export interface CommandResultMap {
     'audio-clip-split': AudioClipSplitResult;
     'audio-clip-remove': AudioClipRemoveResult;
     'audio-insert-frames': AudioInsertFramesResult;
+    'record-model': RecordModelResult;
+    'forget-model': ForgetModelResult;
     'assign-material': MaterialResult;
     'override-material': MaterialOverrideResult;
     'select-faces': SelectionResult;
@@ -1795,6 +1849,11 @@ export class ModelDocument {
      */
     pick(request: PickRequest): PickResult {
         return native.docPick(this.text, request) as PickResult;
+    }
+
+    /** Persisted model instance records in write order. */
+    models(): readonly ModelRecord[] {
+        return this.summary().models;
     }
 
     /** Timeline audio state, or `null` before the timeline is configured. */

@@ -1,5 +1,6 @@
 import type { Command, Commit } from './document.js';
 import { native } from './native.js';
+import type { ModelRecord } from './document.js';
 import type { Project } from './project.js';
 
 /** A numeric parameter declaration for a reusable model module. */
@@ -359,14 +360,70 @@ function lastSegment(key: string): string {
 }
 
 const registry = new WeakMap<Project, Map<string, ModelInstanceRef>>();
+let placementDepth = 0;
+
+function recordOf(reference: ModelInstanceRef): ModelRecord {
+    return {
+        key: reference.key,
+        path: reference.path,
+        definitionKey: reference.definitionKey,
+        params: Object.entries(reference.params).map(([name, value]) =>
+            typeof value === 'number' ? { name, number: value } : { name, color: value },
+        ),
+        ports: Object.entries(reference.ports).map(([name, port]) => ({
+            name,
+            point: port.point,
+            ...(port.normal ? { normal: port.normal } : {}),
+            ...(port.up ? { up: port.up } : {}),
+            ...(port.rotation ? { rotation: port.rotation } : {}),
+        })),
+        objects: [...reference.objects],
+        definitions: [...reference.definitions],
+    };
+}
+
+function referenceOf(record: ModelRecord): ModelInstanceRef {
+    const params: Record<string, number | string> = {};
+    for (const entry of record.params) {
+        if (entry.number !== undefined) params[entry.name] = entry.number;
+        else if (entry.color !== undefined) params[entry.name] = entry.color;
+    }
+    const ports: Record<string, ModelPort> = {};
+    for (const port of record.ports) {
+        ports[port.name] = {
+            point: port.point,
+            ...(port.normal ? { normal: port.normal } : {}),
+            ...(port.up ? { up: port.up } : {}),
+            ...(port.rotation ? { rotation: port.rotation } : {}),
+        };
+    }
+    return Object.freeze({
+        key: record.key,
+        path: record.path,
+        definitionKey: record.definitionKey,
+        params: Object.freeze(params),
+        ports: Object.freeze(ports),
+        objects: Object.freeze([...record.objects]),
+        definitions: Object.freeze([...record.definitions]),
+    });
+}
 
 function registryOf(project: Project): Map<string, ModelInstanceRef> {
     let map = registry.get(project);
     if (!map) {
         map = new Map();
+        for (const record of project.current().models()) {
+            map.set(record.path, referenceOf(record));
+        }
         registry.set(project, map);
     }
     return map;
+}
+
+function persistModels(project: Project): void {
+    const entries = [...registryOf(project).values()];
+    if (entries.length === 0) return;
+    project.edit(entries.map((entry) => ({ kind: 'record-model' as const, record: recordOf(entry) })));
 }
 
 interface RunResult {
@@ -484,17 +541,27 @@ function placeWithin<P extends ModelParams>(
     }
     const localRigid = asRigid({ at: options.at, local: options.local });
     const rigid = rigidCompose(parentRigid, localRigid);
-    const result = runModel(project, definition, options.params, path, rigid);
-    const reference: ModelInstanceRef = {
-        key,
-        path,
-        definitionKey: definition.key,
-        params: Object.freeze(resolveParams(definition, options.params)),
-        ports: Object.freeze(result.ports),
-        objects: Object.freeze(result.objects),
-        definitions: Object.freeze(result.definitions),
-    };
-    registryOf(project).set(path, reference);
+    placementDepth += 1;
+    let reference: ModelInstanceRef;
+    try {
+        const result = runModel(project, definition, options.params, path, rigid);
+        reference = {
+            key,
+            path,
+            definitionKey: definition.key,
+            params: Object.freeze(resolveParams(definition, options.params)),
+            ports: Object.freeze(result.ports),
+            objects: Object.freeze(result.objects),
+            definitions: Object.freeze(result.definitions),
+        };
+        registryOf(project).set(path, reference);
+    }
+    finally {
+        placementDepth -= 1;
+    }
+    if (placementDepth === 0) {
+        persistModels(project);
+    }
     return reference;
 }
 
