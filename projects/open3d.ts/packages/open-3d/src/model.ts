@@ -361,6 +361,7 @@ function lastSegment(key: string): string {
 
 const registry = new WeakMap<Project, Map<string, ModelInstanceRef>>();
 let placementDepth = 0;
+let editCounter = 0;
 
 function recordOf(reference: ModelInstanceRef): ModelRecord {
     return {
@@ -424,6 +425,7 @@ function persistModels(project: Project): void {
     const entries = [...registryOf(project).values()];
     if (entries.length === 0) return;
     project.edit(entries.map((entry) => ({ kind: 'record-model' as const, record: recordOf(entry) })));
+    editCounter += 1;
 }
 
 interface RunResult {
@@ -465,6 +467,7 @@ function runModel<P extends ModelParams>(
                 return mapped;
             });
             const commit = project.edit(rewritten);
+            editCounter += 1;
             const results = commit.results.map((rawResult, index) => {
                 const result = { ...(rawResult as unknown as Record<string, unknown>) };
                 const kind = (commands[index] as unknown as Record<string, unknown>).kind as string;
@@ -568,6 +571,93 @@ function placeWithin<P extends ModelParams>(
 /** Places a reusable model module into a project at the current revision. */
 export function modelPlace<P extends ModelParams>(project: Project, definition: ModelDef<P>, options: ModelPlaceOptions<P> = {}): ModelInstanceRef {
     return placeWithin(project, definition, options, '', IDENTITY_RIGID);
+}
+
+/**
+ * Rebuilds a root model instance with new parameter values, keeping its path,
+ * key and definition identity while replacing its placements and definitions.
+ *
+ * Parameters are merged over the instance's current values and validated before
+ * anything is touched. A failed rebuild restores the previous document body and
+ * registry entries; clips that still drive the old placements or definitions
+ * refuse the change before removal starts.
+ */
+export function reconfigureModel<P extends ModelParams>(
+    project: Project,
+    instance: ModelInstanceRef | string,
+    definition: ModelDef<P>,
+    params?: Partial<ParamValues<P>>,
+): ModelInstanceRef {
+    const path = typeof instance === 'string' ? instance : instance.path;
+    if (path.includes('/')) {
+        throw new RangeError(`model instance \`${path}\` is nested; reconfigure its root instance instead`);
+    }
+    const map = registryOf(project);
+    const previous = map.get(path);
+    if (!previous) {
+        throw new RangeError(`model instance path \`${path}\` does not exist`);
+    }
+    if (previous.definitionKey !== definition.key) {
+        throw new RangeError(`model instance \`${path}\` was built by \`${previous.definitionKey}\`, not \`${definition.key}\``);
+    }
+    const merged = {
+        ...(previous.params as Record<string, number | string>),
+        ...((params ?? {}) as Record<string, number | string>),
+    };
+    const resolved = resolveParams(definition, merged as Partial<ParamValues<P>>);
+    const backup = new Map(map);
+    const subtree = [...map.keys()].filter((entry) => entry === path || entry.startsWith(`${path}/`));
+    const objects = new Set<number>();
+    const definitions = new Set<number>();
+    for (const entry of subtree) {
+        const reference = map.get(entry);
+        if (!reference) continue;
+        for (const id of reference.objects) objects.add(id);
+        for (const id of reference.definitions) definitions.add(id);
+    }
+    const startEdits = editCounter;
+    try {
+        for (const entry of subtree) map.delete(entry);
+        project.edit([
+            ...subtree.map((entry) => ({ kind: 'forget-model' as const, path: entry })),
+            ...[...objects].map((object) => ({ kind: 'remove-object' as const, object })),
+            ...[...definitions].map((definitionId) => ({ kind: 'remove-definition' as const, definition: definitionId })),
+        ]);
+        editCounter += 1;
+        placementDepth += 1;
+        try {
+            const result = runModel(project, definition, resolved as Partial<ParamValues<P>>, path, IDENTITY_RIGID);
+            const reference: ModelInstanceRef = {
+                key: previous.key,
+                path,
+                definitionKey: definition.key,
+                params: Object.freeze(resolved),
+                ports: Object.freeze(result.ports),
+                objects: Object.freeze(result.objects),
+                definitions: Object.freeze(result.definitions),
+            };
+            map.set(path, reference);
+        }
+        finally {
+            placementDepth -= 1;
+        }
+        if (placementDepth === 0) persistModels(project);
+        return map.get(path)!;
+    }
+    catch (error) {
+        const applied = editCounter - startEdits;
+        for (let step = 0; step < applied; step += 1) {
+            try {
+                project.undo();
+            }
+            catch {
+                break;
+            }
+        }
+        map.clear();
+        for (const [entry, reference] of backup) map.set(entry, reference);
+        throw error;
+    }
 }
 
 /** Looks up a placed module instance by its stable key path. */
