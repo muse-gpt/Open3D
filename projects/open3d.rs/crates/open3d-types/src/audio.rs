@@ -596,12 +596,19 @@ pub(crate) fn audio_insert_frames(
         .flat_map(|track| track.clips.iter())
         .filter(|clip| !clip.locked && clip.start_frame >= at_frame)
         .count();
+    let locked_clips: Vec<String> = record
+        .tracks
+        .iter()
+        .flat_map(|track| track.clips.iter().map(move |clip| (track.id.as_str(), clip)))
+        .filter(|(_, clip)| clip.locked && clip.start_frame >= at_frame)
+        .map(|(track, clip)| format!("{track}/{}", clip.id))
+        .collect();
     record.insert_frames(at_frame, frames)?;
     let duration_frames = record.duration_frames;
     let base = time_base(&record)?;
     let total_samples = sample_at_frame(base, record.sample_rate, duration_frames)?;
     document.set_audio(Some(record))?;
-    Ok(AudioInsertFramesResult { duration_frames, total_samples, moved })
+    Ok(AudioInsertFramesResult { duration_frames, total_samples, moved, locked_clips })
 }
 
 /// 读取文档的音轨状态；没有配置音轨时返回 `None`。
@@ -904,6 +911,7 @@ mod tests {
         assert_eq!(result.duration_frames, 198);
         assert_eq!(result.total_samples, 396_000);
         assert_eq!(result.moved, 1);
+        assert_eq!(result.locked_clips, vec!["sfx/locked".to_owned()]);
         let state = audio_state_typed(&inserted.document).expect("state").expect("audio state");
         let clips = &state.tracks[0].clips;
         assert_eq!(clips[0].start_frame, 48);

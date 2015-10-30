@@ -1643,6 +1643,7 @@ struct CommandResultDto {
     fade_out: Option<u32>,
     #[js_name = "locked"]
     locked_flag: Option<bool>,
+    locked_clips: Option<Vec<String>>,
     left: Option<AudioClipDto>,
     right: Option<AudioClipDto>,
     tracks: Option<usize>,
@@ -1991,6 +1992,7 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             out.duration_frames = Some(r.duration_frames);
             out.total_samples = Some(r.total_samples);
             out.moved = Some(r.moved);
+            out.locked_clips = Some(r.locked_clips);
         }
         CommandResult::RecordModel(r) => {
             out.kind = "record-model".to_owned();

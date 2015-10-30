@@ -1222,6 +1222,8 @@ pub struct AudioInsertFramesResult {
     pub total_samples: usize,
     /// Unlocked clips moved later by the pause.
     pub moved: usize,
+    /// Locked `track/clip` ids at or after the pause point whose frames stayed put.
+    pub locked_clips: Vec<String>,
 }
 
 /// A model instance record was written or replaced.
