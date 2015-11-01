@@ -13,7 +13,7 @@
 import { ModelDocument } from './document.js';
 import type { ChangeSet, CheckReport, CheckRequest, Command, CommandResults, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
 import { modelInspect, modelInstances, modelPlace, reconfigureModel } from './model.js';
-import type { ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions, ParamValues } from './model.js';
+import type { ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions, ModelReconfigureOptions, ParamValues } from './model.js';
 import { native } from './native.js';
 
 /** The outcome of one accepted batch, or of one undo or redo step. */
@@ -117,8 +117,14 @@ export class Project {
         instance: ModelInstanceRef | string,
         definition: ModelDef<P>,
         params?: Partial<ParamValues<P>>,
+    ): ModelInstanceRef;
+    reconfigureModel(instance: ModelInstanceRef | string, options: ModelReconfigureOptions): ModelInstanceRef;
+    reconfigureModel(
+        instance: ModelInstanceRef | string,
+        definitionOrOptions: ModelDef<ModelParams> | ModelReconfigureOptions,
+        params?: Partial<ParamValues<ModelParams>>,
     ): ModelInstanceRef {
-        return reconfigureModel(this, instance, definition, params);
+        return reconfigureModel(this, instance, definitionOrOptions as ModelDef<ModelParams>, params);
     }
 
     /** Namespace-shaped view of the module authoring actions. */
@@ -129,15 +135,27 @@ export class Project {
             definition: ModelDef<P>,
             params?: Partial<ParamValues<P>>,
         ): ModelInstanceRef;
+        reconfigure(instance: ModelInstanceRef | string, options: ModelReconfigureOptions): ModelInstanceRef;
         inspect(path: string): ModelInstanceRef | undefined;
         list(): readonly ModelInstanceRef[];
     } {
-        return {
+        const actions = {
             place: <P extends ModelParams>(definition: ModelDef<P>, options: ModelPlaceOptions<P> = {}) => modelPlace(this, definition, options),
-            reconfigure: <P extends ModelParams>(instance: ModelInstanceRef | string, definition: ModelDef<P>, params?: Partial<ParamValues<P>>) =>
-                reconfigureModel(this, instance, definition, params),
+            reconfigure: (instance: ModelInstanceRef | string, definitionOrOptions: ModelDef<ModelParams> | ModelReconfigureOptions, params?: Partial<ParamValues<ModelParams>>) =>
+                reconfigureModel(this, instance, definitionOrOptions as ModelDef<ModelParams>, params),
             inspect: (path: string) => modelInspect(this, path),
             list: () => modelInstances(this),
+        };
+        return actions as unknown as {
+            place<P extends ModelParams>(definition: ModelDef<P>, options?: ModelPlaceOptions<P>): ModelInstanceRef;
+            reconfigure<P extends ModelParams>(
+                instance: ModelInstanceRef | string,
+                definition: ModelDef<P>,
+                params?: Partial<ParamValues<P>>,
+            ): ModelInstanceRef;
+            reconfigure(instance: ModelInstanceRef | string, options: ModelReconfigureOptions): ModelInstanceRef;
+            inspect(path: string): ModelInstanceRef | undefined;
+            list(): readonly ModelInstanceRef[];
         };
     }
 
