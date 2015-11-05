@@ -1,4 +1,4 @@
-import type { Command, Commit } from './document.js';
+import type { Command, Commit, VertexWeights } from './document.js';
 import { native } from './native.js';
 import type { ModelRecord } from './document.js';
 import type { Project } from './project.js';
@@ -127,6 +127,19 @@ export function defineModel<P extends ModelParams>(specification: ModelSpecifica
 /** Parameter overrides accepted by the options-shaped reconfigure call. */
 export interface ModelReconfigureOptions {
     readonly params?: Readonly<Record<string, number | string>>;
+    /**
+     * Carry skin weights, clips, face materials and placement overrides from
+     * the old parts to the rebuilt parts by name. Defaults to false, which
+     * refuses the rebuild whenever a clip or placement still references them.
+     */
+    readonly preserve?: boolean;
+}
+
+/** Options for swapping one root model instance to another registered definition. */
+export interface ModelReplaceOptions<P extends ModelParams = ModelParams> {
+    readonly params?: Partial<ParamValues<P>>;
+    /** See {@link ModelReconfigureOptions.preserve}. */
+    readonly preserve?: boolean;
 }
 
 type Rigid = { readonly translation: readonly [number, number, number]; readonly rotation: readonly [number, number, number, number] };
@@ -369,7 +382,6 @@ function lastSegment(key: string): string {
 const registry = new WeakMap<Project, Map<string, ModelInstanceRef>>();
 const definedModels = new Map<string, ModelDef<ModelParams>>();
 let placementDepth = 0;
-let editCounter = 0;
 
 function recordOf(reference: ModelInstanceRef): ModelRecord {
     return {
@@ -433,7 +445,6 @@ function persistModels(project: Project): void {
     const entries = [...registryOf(project).values()];
     if (entries.length === 0) return;
     project.edit(entries.map((entry) => ({ kind: 'record-model' as const, record: recordOf(entry) })));
-    editCounter += 1;
 }
 
 interface RunResult {
@@ -474,11 +485,40 @@ function runModel<P extends ModelParams>(
                 if (kind === 'place') objectsInBatch.push(nextObject++);
                 return mapped;
             });
-            const commit = project.edit(rewritten);
-            editCounter += 1;
-            const results = commit.results.map((rawResult, index) => {
-                const result = { ...(rawResult as unknown as Record<string, unknown>) };
-                const kind = (commands[index] as unknown as Record<string, unknown>).kind as string;
+            // Rebuilding the same namespace reuses an existing material slot by
+            // its prefixed name instead of declaring a duplicate; a changed
+            // colour updates that slot in place so faces keep pointing at it.
+            const existingMaterials = new Map<string, { slot: number; color: string }>();
+            project.current().summary().materials.forEach((material, index) => {
+                existingMaterials.set(material.name, { slot: index, color: material.color });
+            });
+            const executable: Command[] = [];
+            const updates: Command[] = [];
+            const scheduled: ({ result: Record<string, unknown> } | { executableIndex: number })[] = [];
+            for (const mapped of rewritten) {
+                const record = mapped as unknown as Record<string, unknown>;
+                if (record.kind === 'add-material' && typeof record.name === 'string' && typeof record.color === 'string') {
+                    const existing = existingMaterials.get(record.name);
+                    if (existing) {
+                        if (existing.color.toLowerCase() !== record.color.toLowerCase()) {
+                            updates.push({ kind: 'material-update', slot: existing.slot, color: record.color });
+                        }
+                        existingMaterials.set(record.name, { slot: existing.slot, color: record.color });
+                        scheduled.push({ result: { kind: 'add-material', slot: existing.slot, name: record.name, color: record.color } });
+                        continue;
+                    }
+                }
+                scheduled.push({ executableIndex: executable.length });
+                executable.push(mapped);
+            }
+            const batch: Command[] = [...executable, ...updates];
+            const commit = batch.length > 0 ? project.edit(batch) : null;
+            const results = commands.map((command, index) => {
+                const entry = scheduled[index]!;
+                const result = 'result' in entry
+                    ? entry.result
+                    : { ...((commit?.results[entry.executableIndex] ?? {}) as Record<string, unknown>) };
+                const kind = (command as unknown as Record<string, unknown>).kind as string;
                 if (DEFINITION_COMMAND_KINDS.has(kind) && typeof result.definition === 'number') {
                     const host = result.definition as number;
                     const local = definitionsInBatch.indexOf(host);
@@ -494,7 +534,7 @@ function runModel<P extends ModelParams>(
                     const local = definitionsInBatch.indexOf(host);
                     if (local >= 0) (result.preview as Record<string, unknown>).definition = local;
                 }
-                return result as unknown as (typeof commit.results)[number];
+                return result as unknown as Commit['results'][number];
             });
             definitions.length = 0;
             definitions.push(...definitionsInBatch);
@@ -504,7 +544,11 @@ function runModel<P extends ModelParams>(
             // come from place), in host space.
             for (const host of definitionsInBatch) if (!outputDefinitions.includes(host)) outputDefinitions.push(host);
             for (const host of objectsInBatch) if (!outputObjects.includes(host)) outputObjects.push(host);
-            return { document: commit.document, results, changed: commit.changed };
+            return {
+                document: commit?.document ?? project.current(),
+                results: results as unknown as Commit['results'],
+                changed: (commit?.changed ?? {}) as Commit['changed'],
+            };
         },
         port(point, options = {}) {
             return {
@@ -581,6 +625,275 @@ export function modelPlace<P extends ModelParams>(project: Project, definition: 
     return placeWithin(project, definition, options, '', IDENTITY_RIGID);
 }
 
+/** Raw persisted document views needed to carry references across a rebuild. */
+interface RawVertex {
+    readonly id: number;
+    readonly alive?: boolean;
+}
+interface RawFace {
+    readonly id: number;
+    readonly material?: number;
+}
+interface RawMorph {
+    readonly name?: string;
+    readonly weight?: number;
+}
+interface RawDefinition {
+    readonly id: number;
+    readonly name?: string;
+    readonly mesh?: { readonly vertices?: readonly RawVertex[]; readonly faces?: readonly RawFace[] };
+    readonly weights?: readonly VertexWeights[];
+    readonly morphs?: readonly RawMorph[];
+}
+interface RawObject {
+    readonly id: number;
+    readonly name?: string;
+    readonly visible?: boolean;
+    readonly material_overrides?: Readonly<Record<string, number>>;
+}
+interface RawClip {
+    readonly name: string;
+    readonly tracks?: readonly unknown[];
+    readonly morphs?: readonly { definition: number; morph: string; keys: readonly unknown[] }[];
+    readonly objects?: readonly { object: string; keys: readonly unknown[] }[];
+    readonly [key: string]: unknown;
+}
+interface RawDocument {
+    readonly definitions?: readonly RawDefinition[];
+    readonly objects?: readonly RawObject[];
+    readonly clips?: readonly RawClip[];
+}
+
+/**
+ * Builds the commands that carry weights, clips, face materials, morph state
+ * and placement overrides from the old parts to the rebuilt parts by name.
+ */
+function preservationCommands(
+    before: RawDocument,
+    oldObjects: ReadonlySet<number>,
+    oldDefinitions: ReadonlySet<number>,
+    after: RawDocument,
+    freshObjects: readonly number[],
+    freshDefinitions: readonly number[],
+    affectedClips: readonly RawClip[],
+    label: string,
+): Command[] {
+    const oldDefs = (before.definitions ?? []).filter((entry) => oldDefinitions.has(entry.id));
+    const oldObjs = (before.objects ?? []).filter((entry) => oldObjects.has(entry.id));
+    const freshObjectIds = new Set(freshObjects);
+    const freshDefinitionIds = new Set(freshDefinitions);
+    const newDefs = (after.definitions ?? []).filter((entry) => freshDefinitionIds.has(entry.id));
+    const newObjs = (after.objects ?? []).filter((entry) => freshObjectIds.has(entry.id));
+    const newDefByName = new Map<string, RawDefinition>();
+    for (const entry of newDefs) if (typeof entry.name === 'string') newDefByName.set(entry.name, entry);
+    const newObjByName = new Map<string, RawObject>();
+    for (const entry of newObjs) if (typeof entry.name === 'string') newObjByName.set(entry.name, entry);
+    const oldObjNames = new Set<string>();
+    for (const entry of oldObjs) if (typeof entry.name === 'string') oldObjNames.add(entry.name);
+
+    const commands: Command[] = [];
+    for (const oldDef of oldDefs) {
+        const name = oldDef.name ?? '';
+        const replacement = newDefByName.get(name);
+        const oldWeights = oldDef.weights ?? [];
+        const oldFaces = oldDef.mesh?.faces ?? [];
+        const oldMaterials = oldFaces.map((face) => face.material ?? 0);
+        const uniqueMaterials = [...new Set(oldMaterials)];
+        if (!replacement) {
+            const carriesBinding = oldWeights.length > 0;
+            const carriesMaterial = uniqueMaterials.some((material) => material !== 0);
+            if (carriesBinding || carriesMaterial) {
+                throw new RangeError(`${label}: part \`${name}\` carried skin or material data, but the rebuilt instance has no part with that name`);
+            }
+            continue;
+        }
+        if (oldWeights.length > 0) {
+            const oldAlive = (oldDef.mesh?.vertices ?? []).filter((vertex) => vertex.alive !== false).length;
+            const newAlive = (replacement.mesh?.vertices ?? []).filter((vertex) => vertex.alive !== false).length;
+            if (oldAlive !== newAlive) {
+                throw new RangeError(`${label}: part \`${name}\` changed from ${oldAlive} to ${newAlive} vertices, so its skin weights cannot be carried`);
+            }
+            commands.push({
+                kind: 'set-weights',
+                definition: replacement.id,
+                weights: oldWeights.map((weighted) => ({
+                    vertex: weighted.vertex,
+                    influences: weighted.influences.map((influence) => ({ joint: influence.joint, weight: influence.weight })),
+                })),
+            });
+        }
+        const newFaces = replacement.mesh?.faces ?? [];
+        if (oldFaces.length > 0) {
+            if (newFaces.length === oldFaces.length) {
+                for (const material of uniqueMaterials) {
+                    const ids = newFaces.filter((_, index) => oldMaterials[index] === material).map((face) => face.id);
+                    const differs = newFaces.some((face, index) => oldMaterials[index] === material && (face.material ?? 0) !== material);
+                    if (differs && ids.length > 0) {
+                        commands.push({ kind: 'assign-material', definition: replacement.id, by: { kind: 'ids', ids }, slot: material });
+                    }
+                }
+            }
+            else if (uniqueMaterials.length === 1) {
+                const material = uniqueMaterials[0]!;
+                const differs = newFaces.some((face) => (face.material ?? 0) !== material);
+                if (differs && newFaces.length > 0) {
+                    commands.push({
+                        kind: 'assign-material',
+                        definition: replacement.id,
+                        by: { kind: 'ids', ids: newFaces.map((face) => face.id) },
+                        slot: material,
+                    });
+                }
+            }
+            else if (uniqueMaterials.some((material) => material !== 0)) {
+                throw new RangeError(`${label}: part \`${name}\` changed face count, so its face materials cannot be carried`);
+            }
+        }
+        const newMorphs = new Map<string, number>();
+        for (const morph of replacement.morphs ?? []) {
+            if (typeof morph.name === 'string') newMorphs.set(morph.name, typeof morph.weight === 'number' ? morph.weight : 0);
+        }
+        for (const morph of oldDef.morphs ?? []) {
+            if (typeof morph.name !== 'string' || typeof morph.weight !== 'number') continue;
+            const current = newMorphs.get(morph.name);
+            if (current === undefined) continue;
+            if (Math.abs(current - morph.weight) > 1e-6) {
+                commands.push({ kind: 'morph-weight', definition: replacement.id, name: morph.name, weight: morph.weight });
+            }
+        }
+    }
+    for (const oldObj of oldObjs) {
+        const name = oldObj.name ?? '';
+        const replacement = newObjByName.get(name);
+        const overrides = Object.entries(oldObj.material_overrides ?? {});
+        if (!replacement) {
+            if (oldObj.visible === false || overrides.length > 0) {
+                throw new RangeError(`${label}: placement \`${name}\` carried visibility or material overrides, but the rebuilt instance has no part with that name`);
+            }
+            continue;
+        }
+        if (oldObj.visible === false && replacement.visible !== false) {
+            commands.push({ kind: 'show-object', object: replacement.id, visible: false });
+        }
+        for (const [slot, material] of overrides) {
+            commands.push({ kind: 'override-material', object: replacement.id, slot: Number(slot), material });
+        }
+    }
+    for (const clip of affectedClips) {
+        const morphs = (clip.morphs ?? []).map((track) => {
+            const oldDef = oldDefs.find((entry) => entry.id === track.definition);
+            if (!oldDef) return { ...track };
+            const replacement = newDefByName.get(oldDef.name ?? '');
+            if (!replacement) {
+                throw new RangeError(`${label}: clip \`${clip.name}\` drives shape key \`${track.morph}\` of \`${oldDef.name}\`, which the rebuilt instance no longer has`);
+            }
+            return { ...track, definition: replacement.id };
+        });
+        const objects = (clip.objects ?? []).map((track) => {
+            if (!oldObjNames.has(track.object)) return { ...track };
+            if (!newObjByName.has(track.object)) {
+                throw new RangeError(`${label}: clip \`${clip.name}\` drives placement \`${track.object}\`, which the rebuilt instance no longer has`);
+            }
+            return { ...track };
+        });
+        const rebuilt: Record<string, unknown> = {
+            ...clip,
+            tracks: clip.tracks ?? [],
+        };
+        if (clip.morphs !== undefined) rebuilt.morphs = morphs;
+        if (clip.objects !== undefined) rebuilt.objects = objects;
+        commands.push({ kind: 'clip-add', clip: rebuilt as unknown as Extract<Command, { kind: 'clip-add' }>['clip'] });
+    }
+    return commands;
+}
+
+/** Rebuilds one root instance in place inside a single undoable transaction. */
+function rebuildRootModel(
+    project: Project,
+    path: string,
+    previous: ModelInstanceRef,
+    definition: ModelDef<any>,
+    supplied: Readonly<Record<string, number | string>> | undefined,
+    mergePrevious: boolean,
+    preserve: boolean,
+    label: string,
+): ModelInstanceRef {
+    const map = registryOf(project);
+    const merged = mergePrevious
+        ? { ...(previous.params as Record<string, number | string>), ...(supplied ?? {}) }
+        : { ...(supplied ?? {}) };
+    const resolved = resolveParams(definition, merged as Partial<ParamValues<any>>);
+    const backup = new Map(map);
+    const subtree = [...map.keys()].filter((entry) => entry === path || entry.startsWith(`${path}/`));
+    const oldObjects = new Set<number>();
+    const oldDefinitions = new Set<number>();
+    for (const entry of subtree) {
+        const reference = map.get(entry);
+        if (!reference) continue;
+        for (const id of reference.objects) oldObjects.add(id);
+        for (const id of reference.definitions) oldDefinitions.add(id);
+    }
+    return project.transaction(() => {
+        try {
+            let before: RawDocument | undefined;
+            let affectedClips: RawClip[] = [];
+            if (preserve) {
+                before = JSON.parse(project.current().text) as RawDocument;
+                const oldObjNames = new Set<string>();
+                for (const entry of before.objects ?? []) {
+                    if (oldObjects.has(entry.id) && typeof entry.name === 'string') oldObjNames.add(entry.name);
+                }
+                affectedClips = (before.clips ?? [])
+                    .filter(
+                        (clip) =>
+                            (clip.morphs ?? []).some((track) => oldDefinitions.has(track.definition)) ||
+                            (clip.objects ?? []).some((track) => oldObjNames.has(track.object)),
+                    )
+                    .map((clip) => JSON.parse(JSON.stringify(clip)) as RawClip);
+                if (affectedClips.length > 0) {
+                    project.edit(affectedClips.map((clip) => ({ kind: 'clip-remove' as const, name: clip.name })));
+                }
+            }
+            for (const entry of subtree) map.delete(entry);
+            project.edit([
+                ...subtree.map((entry) => ({ kind: 'forget-model' as const, path: entry })),
+                ...[...oldObjects].map((object) => ({ kind: 'remove-object' as const, object })),
+                ...[...oldDefinitions].map((definitionId) => ({ kind: 'remove-definition' as const, definition: definitionId })),
+            ]);
+            placementDepth += 1;
+            let result: RunResult;
+            try {
+                result = runModel(project, definition, resolved as Partial<ParamValues<any>>, path, IDENTITY_RIGID);
+                const reference: ModelInstanceRef = {
+                    key: previous.key,
+                    path,
+                    definitionKey: definition.key,
+                    params: Object.freeze(resolved as Record<string, number | string>),
+                    ports: Object.freeze(result.ports),
+                    objects: Object.freeze(result.objects),
+                    definitions: Object.freeze(result.definitions),
+                };
+                map.set(path, reference);
+            }
+            finally {
+                placementDepth -= 1;
+            }
+            if (preserve && before) {
+                const after = JSON.parse(project.current().text) as RawDocument;
+                const transfer = preservationCommands(before, oldObjects, oldDefinitions, after, result.objects, result.definitions, affectedClips, label);
+                if (transfer.length > 0) project.edit(transfer);
+            }
+            if (placementDepth === 0) persistModels(project);
+            return map.get(path)!;
+        }
+        catch (error) {
+            map.clear();
+            for (const [entry, reference] of backup) map.set(entry, reference);
+            throw error;
+        }
+    });
+}
+
 /**
  * Rebuilds a root model instance with new parameter values, keeping its path,
  * key and definition identity while replacing its placements and definitions.
@@ -588,7 +901,8 @@ export function modelPlace<P extends ModelParams>(project: Project, definition: 
  * Parameters are merged over the instance's current values and validated before
  * anything is touched. A failed rebuild restores the previous document body and
  * registry entries; clips that still drive the old placements or definitions
- * refuse the change before removal starts.
+ * refuse the change before removal starts unless `preserve` carries them over
+ * by part name.
  */
 export function reconfigureModel<P extends ModelParams>(
     project: Project,
@@ -632,64 +946,61 @@ export function reconfigureModel(
         : definitionOrOptions && typeof definitionOrOptions === 'object'
           ? (definitionOrOptions as ModelReconfigureOptions).params
           : undefined;
-    const merged = {
-        ...(previous.params as Record<string, number | string>),
-        ...((overrides ?? {}) as Record<string, number | string>),
-    };
-    const resolved = resolveParams(definition, merged as Partial<ParamValues<any>>);
-    const backup = new Map(map);
-    const subtree = [...map.keys()].filter((entry) => entry === path || entry.startsWith(`${path}/`));
-    const objects = new Set<number>();
-    const definitions = new Set<number>();
-    for (const entry of subtree) {
-        const reference = map.get(entry);
-        if (!reference) continue;
-        for (const id of reference.objects) objects.add(id);
-        for (const id of reference.definitions) definitions.add(id);
+    const preserve =
+        !explicit(definitionOrOptions) &&
+        definitionOrOptions !== undefined &&
+        typeof definitionOrOptions === 'object' &&
+        Boolean((definitionOrOptions as ModelReconfigureOptions).preserve);
+    return rebuildRootModel(
+        project,
+        path,
+        previous,
+        definition,
+        overrides as Readonly<Record<string, number | string>> | undefined,
+        true,
+        preserve,
+        `model instance \`${path}\``,
+    );
+}
+
+/**
+ * Swaps a root model instance to another registered definition while keeping
+ * its path and key so parts can change without touching the rest of the scene.
+ */
+export function replaceModel<P extends ModelParams>(
+    project: Project,
+    instance: ModelInstanceRef | string,
+    definition: ModelDef<P> | string,
+    options: ModelReplaceOptions<P> = {},
+): ModelInstanceRef {
+    const path = typeof instance === 'string' ? instance : instance.path;
+    if (path.includes('/')) {
+        throw new RangeError(`model instance \`${path}\` is nested; replace its root instance instead`);
     }
-    const startEdits = editCounter;
-    try {
-        for (const entry of subtree) map.delete(entry);
-        project.edit([
-            ...subtree.map((entry) => ({ kind: 'forget-model' as const, path: entry })),
-            ...[...objects].map((object) => ({ kind: 'remove-object' as const, object })),
-            ...[...definitions].map((definitionId) => ({ kind: 'remove-definition' as const, definition: definitionId })),
-        ]);
-        editCounter += 1;
-        placementDepth += 1;
-        try {
-            const result = runModel(project, definition, resolved as Partial<ParamValues<any>>, path, IDENTITY_RIGID);
-            const reference: ModelInstanceRef = {
-                key: previous.key,
-                path,
-                definitionKey: definition.key,
-                params: Object.freeze(resolved as Record<string, number | string>),
-                ports: Object.freeze(result.ports),
-                objects: Object.freeze(result.objects),
-                definitions: Object.freeze(result.definitions),
-            };
-            map.set(path, reference);
-        }
-        finally {
-            placementDepth -= 1;
-        }
-        if (placementDepth === 0) persistModels(project);
-        return map.get(path)!;
+    const map = registryOf(project);
+    const previous = map.get(path);
+    if (!previous) {
+        throw new RangeError(`model instance path \`${path}\` does not exist`);
     }
-    catch (error) {
-        const applied = editCounter - startEdits;
-        for (let step = 0; step < applied; step += 1) {
-            try {
-                project.undo();
-            }
-            catch {
-                break;
-            }
-        }
-        map.clear();
-        for (const [entry, reference] of backup) map.set(entry, reference);
-        throw error;
+    const resolved = typeof definition === 'string' ? definedModels.get(definition) : definition;
+    if (!resolved) {
+        throw new RangeError(`model definition \`${String(definition)}\` is not loaded; define it before replacing \`${path}\``);
     }
+    return rebuildRootModel(
+        project,
+        path,
+        previous,
+        resolved,
+        options.params as Readonly<Record<string, number | string>> | undefined,
+        previous.definitionKey === resolved.key,
+        Boolean(options.preserve),
+        `model instance \`${path}\``,
+    );
+}
+
+/** Drops cached instance lookups so records are re-read after undo or redo. */
+export function resetModelRegistry(project: Project): void {
+    registry.delete(project);
 }
 
 /** Looks up a placed module instance by its stable key path. */

@@ -12,8 +12,8 @@
  */
 import { ModelDocument } from './document.js';
 import type { ChangeSet, CheckReport, CheckRequest, Command, CommandResults, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
-import { modelInspect, modelInstances, modelPlace, reconfigureModel } from './model.js';
-import type { ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions, ModelReconfigureOptions, ParamValues } from './model.js';
+import { modelInspect, modelInstances, modelPlace, reconfigureModel, replaceModel, resetModelRegistry } from './model.js';
+import type { ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions, ModelReconfigureOptions, ModelReplaceOptions, ParamValues } from './model.js';
 import { native } from './native.js';
 
 /** The outcome of one accepted batch, or of one undo or redo step. */
@@ -127,6 +127,15 @@ export class Project {
         return reconfigureModel(this, instance, definitionOrOptions as ModelDef<ModelParams>, params);
     }
 
+    /** Swaps a root model instance to another registered definition in one undoable step. */
+    replaceModel<P extends ModelParams>(
+        instance: ModelInstanceRef | string,
+        definition: ModelDef<P> | string,
+        options?: ModelReplaceOptions<P>,
+    ): ModelInstanceRef {
+        return replaceModel(this, instance, definition, options);
+    }
+
     /** Namespace-shaped view of the module authoring actions. */
     get model(): {
         place<P extends ModelParams>(definition: ModelDef<P>, options?: ModelPlaceOptions<P>): ModelInstanceRef;
@@ -136,6 +145,11 @@ export class Project {
             params?: Partial<ParamValues<P>>,
         ): ModelInstanceRef;
         reconfigure(instance: ModelInstanceRef | string, options: ModelReconfigureOptions): ModelInstanceRef;
+        replace<P extends ModelParams>(
+            instance: ModelInstanceRef | string,
+            definition: ModelDef<P> | string,
+            options?: ModelReplaceOptions<P>,
+        ): ModelInstanceRef;
         inspect(path: string): ModelInstanceRef | undefined;
         list(): readonly ModelInstanceRef[];
     } {
@@ -143,6 +157,8 @@ export class Project {
             place: <P extends ModelParams>(definition: ModelDef<P>, options: ModelPlaceOptions<P> = {}) => modelPlace(this, definition, options),
             reconfigure: (instance: ModelInstanceRef | string, definitionOrOptions: ModelDef<ModelParams> | ModelReconfigureOptions, params?: Partial<ParamValues<ModelParams>>) =>
                 reconfigureModel(this, instance, definitionOrOptions as ModelDef<ModelParams>, params),
+            replace: <P extends ModelParams>(instance: ModelInstanceRef | string, definition: ModelDef<P> | string, options?: ModelReplaceOptions<P>) =>
+                replaceModel(this, instance, definition, options),
             inspect: (path: string) => modelInspect(this, path),
             list: () => modelInstances(this),
         };
@@ -154,6 +170,11 @@ export class Project {
                 params?: Partial<ParamValues<P>>,
             ): ModelInstanceRef;
             reconfigure(instance: ModelInstanceRef | string, options: ModelReconfigureOptions): ModelInstanceRef;
+            replace<P extends ModelParams>(
+                instance: ModelInstanceRef | string,
+                definition: ModelDef<P> | string,
+                options?: ModelReplaceOptions<P>,
+            ): ModelInstanceRef;
             inspect(path: string): ModelInstanceRef | undefined;
             list(): readonly ModelInstanceRef[];
         };
@@ -179,6 +200,37 @@ export class Project {
         this.history.push(commit.document);
         this.cursor = this.history.length - 1;
         return { document: commit.document, results: commit.results, revision: commit.document.revision, changed: commit.changed };
+    }
+
+    /**
+     * Runs a group of edits as one undoable step.
+     *
+     * Every accepted batch inside the callback collapses into a single history
+     * entry at the final document, so one undo restores the state before the
+     * group. A throw restores the document, revision and history untouched.
+     */
+    transaction<T>(run: () => T): T {
+        this.ensureOpen();
+        const startCursor = this.cursor;
+        const startDocument = this.document;
+        const startHistory = [...this.history];
+        try {
+            const result = run();
+            if (this.document === startDocument) return result;
+            const finalDocument = this.document;
+            this.history.length = startCursor + 1;
+            this.history.push(finalDocument);
+            this.cursor = this.history.length - 1;
+            return result;
+        }
+        catch (error) {
+            this.history.length = 0;
+            this.history.push(...startHistory);
+            this.cursor = startCursor;
+            this.document = startDocument;
+            resetModelRegistry(this);
+            throw error;
+        }
     }
 
     /**
@@ -249,6 +301,7 @@ export class Project {
         const previous = this.document;
         const restored = ModelDocument.open(text);
         this.document = restored;
+        resetModelRegistry(this);
         return { document: restored, results: [], revision: restored.revision, changed: restored.changesSince(previous) };
     }
 
