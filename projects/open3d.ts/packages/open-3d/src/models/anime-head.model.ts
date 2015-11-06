@@ -71,6 +71,7 @@ export default defineModel({
         mouthCorner: param.scalar({ default: 1, min: 0.65, max: 1.35, note: 'multiplier on the smile corner lift' }),
         irisColor: param.color({ default: '#666773' }),
         include: param.scalar({ default: 1, min: 0, max: 1, note: '1 keeps neck and shoulders, 0 builds the head alone' }),
+        withHair: param.scalar({ default: 1, min: 0, max: 1, note: '1 keeps the built-in hair parts, 0 leaves hair to a separate hair module' }),
     },
     build(m, values) {
         const fw = values.faceWidth;
@@ -83,6 +84,7 @@ export default defineModel({
         const mouthCorner = values.mouthCorner;
         const irisColor = values.irisColor;
         const withBust = values.include >= 0.5;
+        const withHair = values.withHair >= 0.5;
 
         // --- face surface ---------------------------------------------------
         const headProfile: ProfileRow[] = [
@@ -421,11 +423,13 @@ export default defineModel({
         const browRId = addStrand('brow.R', browR);
         addTube('ear.L', earL);
         addTube('ear.R', earR);
-        addProfileGrid('hair.cap', capGrid);
-        addProfileGrid('hair.curtain', curtainGrid);
-        fringe.forEach((spec, index) => addStrand(`hair.bang.${index}`, spec));
-        sideLocks.forEach((spec, index) => addStrand(`hair.side.${index}`, spec));
-        backLocks.forEach((spec, index) => addStrand(`hair.back.${index}`, spec));
+        if (withHair) {
+            addProfileGrid('hair.cap', capGrid);
+            addProfileGrid('hair.curtain', curtainGrid);
+            fringe.forEach((spec, index) => addStrand(`hair.bang.${index}`, spec));
+            sideLocks.forEach((spec, index) => addStrand(`hair.side.${index}`, spec));
+            backLocks.forEach((spec, index) => addStrand(`hair.back.${index}`, spec));
+        }
         if (neckSpec && bustGrid) {
             addTube('neck', neckSpec);
             addProfileGrid('bust', bustGrid);
