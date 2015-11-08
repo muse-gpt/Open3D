@@ -476,12 +476,25 @@ interface RunResult {
     readonly definitions: readonly number[];
 }
 
+/** One nested instance override applied while rebuilding a root instance. */
+interface NestedRebuildOverride {
+    readonly definition?: ModelDef<any>;
+    readonly params?: Readonly<Record<string, number | string>>;
+}
+
+/** Overrides addressed by full instance path plus the paths actually visited. */
+interface NestedRebuildState {
+    readonly overrides: ReadonlyMap<string, NestedRebuildOverride>;
+    readonly applied: Set<string>;
+}
+
 function runModel<P extends ModelParams>(
     project: Project,
     definition: ModelDef<P>,
     overrides: Partial<ParamValues<P>> | undefined,
     namespace: string,
     rigid: Rigid,
+    nested?: NestedRebuildState,
 ): RunResult {
     const values = resolveParams(definition, overrides);
     const valuesFrozen = Object.freeze({ ...values });
@@ -582,7 +595,7 @@ function runModel<P extends ModelParams>(
             };
         },
         place(child, options = {}) {
-            const reference = placeWithin(project, child, options, namespace, rigid);
+            const reference = placeWithin(project, child, options, namespace, rigid, nested);
             outputObjects.push(...reference.objects);
             outputDefinitions.push(...reference.definitions);
             return reference;
@@ -607,6 +620,7 @@ function placeWithin<P extends ModelParams>(
     options: ModelPlaceOptions<P>,
     parentNamespace: string,
     parentRigid: Rigid,
+    nested?: NestedRebuildState,
 ): ModelInstanceRef {
     const key = options.key ?? lastSegment(definition.key);
     if (!/^[a-z0-9][a-z0-9._-]*$/i.test(key)) {
@@ -617,17 +631,21 @@ function placeWithin<P extends ModelParams>(
     if (existing) {
         throw new RangeError(`model instance path \`${path}\` already exists`);
     }
+    const override = nested?.overrides.get(path);
+    if (override && nested) nested.applied.add(path);
+    const effectiveDefinition = (override?.definition as ModelDef<P> | undefined) ?? definition;
+    const effectiveParams = (override?.params ?? options.params) as Partial<ParamValues<P>> | undefined;
     const localRigid = asRigid({ at: options.at, local: options.local });
     const rigid = rigidCompose(parentRigid, localRigid);
     placementDepth += 1;
     let reference: ModelInstanceRef;
     try {
-        const result = runModel(project, definition, options.params, path, rigid);
+        const result = runModel(project, effectiveDefinition, effectiveParams, path, rigid, nested);
         reference = {
             key,
             path,
-            definitionKey: definition.key,
-            params: Object.freeze(resolveParams(definition, options.params)),
+            definitionKey: effectiveDefinition.key,
+            params: Object.freeze(resolveParams(effectiveDefinition, effectiveParams)),
             ports: Object.freeze(result.ports),
             objects: Object.freeze(result.objects),
             definitions: Object.freeze(result.definitions),
@@ -840,6 +858,7 @@ function rebuildRootModel(
     mergePrevious: boolean,
     preserve: boolean,
     label: string,
+    nested?: NestedRebuildState,
 ): ModelInstanceRef {
     const map = registryOf(project);
     const merged = mergePrevious
@@ -886,7 +905,14 @@ function rebuildRootModel(
             placementDepth += 1;
             let result: RunResult;
             try {
-                result = runModel(project, definition, resolved as Partial<ParamValues<any>>, path, IDENTITY_RIGID);
+                result = runModel(project, definition, resolved as Partial<ParamValues<any>>, path, IDENTITY_RIGID, nested);
+                if (nested) {
+                    for (const target of nested.overrides.keys()) {
+                        if (!nested.applied.has(target)) {
+                            throw new RangeError(`${label}: nested instance \`${target}\` is not placed by the rebuilt root`);
+                        }
+                    }
+                }
                 const reference: ModelInstanceRef = {
                     key: previous.key,
                     path,
@@ -945,9 +971,6 @@ export function reconfigureModel(
     maybeParams?: Partial<ParamValues<any>>,
 ): ModelInstanceRef {
     const path = typeof instance === 'string' ? instance : instance.path;
-    if (path.includes('/')) {
-        throw new RangeError(`model instance \`${path}\` is nested; reconfigure its root instance instead`);
-    }
     const map = registryOf(project);
     const previous = map.get(path);
     if (!previous) {
@@ -974,21 +997,57 @@ export function reconfigureModel(
         definitionOrOptions !== undefined &&
         typeof definitionOrOptions === 'object' &&
         Boolean((definitionOrOptions as ModelReconfigureOptions).preserve);
-    return rebuildRootModel(
+    const segments = path.split('/');
+    if (segments.length === 1) {
+        return rebuildRootModel(
+            project,
+            path,
+            previous,
+            definition,
+            overrides as Readonly<Record<string, number | string>> | undefined,
+            true,
+            preserve,
+            `model instance \`${path}\``,
+        );
+    }
+    const rootPath = segments[0]!;
+    const rootPrevious = map.get(rootPath);
+    if (!rootPrevious) throw new RangeError(`root model instance \`${rootPath}\` does not exist for \`${path}\``);
+    const rootDefinition = definedModels.get(rootPrevious.definitionKey);
+    if (!rootDefinition) {
+        throw new RangeError(
+            `model definition \`${rootPrevious.definitionKey}\` is not loaded; define it before reconfiguring \`${path}\``,
+        );
+    }
+    const mergedTarget = {
+        ...(previous.params as Record<string, number | string>),
+        ...((overrides ?? {}) as Record<string, number | string>),
+    };
+    const resolvedTarget = resolveParams(definition, mergedTarget as Partial<ParamValues<any>>);
+    const nested: NestedRebuildState = {
+        overrides: new Map([[path, { params: resolvedTarget as Record<string, number | string> }]]),
+        applied: new Set(),
+    };
+    rebuildRootModel(
         project,
-        path,
-        previous,
-        definition,
-        overrides as Readonly<Record<string, number | string>> | undefined,
+        rootPath,
+        rootPrevious,
+        rootDefinition,
+        undefined,
         true,
         preserve,
         `model instance \`${path}\``,
+        nested,
     );
+    const rebuilt = registryOf(project).get(path);
+    if (!rebuilt) throw new RangeError(`model instance \`${path}\` is not placed by the rebuilt root`);
+    return rebuilt;
 }
 
 /**
- * Swaps a root model instance to another registered definition while keeping
- * its path and key so parts can change without touching the rest of the scene.
+ * Swaps a root or nested model instance to another registered definition while
+ * keeping its path and key so parts can change without touching the rest of the
+ * scene. Nested swaps rebuild the root with the nested definition overridden.
  */
 export function replaceModel<P extends ModelParams>(
     project: Project,
@@ -997,9 +1056,6 @@ export function replaceModel<P extends ModelParams>(
     options: ModelReplaceOptions<P> = {},
 ): ModelInstanceRef {
     const path = typeof instance === 'string' ? instance : instance.path;
-    if (path.includes('/')) {
-        throw new RangeError(`model instance \`${path}\` is nested; replace its root instance instead`);
-    }
     const map = registryOf(project);
     const previous = map.get(path);
     if (!previous) {
@@ -1009,16 +1065,51 @@ export function replaceModel<P extends ModelParams>(
     if (!resolved) {
         throw new RangeError(`model definition \`${String(definition)}\` is not loaded; define it before replacing \`${path}\``);
     }
-    return rebuildRootModel(
+    const segments = path.split('/');
+    if (segments.length === 1) {
+        return rebuildRootModel(
+            project,
+            path,
+            previous,
+            resolved,
+            options.params as Readonly<Record<string, number | string>> | undefined,
+            previous.definitionKey === resolved.key,
+            Boolean(options.preserve),
+            `model instance \`${path}\``,
+        );
+    }
+    const rootPath = segments[0]!;
+    const rootPrevious = map.get(rootPath);
+    if (!rootPrevious) throw new RangeError(`root model instance \`${rootPath}\` does not exist for \`${path}\``);
+    const rootDefinition = definedModels.get(rootPrevious.definitionKey);
+    if (!rootDefinition) {
+        throw new RangeError(
+            `model definition \`${rootPrevious.definitionKey}\` is not loaded; define it before replacing \`${path}\``,
+        );
+    }
+    const mergedTarget =
+        previous.definitionKey === resolved.key
+            ? { ...(previous.params as Record<string, number | string>), ...((options.params ?? {}) as Record<string, number | string>) }
+            : { ...((options.params ?? {}) as Record<string, number | string>) };
+    const resolvedTarget = resolveParams(resolved, mergedTarget as Partial<ParamValues<any>>);
+    const nested: NestedRebuildState = {
+        overrides: new Map([[path, { definition: resolved as ModelDef<any>, params: resolvedTarget as Record<string, number | string> }]]),
+        applied: new Set(),
+    };
+    rebuildRootModel(
         project,
-        path,
-        previous,
-        resolved,
-        options.params as Readonly<Record<string, number | string>> | undefined,
-        previous.definitionKey === resolved.key,
+        rootPath,
+        rootPrevious,
+        rootDefinition,
+        undefined,
+        true,
         Boolean(options.preserve),
         `model instance \`${path}\``,
+        nested,
     );
+    const rebuilt = registryOf(project).get(path);
+    if (!rebuilt) throw new RangeError(`model instance \`${path}\` is not placed by the rebuilt root`);
+    return rebuilt;
 }
 
 /** Drops cached instance lookups so records are re-read after undo or redo. */
