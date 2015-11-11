@@ -43,6 +43,7 @@ export class Project {
     private cursor: number;
     private document: ModelDocument;
     private closed = false;
+    private liveTransaction: { cursor: number; document: ModelDocument; history: ModelDocument[] } | null = null;
 
     private constructor(document: ModelDocument) {
         this.document = document;
@@ -234,6 +235,42 @@ export class Project {
     }
 
     /**
+     * Opens a live transaction that stays across several calls and collapses
+     * into one undo entry when {@link commitTransaction} runs.
+     */
+    beginTransaction(): void {
+        this.ensureOpen();
+        if (this.liveTransaction) throw new Error('invalid_input: a live transaction is already open');
+        this.liveTransaction = { cursor: this.cursor, document: this.document, history: [...this.history] };
+    }
+
+    /** Collapses every edit since {@link beginTransaction} into one undo step. */
+    commitTransaction(): void {
+        this.ensureOpen();
+        const start = this.liveTransaction;
+        if (!start) throw new Error('invalid_input: there is no open live transaction');
+        this.liveTransaction = null;
+        if (this.document === start.document) return;
+        const finalDocument = this.document;
+        this.history.length = start.cursor + 1;
+        this.history.push(finalDocument);
+        this.cursor = this.history.length - 1;
+    }
+
+    /** Restores the state before {@link beginTransaction} and drops its edits. */
+    rollbackTransaction(): void {
+        this.ensureOpen();
+        const start = this.liveTransaction;
+        if (!start) return;
+        this.liveTransaction = null;
+        this.history.length = 0;
+        this.history.push(...start.history);
+        this.cursor = start.cursor;
+        this.document = start.document;
+        resetModelRegistry(this);
+    }
+
+    /**
      * Steps back one accepted batch and claims a newer revision.
      *
      * The answer carries the change set between the state being left and the
@@ -291,6 +328,7 @@ export class Project {
     /** Refuses every later call; undo history is dropped. */
     close(): void {
         this.closed = true;
+        this.liveTransaction = null;
         this.history.length = 0;
     }
 
