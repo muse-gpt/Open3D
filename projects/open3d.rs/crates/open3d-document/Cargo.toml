@@ -1,0 +1,15 @@
+[package]
+name = "open3d-document"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Open3D document ownership: transactions, snapshots, revisions and change sets"
+
+[dependencies]
+open3d-types = { path = "../open3d-types" }
+media-mesh = { workspace = true }
+media-types = { workspace = true }
+serde_json = { workspace = true }

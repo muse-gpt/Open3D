@@ -157,7 +157,7 @@ fn axis_degrees(rotation: Quat) -> Option<(Vec3, f32)> {
 ///
 /// A review picture uses this to deform skinned definitions without touching the
 /// document, so a pose can never rewrite the rest pose it was read from.
-pub(crate) fn posed(declaration: &SkeletonDeclaration, clamp: bool) -> Result<(Skeleton, Pose), Error> {
+pub fn posed(declaration: &SkeletonDeclaration, clamp: bool) -> Result<(Skeleton, Pose), Error> {
     let (skeleton, mut pose, _) = evaluate(declaration)?;
     if clamp {
         pose.clamp(&skeleton);
@@ -247,7 +247,7 @@ pub fn pose_typed(declaration: &SkeletonDeclaration, clamp: bool) -> Result<Pose
 pub fn deform_typed(
     declaration: &SkeletonDeclaration,
     clamp: bool,
-    node: crate::doc::Trs,
+    node: open3d_types::Trs,
     positions: &[Vec3],
     influences: &[Vec<InfluenceDeclaration>],
 ) -> Result<DeformResult, Error> {
@@ -289,7 +289,7 @@ pub fn ik_typed(request: &InverseKinematicsRequest) -> Result<InverseKinematicsS
 /// Keys arrive as axis and angle in the joint's own rest space, which is the same
 /// convention the pose protocol uses; the file wants local quaternions, so the
 /// conversion happens here once and the evaluator stays untouched.
-pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>) -> Result<media_mesh::model_exchange::BinaryGltfAnimation, Error> {
+pub fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>) -> Result<media_mesh::model_exchange::BinaryGltfAnimation, Error> {
     if skeleton.is_none() && !(clip.tracks.is_empty() && clip.translations.is_empty()) {
         return Err(Error::invalid_input("glb: animations need a document skeleton"));
     }
@@ -405,7 +405,7 @@ pub fn sample_typed(joints: &[JointDeclaration], clip: &ClipDeclaration, frame: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::Trs;
+    use open3d_types::Trs;
     use crate::clip::{ClipDeclaration, Ease, LoopMode, RotationKey, RotationTrack};
 
     fn joint(name: &str, parent: Option<&str>, head: Vec3, tail: Vec3, up: Vec3) -> JointDeclaration {

@@ -6,7 +6,19 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Open3D facade: one public surface over the base authoring library"
+description = "Open3D facade: one public surface over the six domain crates"
 
 [dependencies]
 open3d-types = { path = "../open3d-types" }
+open3d-document = { path = "../open3d-document" }
+open3d-modeling = { path = "../open3d-modeling" }
+open3d-animation = { path = "../open3d-animation" }
+open3d-viewport = { path = "../open3d-viewport" }
+open3d-exchange = { path = "../open3d-exchange" }
+open3d-audio = { path = "../open3d-audio" }
+geometry = { workspace = true }
+media-mesh = { workspace = true }
+media-types = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

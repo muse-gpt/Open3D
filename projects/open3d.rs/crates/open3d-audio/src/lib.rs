@@ -7,6 +7,10 @@
 //! 命令结果里的 `start_sample` 按有理时间基的绝对端点舍入给出，宿主据此核对
 //! 样本位置而不必在 TypeScript 再算一遍。
 
+#![deny(missing_docs)]
+
+pub mod command;
+
 use media_audio::timeline::{
     AudioAsset as KernelAsset, AudioClip as KernelClip, AudioTimeline as KernelTimeline, AudioTrack as KernelTrack,
     AudioTrackKind as KernelKind, TimelineMixOptions, sample_at_frame, scale_samples,
@@ -21,7 +25,7 @@ use crate::command::{
     AudioAssetAddResult, AudioAssetRemoveResult, AudioClipRemoveResult, AudioClipResult, AudioClipSplitResult,
     AudioConfigureResult, AudioInsertFramesResult, AudioTrackRemoveResult, AudioTrackResult,
 };
-use crate::doc::decode_document;
+use open3d_document::decode_document;
 
 /// 音频资产的状态：源率、帧数与内容摘要，不含文件字节。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -713,12 +717,123 @@ pub fn audio_waveform_typed(document: &str, asset: &str, bins: usize) -> Result<
         .ok_or_else(|| Error::invalid_input(format!("audio asset `{asset}` does not exist")))?;
     KernelAsset { id: entry.id.clone(), revision: entry.revision, bytes: entry.bytes.clone() }.waveform(bins)
 }
+use crate::command::{AudioCommand, AudioResult};
+
+/// One typed audio command of a batch, executed against a private document copy.
+///
+/// # Errors
+/// Domain refusals pass through with the command's own code and context.
+pub fn run_audio(document: &mut MeshDocument, command: &AudioCommand) -> Result<AudioResult, Error> {
+    match command {
+        AudioCommand::ConfigureAudio { numerator, denominator, sample_rate, duration_frames } => {
+            let result =
+                configure_audio(document, *numerator, *denominator, *sample_rate, *duration_frames)?;
+            Ok(AudioResult::ConfigureAudio(result))
+        }
+        AudioCommand::AudioAssetAdd { id, revision, media_type, data } => {
+            let result = audio_asset_add(document, id.clone(), *revision, media_type.clone(), data)?;
+            Ok(AudioResult::AudioAssetAdd(result))
+        }
+        AudioCommand::AudioAssetRemove { id } => {
+            Ok(AudioResult::AudioAssetRemove(audio_asset_remove(document, id.clone())?))
+        }
+        AudioCommand::AudioTrackAdd { id, name, kind, gain, muted } => {
+            let result = audio_track_add(document, id.clone(), name.clone(), kind.clone(), *gain, *muted)?;
+            Ok(AudioResult::AudioTrackAdd(result))
+        }
+        AudioCommand::AudioTrackUpdate { id, name, gain, muted } => {
+            let result = audio_track_update(document, id.clone(), name.clone(), *gain, *muted)?;
+            Ok(AudioResult::AudioTrackUpdate(result))
+        }
+        AudioCommand::AudioTrackRemove { id } => {
+            Ok(AudioResult::AudioTrackRemove(audio_track_remove(document, id.clone())?))
+        }
+        AudioCommand::AudioClipAdd {
+            track,
+            id,
+            asset,
+            start_frame,
+            source_in,
+            source_out,
+            gain,
+            fade_in,
+            fade_out,
+            locked,
+        } => {
+            let result = audio_clip_add(
+                document,
+                track.clone(),
+                id.clone(),
+                asset.clone(),
+                *start_frame,
+                *source_in,
+                *source_out,
+                *gain,
+                *fade_in,
+                *fade_out,
+                *locked,
+            )?;
+            Ok(AudioResult::AudioClipAdd(result))
+        }
+        AudioCommand::AudioClipUpdate { track, clip, gain, fade_in, fade_out, locked } => {
+            let result =
+                audio_clip_update(document, track.clone(), clip.clone(), *gain, *fade_in, *fade_out, *locked)?;
+            Ok(AudioResult::AudioClipUpdate(result))
+        }
+        AudioCommand::AudioClipMove { track, clip, start_frame } => {
+            let result = audio_clip_move(document, track.clone(), clip.clone(), *start_frame)?;
+            Ok(AudioResult::AudioClipMove(result))
+        }
+        AudioCommand::AudioClipTrim { track, clip, start_frame, source_in, source_out } => {
+            let result =
+                audio_clip_trim(document, track.clone(), clip.clone(), *start_frame, *source_in, *source_out)?;
+            Ok(AudioResult::AudioClipTrim(result))
+        }
+        AudioCommand::AudioClipSplit { track, clip, at_frame, new_clip } => {
+            let result = audio_clip_split(document, track.clone(), clip.clone(), *at_frame, new_clip.clone())?;
+            Ok(AudioResult::AudioClipSplit(result))
+        }
+        AudioCommand::AudioClipRemove { track, clip } => {
+            let result = audio_clip_remove(document, track.clone(), clip.clone())?;
+            Ok(AudioResult::AudioClipRemove(result))
+        }
+        AudioCommand::AudioInsertFrames { at_frame, frames } => {
+            let result = audio_insert_frames(document, *at_frame, *frames)?;
+            Ok(AudioResult::AudioInsertFrames(result))
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::{Command, CommandResult};
-    use crate::doc::apply_commands;
+    use crate::command::{AudioCommand, AudioResult};
+    use open3d_document::{decode_document, new_document};
+
+    #[derive(Debug)]
+    struct Applied {
+        document: String,
+        results: Vec<AudioResult>,
+        revision: u32,
+    }
+
+    fn try_run(document: &str, commands: &[AudioCommand]) -> Result<Applied, Error> {
+        let mut document = decode_document(document)?;
+        document.begin_edit(None)?;
+        let mut results = Vec::with_capacity(commands.len());
+        for (index, command) in commands.iter().enumerate() {
+            let result = run_audio(&mut document, command).map_err(|error| error.with_context("command", index.to_string()))?;
+            results.push(result);
+        }
+        document.validate()?;
+        let revision = document.revision;
+        let text = document.to_json()?;
+        Ok(Applied { document: text, results, revision })
+    }
+
+    fn run(document: &str, commands: &[AudioCommand]) -> Applied {
+        try_run(document, commands).expect("the batch applies")
+    }
 
     fn wav_pcm16(rate: u32, frames: usize, value: i16) -> Vec<u8> {
         let samples: Vec<i16> = (0..frames).flat_map(|_| [value, value]).collect();
@@ -749,41 +864,29 @@ mod tests {
     }
 
     fn setup(document: &str) -> String {
-        apply_commands(
-            document,
-            &[Command::ConfigureAudio { numerator: 24, denominator: 1, sample_rate: 48_000, duration_frames: 192 }],
-            None,
-        )
-        .expect("configure audio")
-        .document
+        run(document, &[AudioCommand::ConfigureAudio { numerator: 24, denominator: 1, sample_rate: 48_000, duration_frames: 192 }]).document
     }
 
     fn add_tone(document: &str, id: &str, frames: usize, value: i16) -> String {
         let data = media_mesh::base64::encode(&wav_pcm16(48_000, frames, value));
-        apply_commands(
-            document,
-            &[Command::AudioAssetAdd { id: id.to_owned(), revision: None, media_type: None, data }],
-            None,
-        )
-        .expect("add asset")
-        .document
+        run(document, &[AudioCommand::AudioAssetAdd { id: id.to_owned(), revision: None, media_type: None, data }]).document
     }
 
     #[test]
     fn audio_commands_edit_tracks_clips_and_split_at_absolute_samples() {
-        let document = setup(&crate::doc::new_document().expect("new"));
+        let document = setup(&new_document().expect("new"));
         let document = add_tone(&document, "voice", 48_000, 16_384);
-        let applied = apply_commands(
+        let applied = run(
             &document,
             &[
-                Command::AudioTrackAdd {
+                AudioCommand::AudioTrackAdd {
                     id: "dialogue".to_owned(),
                     name: "Dialogue".to_owned(),
                     kind: "dialogue".to_owned(),
                     gain: Some(0.5),
                     muted: None,
                 },
-                Command::AudioClipAdd {
+                AudioCommand::AudioClipAdd {
                     track: "dialogue".to_owned(),
                     id: "line".to_owned(),
                     asset: "voice".to_owned(),
@@ -796,27 +899,23 @@ mod tests {
                     locked: None,
                 },
             ],
-            None,
-        )
-        .expect("add track and clip");
+        );
         assert_eq!(applied.revision, 3);
-        let CommandResult::AudioClipAdd(clip) = &applied.results[1] else {
+        let AudioResult::AudioClipAdd(clip) = &applied.results[1] else {
             panic!("expected clip add result");
         };
         assert_eq!(clip.start_sample, 96_000);
 
-        let split = apply_commands(
+        let split = run(
             &applied.document,
-            &[Command::AudioClipSplit {
+            &[AudioCommand::AudioClipSplit {
                 track: "dialogue".to_owned(),
                 clip: "line".to_owned(),
                 at_frame: 60,
                 new_clip: "line-b".to_owned(),
             }],
-            None,
-        )
-        .expect("split");
-        let CommandResult::AudioClipSplit(split_result) = &split.results[0] else {
+        );
+        let AudioResult::AudioClipSplit(split_result) = &split.results[0] else {
             panic!("expected split result");
         };
         assert_eq!(split_result.left.id, "line");
@@ -838,19 +937,19 @@ mod tests {
 
     #[test]
     fn audio_locks_blocks_move_and_trim_and_insert_moves_only_unlocked_clips() {
-        let document = setup(&crate::doc::new_document().expect("new"));
+        let document = setup(&new_document().expect("new"));
         let document = add_tone(&document, "voice", 48_000, 16_384);
-        let applied = apply_commands(
+        let applied = run(
             &document,
             &[
-                Command::AudioTrackAdd {
+                AudioCommand::AudioTrackAdd {
                     id: "sfx".to_owned(),
                     name: "SFX".to_owned(),
                     kind: "sfx".to_owned(),
                     gain: None,
                     muted: None,
                 },
-                Command::AudioClipAdd {
+                AudioCommand::AudioClipAdd {
                     track: "sfx".to_owned(),
                     id: "locked".to_owned(),
                     asset: "voice".to_owned(),
@@ -862,7 +961,7 @@ mod tests {
                     fade_out: None,
                     locked: Some(true),
                 },
-                Command::AudioClipAdd {
+                AudioCommand::AudioClipAdd {
                     track: "sfx".to_owned(),
                     id: "free".to_owned(),
                     asset: "voice".to_owned(),
@@ -875,37 +974,31 @@ mod tests {
                     locked: None,
                 },
             ],
-            None,
-        )
-        .expect("setup clips");
-        let moved_error = apply_commands(
+        );
+        let moved_error = try_run(
             &applied.document,
-            &[Command::AudioClipMove { track: "sfx".to_owned(), clip: "locked".to_owned(), start_frame: 60 }],
-            None,
+            &[AudioCommand::AudioClipMove { track: "sfx".to_owned(), clip: "locked".to_owned(), start_frame: 60 }],
         )
         .expect_err("locked clip refuses move");
         assert!(moved_error.message.contains("is locked"), "{}", moved_error.message);
-        let trim_error = apply_commands(
+        let trim_error = try_run(
             &applied.document,
-            &[Command::AudioClipTrim {
+            &[AudioCommand::AudioClipTrim {
                 track: "sfx".to_owned(),
                 clip: "locked".to_owned(),
                 start_frame: None,
                 source_in: Some(100),
                 source_out: None,
             }],
-            None,
         )
         .expect_err("locked clip refuses trim");
         assert!(trim_error.message.contains("is locked"), "{}", trim_error.message);
 
-        let inserted = apply_commands(
+        let inserted = run(
             &applied.document,
-            &[Command::AudioInsertFrames { at_frame: 48, frames: 6 }],
-            None,
-        )
-        .expect("insert");
-        let CommandResult::AudioInsertFrames(result) = &inserted.results[0] else {
+            &[AudioCommand::AudioInsertFrames { at_frame: 48, frames: 6 }],
+        );
+        let AudioResult::AudioInsertFrames(result) = &inserted.results[0] else {
             panic!("expected insert result");
         };
         assert_eq!(result.duration_frames, 198);
@@ -922,19 +1015,19 @@ mod tests {
 
     #[test]
     fn audio_mix_export_and_waveform_follow_persistent_state() {
-        let document = setup(&crate::doc::new_document().expect("new"));
+        let document = setup(&new_document().expect("new"));
         let document = add_tone(&document, "voice", 48_000, 16_384);
-        let applied = apply_commands(
+        let applied = run(
             &document,
             &[
-                Command::AudioTrackAdd {
+                AudioCommand::AudioTrackAdd {
                     id: "dialogue".to_owned(),
                     name: "Dialogue".to_owned(),
                     kind: "dialogue".to_owned(),
                     gain: Some(0.5),
                     muted: None,
                 },
-                Command::AudioClipAdd {
+                AudioCommand::AudioClipAdd {
                     track: "dialogue".to_owned(),
                     id: "line".to_owned(),
                     asset: "voice".to_owned(),
@@ -947,9 +1040,7 @@ mod tests {
                     locked: None,
                 },
             ],
-            None,
-        )
-        .expect("setup mix");
+        );
         let mix = mix_audio_typed(&applied.document, &AudioMixRequest::default()).expect("mix");
         assert_eq!(mix.sample_rate, 48_000);
         assert_eq!((mix.start_sample, mix.end_sample), (0, 384_000));
@@ -966,23 +1057,20 @@ mod tests {
         assert_eq!(waveform.frames, 48_000);
         assert!(waveform.peaks.iter().all(|peak| (*peak - 0.5).abs() < 1e-3));
 
-        let muted = apply_commands(
+        let muted = run(
             &applied.document,
-            &[Command::AudioTrackUpdate {
+            &[AudioCommand::AudioTrackUpdate {
                 id: "dialogue".to_owned(),
                 name: None,
                 gain: None,
                 muted: Some(true),
             }],
-            None,
-        )
-        .expect("mute");
+        );
         assert!(mix_audio_typed(&muted.document, &AudioMixRequest::default()).unwrap().samples.iter().all(|s| *s == 0.0));
 
-        let removed_error = apply_commands(
+        let removed_error = try_run(
             &applied.document,
-            &[Command::AudioAssetRemove { id: "voice".to_owned() }],
-            None,
+            &[AudioCommand::AudioAssetRemove { id: "voice".to_owned() }],
         )
         .expect_err("a referenced asset stays");
         assert!(removed_error.message.contains("still used"), "{}", removed_error.message);
@@ -990,7 +1078,7 @@ mod tests {
 
     #[test]
     fn audio_state_is_none_before_configuration() {
-        let empty = crate::doc::new_document().expect("new");
+        let empty = new_document().expect("new");
         assert!(audio_state_typed(&empty).expect("state").is_none());
         assert!(mix_audio_typed(&empty, &AudioMixRequest::default()).is_err());
         assert!(export_audio_wav_typed(&empty).is_err());

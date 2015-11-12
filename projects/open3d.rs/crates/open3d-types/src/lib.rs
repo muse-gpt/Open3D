@@ -1,25 +1,18 @@
-//! Open3D base library.
+//! Open3D base types.
 //!
-//! This crate owns the authoring protocol and all product logic: command
-//! decoding, the neutral mesh domain calls, rig evaluation and the JSON answers
-//! every export surface returns. It never links a JavaScript host, a window or a
-//! file-system API, so the desktop addon and the browser module share exactly
-//! one implementation.
-//!
-//! Wire rules: millimetres, Y up, right-handed, local space with an explicit
-//! pivot, and stable ids for objects and mesh elements.
+//! The leaf crate of the product tree: the frozen authoring contract, the
+//! rigid-frame batch vocabulary and the small summary records that modelling
+//! and animation both name. It links no product sibling, no heavy media crate,
+//! no JSON and no host, so every other crate may depend on it.
 
 #![deny(missing_docs)]
 
-pub mod audio;
-pub mod change;
-pub mod check;
-pub mod clip;
-pub mod command;
 pub mod contract;
-pub mod doc;
-pub mod review;
 pub mod rigid;
-pub mod skeletal_animation;
+pub mod summary;
 
 pub use media_types::Error;
+
+pub use contract::{ContractFormats, ContractIdentity, ContractSpace, ContractSurface, ContractUnits, contract_surface, failure};
+pub use rigid::{ComposeRequest, ComposeResult, TransformRequest, TransformResult, RigidFrame, Trs, rotation_from_axis_angle, transform, compose};
+pub use summary::{Bounds, MaterialSummary, VertexRecord};

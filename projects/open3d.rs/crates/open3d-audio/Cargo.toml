@@ -1,0 +1,16 @@
+[package]
+name = "open3d-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Open3D audio: timeline tracks, mixing, waveform and playback session over the neutral kernel"
+
+[dependencies]
+open3d-types = { path = "../open3d-types" }
+open3d-document = { path = "../open3d-document" }
+media-audio = { workspace = true }
+media-mesh = { workspace = true }
+media-types = { workspace = true }

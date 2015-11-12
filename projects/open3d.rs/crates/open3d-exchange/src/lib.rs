@@ -1,0 +1,257 @@
+//! Asset import and static export orchestration: OBJ, GLB and the loss report.
+//!
+//! The exchange domain only orchestrates Boost's data formats and the media
+//! mappings; file selection belongs to the host. Stored clips reach the GLB
+//! through the same animation evaluation every other surface reads.
+
+#![deny(missing_docs)]
+
+use media_types::Error;
+use open3d_document::decode_document;
+
+use open3d_animation::clip::ClipDeclaration;
+
+/// Exchange formats an asset import accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetFormat {
+    /// Wavefront OBJ text.
+    Obj,
+    /// Binary glTF container.
+    Glb,
+}
+
+impl AssetFormat {
+    /// Parses the lowercase or uppercase format name used by hosts.
+    pub fn parse(name: &str) -> Result<Self, Error> {
+        match name.to_ascii_lowercase().as_str() {
+            "obj" => Ok(Self::Obj),
+            "glb" => Ok(Self::Glb),
+            _ => Err(Error::invalid_input(format!("import format `{name}` is not `obj` or `glb`"))),
+        }
+    }
+}
+/// One imported project document and what the import carried.
+#[derive(Clone, Debug)]
+pub struct ImportedAsset {
+    /// Canonical JSON text of the new document.
+    pub document: String,
+    /// Counts and warnings of the import.
+    pub report: media_mesh::ImportReport,
+}
+/// Imports OBJ text or GLB bytes into a fresh document.
+///
+/// The answer is a new project at revision one; authoring history, modifiers
+/// and hidden controllers are never invented, and dropped source features are
+/// listed in the report instead of being silently discarded.
+pub fn import_asset(format: AssetFormat, bytes: &[u8]) -> Result<ImportedAsset, Error> {
+    let (mut document, report) = match format {
+        AssetFormat::Obj => {
+            let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("obj: the file is not UTF-8: {error}")))?;
+            media_mesh::import_obj(text)?
+        }
+        AssetFormat::Glb => media_mesh::import_glb(bytes)?,
+    };
+    document.stamp(1)?;
+    Ok(ImportedAsset { document: document.to_json()?, report })
+}
+/// Checks the document at rest and at one evaluated instant, answering a report.
+///
+/// The report carries topology, weights, morphs, rest-pose binding error, hinge
+/// limit violations, edge strain, flipped or collapsed faces and tracked anchor
+/// displacements. `findings` lists every problem; only `error` findings make
+/// `ok` false.
+/// Options of one binary glTF export in native form.
+#[derive(Debug, Clone)]
+pub struct GlbOptions {
+    /// Optional generator string stored in the glTF asset.
+    pub generator: Option<String>,
+    /// Frames per second used to turn key frames into glTF seconds.
+    pub fps: f32,
+    /// Clips baked into the file; each one needs the document skeleton.
+    pub animations: Vec<ClipDeclaration>,
+    /// Names of clips stored in the document to bake as well.
+    pub clips: Vec<String>,
+}
+
+impl Default for GlbOptions {
+    fn default() -> Self {
+        Self { generator: None, fps: 24.0, animations: Vec::new(), clips: Vec::new() }
+    }
+}
+
+/// One binary glTF export result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlbExport {
+    /// Complete GLB bytes.
+    pub glb: Vec<u8>,
+}
+
+/// Writes the visible scene of a resident document as one binary glTF.
+pub fn export_glb_document(document: &media_mesh::MeshDocument, options: &GlbOptions) -> Result<GlbExport, Error> {
+    let mut clips: Vec<&ClipDeclaration> = options.animations.iter().collect();
+    for name in &options.clips {
+        // A stored clip is looked up by name, so the same document that saved it
+        // exports it without the host restating every key.
+        let clip = document
+            .clip(name)
+            .ok_or_else(|| Error::invalid_input(format!("the document has no clip `{name}`")))?;
+        clips.push(clip);
+    }
+    let mut animations = Vec::with_capacity(clips.len());
+    for clip in clips {
+        animations.push(open3d_animation::skeletal::glb_animation(clip, document.skeleton())?);
+    }
+    let export = media_mesh::model_exchange::BinaryGltfExportOptions {
+        generator: options.generator.clone(),
+        frames_per_second: options.fps,
+        animations,
+    };
+    let glb = media_mesh::model_exchange::write_binary_gltf(document, &export)?;
+    Ok(GlbExport { glb })
+}
+
+/// Writes the visible scene as one binary glTF; text decodes at the boundary.
+pub fn export_glb_typed(text: &str, options: &GlbOptions) -> Result<GlbExport, Error> {
+    let document = decode_document(text)?;
+    export_glb_document(&document, options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use open3d_document::{decode_document, new_document};
+    use open3d_modeling::command::{ModelingCommand, ModelingResult};
+    use open3d_modeling::doc::{diagnose_typed, export_obj_typed, run_modeling, summary_typed, DiagnoseOptions, ExportObjRequest};
+    use open3d_types::Trs;
+
+    struct Applied {
+        document: String,
+        results: Vec<ModelingResult>,
+    }
+
+    fn run(document: &str, commands: &[ModelingCommand]) -> Applied {
+        let mut document = decode_document(document).expect("decode");
+        document.begin_edit(None).expect("begin");
+        let mut results = Vec::with_capacity(commands.len());
+        for command in commands {
+            results.push(run_modeling(&mut document, command).expect("the command applies"));
+        }
+        document.validate().expect("validate");
+        let text = document.to_json().expect("json");
+        Applied { document: text, results }
+    }
+
+    #[test]
+    fn an_obj_import_becomes_a_fresh_placed_document() {
+        let text = "o lid\nv 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl brass\nf 1/1 2/2 3/3 4/4\n";
+        let imported = import_asset(AssetFormat::Obj, text.as_bytes()).expect("an obj imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.uv_corners, 4);
+        let summary = summary_typed(&imported.document).expect("summary");
+        assert_eq!(summary.revision, 1, "an import starts a new project");
+        assert_eq!(summary.counts.definitions, 1);
+        assert_eq!(summary.counts.objects, 1);
+        assert_eq!(summary.materials[1].name, "brass");
+        assert_eq!(summary.previews[0].uv_corners, 4);
+        let error = AssetFormat::parse("dae").expect_err("an unknown format is refused");
+        assert!(error.message.contains("dae"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_plane_unwraps_through_the_protocol_and_exports_texture_coordinates() {
+        let empty = new_document().expect("new");
+        let plane = ModelingCommand::AddMesh {
+            name: "plane".into(),
+            positions: vec![
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [20.0, 0.0, 0.0],
+                [20.0, 10.0, 0.0],
+                [10.0, 10.0, 0.0],
+                [0.0, 10.0, 0.0],
+            ],
+            faces: vec![vec![0, 1, 4, 5], vec![1, 2, 3, 4]],
+        };
+        let applied = run(&empty, &[plane]);
+        let seamed = run(&applied.document, &[ModelingCommand::MarkSeams { definition: 0, edges: Some(vec![[1, 4]]), edges_of: None }]);
+        let unwrapped = run(&seamed.document, &[ModelingCommand::Unwrap { definition: 0, padding: Some(2.0), resolution: Some(64) }]);
+        let ModelingResult::Unwrap(report) = &unwrapped.results[0]
+        else {
+            panic!("unwrap result");
+        };
+        assert_eq!(report.islands, 2, "the seam splits the plane in two");
+        assert!(report.missing.is_empty());
+        assert_eq!(report.overlap_cells, 0);
+        assert_eq!(report.preview.uv_corners, 8, "two quads with four corners each");
+        let obj = export_obj_typed(&unwrapped.document, &ExportObjRequest { definition: Some(0), ..ExportObjRequest::default() }).expect("an obj");
+        assert_eq!(obj.lines().filter(|line| line.starts_with("vt ")).count(), 8, "each island keeps its own corners");
+        assert!(
+            obj.lines().filter(|line| line.starts_with("f ")).all(|line| line.split_whitespace().skip(1).all(|token| token.contains('/'))),
+            "every face corner references a texture index"
+        );
+    }
+
+    #[test]
+    fn a_modifier_stack_arrives_through_the_protocol_and_the_export_follows_it() {
+        let empty = new_document().expect("new");
+        let boxed = run(&empty, &[ModelingCommand::AddBoxy { name: "crate".into(), size: [10.0, 10.0, 10.0] }]).document;
+        let added = run(&boxed, &[ModelingCommand::ModifierAdd { definition: 0, modifier: media_mesh::Modifier::Subdivide { levels: 1 } }]);
+        let ModelingResult::ModifierAdd(result) = &added.results[0]
+        else {
+            panic!("modifier-add result");
+        };
+        assert_eq!(result.index, 0);
+        assert_eq!(result.modifiers, 1);
+        assert_eq!(result.preview.faces, 6, "the cage keeps six faces");
+        assert_eq!(result.preview.evaluated_faces, 24);
+        assert!(result.preview.stack_ok);
+        let evaluated = export_obj_typed(&added.document, &ExportObjRequest { definition: Some(0), ..ExportObjRequest::default() })
+            .expect("an evaluated obj");
+        assert_eq!(evaluated.lines().filter(|line| line.starts_with("f ")).count(), 24, "the export is the evaluated mesh");
+        let control = export_obj_typed(
+            &added.document,
+            &ExportObjRequest { definition: Some(0), stage: Some("control".to_owned()), ..ExportObjRequest::default() },
+        )
+        .expect("a cage obj");
+        assert_eq!(control.lines().filter(|line| line.starts_with("f ")).count(), 6);
+        let report = diagnose_typed(&added.document, &DiagnoseOptions::default()).expect("diagnose");
+        assert_eq!(report.meshes[0].stage, "evaluated");
+        assert!(report.meshes[0].closed);
+        let baked = run(&added.document, &[ModelingCommand::ModifierApply { definition: 0, index: 0 }]);
+        let ModelingResult::ModifierApply(apply_result) = &baked.results[0]
+        else {
+            panic!("modifier-apply result");
+        };
+        assert_eq!(apply_result.modifiers, 0);
+        assert_eq!(apply_result.preview.faces, 24, "the cage is now the evaluated mesh");
+        let removed = run(&added.document, &[ModelingCommand::ModifierRemove { definition: 0, index: 0 }]);
+        let ModelingResult::ModifierRemove(remove_result) = &removed.results[0]
+        else {
+            panic!("modifier-remove result");
+        };
+        assert_eq!(remove_result.removed, "subdivide");
+    }
+
+    #[test]
+    fn the_scene_exports_as_one_binary_gltf() {
+        let empty = new_document().expect("new");
+        let applied = run(
+            &empty,
+            &[
+                ModelingCommand::AddBoxy { name: "crate".into(), size: [1000.0, 1000.0, 1000.0] },
+                ModelingCommand::Place { name: "crate-a".into(), definition: 0, transform: Trs::default() },
+                ModelingCommand::Place {
+                    name: "crate-b".into(),
+                    definition: 0,
+                    transform: Trs { translation: [1000.0, 0.0, 0.0], ..Trs::default() },
+                },
+            ],
+        );
+        let exported = export_glb_typed(&applied.document, &GlbOptions::default()).expect("a glb");
+        assert!(exported.glb.len() > 100, "{} bytes", exported.glb.len());
+        assert_eq!(&exported.glb[0..4], b"glTF", "the file starts with the GLB magic");
+        let error = export_glb_typed(&new_document().expect("new"), &GlbOptions::default()).expect_err("an empty scene is refused");
+        assert!(error.message.contains("no visible placement"), "{}", error.message);
+    }
+}
