@@ -105,6 +105,7 @@ impl Project {
                     crate::batch::execute(document, command).map_err(|error| error.with_context("command", index.to_string()))?;
                 results.push(result);
             }
+            open3d_modeling::model::validate_models(document)?;
             Ok(results)
         })?;
         Ok(SessionApplyResult { results: commit.result, revision: commit.revision, changes: commit.changes })

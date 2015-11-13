@@ -289,6 +289,8 @@ struct ModelPortDto {
     normal: Option<[f32; 3]>,
     up: Option<[f32; 3]>,
     rotation: Option<[f32; 4]>,
+    capability: Option<String>,
+    version: Option<u32>,
 }
 
 #[wasm_object(deny_unknown_fields)]
@@ -300,6 +302,37 @@ struct ModelRecordDto {
     ports: Vec<ModelPortDto>,
     objects: Vec<u32>,
     definitions: Vec<u32>,
+    root: Option<TrsDto>,
+    host: Option<String>,
+    port: Option<String>,
+    port_capability: Option<String>,
+    port_version: Option<u32>,
+    offset: Option<TrsDto>,
+}
+
+#[wasm_object]
+struct ModelGraphPortDto {
+    name: String,
+    point: [f32; 3],
+    normal: Option<[f32; 3]>,
+    up: Option<[f32; 3]>,
+    rotation: Option<[f32; 4]>,
+    capability: String,
+    version: u32,
+}
+
+#[wasm_object]
+struct ModelGraphEntryDto {
+    key: String,
+    path: String,
+    definition_key: String,
+    translation: [f32; 3],
+    rotation: [f32; 4],
+    host: Option<String>,
+    port: Option<String>,
+    port_capability: Option<String>,
+    port_version: Option<u32>,
+    ports: Vec<ModelGraphPortDto>,
 }
 
 /// One authoring command in JavaScript spelling, converted to the typed core enum.
@@ -522,6 +555,17 @@ enum CommandDto {
         weight: Option<f32>,
         mask: Option<FieldMaskDto>,
     },
+    AttachModel {
+        child: String,
+        host: String,
+        port: String,
+        capability: Option<String>,
+        version: Option<u32>,
+        offset: Option<TrsDto>,
+    },
+    DetachModel { path: String },
+    SetModelRoot { path: String, transform: TrsDto },
+    SetModelPort { path: String, port: String, capability: String, version: Option<u32> },
 }
 
 fn axis_into_core(name: &str) -> Result<Axis, String> {
@@ -650,11 +694,23 @@ fn joint_record_into_core(value: JointRecordDto) -> Result<JointRecord, String> 
     })
 }
 
+fn trs_dto(trs: doc::Trs) -> TrsDto {
+    TrsDto {
+        translation: Some(trs.translation),
+        rotation: Some(trs.rotation),
+        scale: Some(trs.scale),
+        pivot: Some(trs.pivot),
+    }
+}
+
 fn model_record_into_core(record: ModelRecordDto) -> Result<open3d::command::ModelInstanceRecord, String> {
     let mut params = std::collections::BTreeMap::new();
     for entry in record.params {
         if entry.name.trim().is_empty() {
             return Err(failure(Error::invalid_input("model record parameter needs a name")));
+        }
+        if entry.name.starts_with("$o3d/") {
+            continue;
         }
         let value = match (entry.number, entry.color) {
             (Some(number), None) => open3d::command::ModelParamValue::Number(number),
@@ -668,15 +724,37 @@ fn model_record_into_core(record: ModelRecordDto) -> Result<open3d::command::Mod
         };
         params.insert(entry.name, value);
     }
+    if let Some(root) = record.root {
+        for (key, value) in open3d::modeling::model::root_entries(trs_into_core(root)) {
+            params.insert(key, value);
+        }
+    }
     let mut ports = std::collections::BTreeMap::new();
     for port in record.ports {
         if port.name.trim().is_empty() {
             return Err(failure(Error::invalid_input("model record port needs a name")));
         }
+        if port.capability.is_some() || port.version.is_some() {
+            let capability = port.capability.clone().unwrap_or_else(|| port.name.clone());
+            for (key, value) in open3d::modeling::model::port_meta_entries(&port.name, &capability, port.version.unwrap_or(1)) {
+                params.insert(key, value);
+            }
+        }
         ports.insert(
             port.name,
             open3d::command::ModelPortRecord { point: port.point, normal: port.normal, up: port.up, rotation: port.rotation },
         );
+    }
+    if let Some(host) = record.host {
+        let port = record
+            .port
+            .ok_or_else(|| failure(Error::invalid_input("model record names a host but no port")))?;
+        let capability = record.port_capability.unwrap_or_else(|| port.clone());
+        let version = record.port_version.unwrap_or(1);
+        let offset = record.offset.map(trs_into_core).unwrap_or_default();
+        for (key, value) in open3d::modeling::model::attachment_entries(&host, &port, &capability, version, offset) {
+            params.insert(key, value);
+        }
     }
     Ok(open3d::command::ModelInstanceRecord {
         key: record.key,
@@ -690,25 +768,47 @@ fn model_record_into_core(record: ModelRecordDto) -> Result<open3d::command::Mod
 }
 
 fn model_record_dto(record: open3d::command::ModelInstanceRecord) -> ModelRecordDto {
+    let root = open3d::modeling::model::record_root(&record).ok().flatten().map(trs_dto);
+    let attachment = open3d::modeling::model::record_attachment(&record).ok().flatten();
+    let params = record
+        .params
+        .iter()
+        .filter(|(name, _)| !name.starts_with("$o3d/"))
+        .map(|(name, value)| match value {
+            open3d::command::ModelParamValue::Number(number) => ModelParamDto { name: name.clone(), number: Some(*number), color: None },
+            open3d::command::ModelParamValue::Text(color) => ModelParamDto { name: name.clone(), number: None, color: Some(color.clone()) },
+        })
+        .collect();
+    let ports = record
+        .ports
+        .iter()
+        .map(|(name, port)| {
+            let meta = open3d::modeling::model::declared_port_meta(&record, name).ok().flatten();
+            ModelPortDto {
+                name: name.clone(),
+                point: port.point,
+                normal: port.normal,
+                up: port.up,
+                rotation: port.rotation,
+                capability: meta.as_ref().map(|(capability, _)| capability.clone()),
+                version: meta.as_ref().map(|(_, version)| *version),
+            }
+        })
+        .collect();
     ModelRecordDto {
         key: record.key,
         path: record.path,
         definition_key: record.definition_key,
-        params: record
-            .params
-            .into_iter()
-            .map(|(name, value)| match value {
-                open3d::command::ModelParamValue::Number(number) => ModelParamDto { name, number: Some(number), color: None },
-                open3d::command::ModelParamValue::Text(color) => ModelParamDto { name, number: None, color: Some(color) },
-            })
-            .collect(),
-        ports: record
-            .ports
-            .into_iter()
-            .map(|(name, port)| ModelPortDto { name, point: port.point, normal: port.normal, up: port.up, rotation: port.rotation })
-            .collect(),
+        params,
+        ports,
         objects: record.objects,
         definitions: record.definitions,
+        root,
+        host: attachment.as_ref().map(|entry| entry.host.clone()),
+        port: attachment.as_ref().map(|entry| entry.port.clone()),
+        port_capability: attachment.as_ref().map(|entry| entry.capability.clone()),
+        port_version: attachment.as_ref().map(|entry| entry.version),
+        offset: attachment.map(|entry| trs_dto(entry.offset)),
     }
 }
 
@@ -986,6 +1086,24 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand, String> {
             weight,
             mask: mask.map(field_mask_into_core),
         }),
+        CommandDto::AttachModel { child, host, port, capability, version, offset } => CoreCommand::Modeling(ModelingCommand::AttachModel {
+            child,
+            host,
+            port,
+            capability,
+            version,
+            offset: offset.map(trs_into_core).unwrap_or_default(),
+        }),
+        CommandDto::DetachModel { path } => CoreCommand::Modeling(ModelingCommand::DetachModel { path }),
+        CommandDto::SetModelRoot { path, transform } => {
+            CoreCommand::Modeling(ModelingCommand::SetModelRoot { path, transform: trs_into_core(transform) })
+        }
+        CommandDto::SetModelPort { path, port, capability, version } => CoreCommand::Modeling(ModelingCommand::SetModelPort {
+            path,
+            port,
+            capability,
+            version: version.unwrap_or(1),
+        }),
     })
 }
 
@@ -1006,6 +1124,40 @@ fn doc_apply(document: String, commands: Vec<CommandDto>, request: Option<ApplyR
         revision: result.revision,
         changes: change_set_dto(result.changes),
     })
+}
+
+/// Resolved model instances: roots, attachments and world ports.
+#[wasm_function(js_name = "docModelGraph")]
+fn doc_model_graph(document: String) -> Result<Vec<ModelGraphEntryDto>, String> {
+    let decoded = open3d::document::decode_document(&document).map_err(failure)?;
+    let models = open3d::modeling::model::resolved_models(&decoded).map_err(failure)?;
+    Ok(models
+        .into_iter()
+        .map(|model| ModelGraphEntryDto {
+            key: model.key,
+            path: model.path,
+            definition_key: model.definition_key,
+            translation: model.translation,
+            rotation: model.rotation,
+            host: model.host,
+            port: model.port,
+            port_capability: model.port_capability,
+            port_version: model.port_version,
+            ports: model
+                .ports
+                .into_values()
+                .map(|port| ModelGraphPortDto {
+                    name: port.name,
+                    point: port.point,
+                    normal: port.normal,
+                    up: port.up,
+                    rotation: port.rotation,
+                    capability: port.capability,
+                    version: port.version,
+                })
+                .collect(),
+        })
+        .collect())
 }
 
 /// Reports what changed between two document revisions.
@@ -1622,6 +1774,11 @@ struct CommandResultDto {
     deleted: Option<usize>,
     path: Option<String>,
     models: Option<usize>,
+    child: Option<String>,
+    host: Option<String>,
+    port: Option<String>,
+    capability: Option<String>,
+    version: Option<u32>,
     numerator: Option<u32>,
     denominator: Option<u32>,
     sample_rate: Option<u32>,
@@ -2115,6 +2272,27 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             out.locked = Some(r.locked);
             out.trimmed = Some(r.trimmed);
             out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::Modeling(ModelingResult::AttachModel(r)) => {
+            out.kind = "attach-model".to_owned();
+            out.child = Some(r.child);
+            out.host = Some(r.host);
+            out.port = Some(r.port);
+            out.capability = Some(r.capability);
+            out.version = Some(r.version);
+        }
+        CommandResult::Modeling(ModelingResult::DetachModel(r)) => {
+            out.kind = "detach-model".to_owned();
+            out.path = Some(r.path);
+            out.removed_flag = Some(r.detached);
+        }
+        CommandResult::Modeling(ModelingResult::SetModelRoot(r)) => {
+            out.kind = "set-model-root".to_owned();
+            out.path = Some(r.path);
+        }
+        CommandResult::Modeling(ModelingResult::SetModelPort(r)) => {
+            out.kind = "set-model-port".to_owned();
+            out.path = Some(r.path);
         }
     }
     out

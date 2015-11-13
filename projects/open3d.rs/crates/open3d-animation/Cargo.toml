@@ -11,6 +11,7 @@ description = "Open3D animation: skeletons, clips, pose and frame evaluation sha
 [dependencies]
 open3d-types = { path = "../open3d-types" }
 open3d-document = { path = "../open3d-document" }
+open3d-modeling = { path = "../open3d-modeling" }
 geometry = { workspace = true }
 media-mesh = { workspace = true }
 media-motion = { workspace = true }

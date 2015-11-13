@@ -88,6 +88,8 @@ pub struct GlbExport {
 
 /// Writes the visible scene of a resident document as one binary glTF.
 pub fn export_glb_document(document: &media_mesh::MeshDocument, options: &GlbOptions) -> Result<GlbExport, Error> {
+    let resolved = open3d_modeling::model::resolve_models(document)?;
+    let document = &resolved;
     let mut clips: Vec<&ClipDeclaration> = options.animations.iter().collect();
     for name in &options.clips {
         // A stored clip is looked up by name, so the same document that saved it

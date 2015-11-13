@@ -11,6 +11,7 @@ description = "Open3D viewport: typed render and pick over the shared frame eval
 [dependencies]
 open3d-types = { path = "../open3d-types" }
 open3d-document = { path = "../open3d-document" }
+open3d-modeling = { path = "../open3d-modeling" }
 open3d-animation = { path = "../open3d-animation" }
 geometry = { workspace = true }
 media-mesh = { workspace = true }
@@ -18,4 +19,3 @@ media-viewport = { workspace = true }
 media-types = { workspace = true }
 
 [dev-dependencies]
-open3d-modeling = { path = "../open3d-modeling" }
