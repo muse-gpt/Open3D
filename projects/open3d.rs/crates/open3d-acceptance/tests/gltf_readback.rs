@@ -7,7 +7,8 @@ use open3d::clip::{
     ClipDeclaration, LoopMode, MorphTrack, RotationKey, RotationTrack, TimeWindow, TranslationKey, TranslationTrack, WeightKey,
 };
 use open3d::command::{
-    Command, FaceSelection, Influence, JointRecord, JointRole, Morph, TextureUsage, VertexId, VertexOffset, WeightedVertex,
+    AnimationCommand, Command, FaceSelection, Influence, JointRecord, JointRole, ModelingCommand, Morph, TextureUsage, VertexId, VertexOffset,
+    WeightedVertex,
 };
 use open3d::doc::{EvaluateOptions, GlbOptions, Trs, apply_commands, evaluate_typed, export_glb_typed, new_document};
 use open3d::review::RenderClip;
@@ -322,16 +323,23 @@ fn an_independent_gltf_player_matches_joints_vertices_and_morphs_at_start_middle
     // vertices where the core evaluation puts them.
     let empty = new_document().expect("new");
     let commands = vec![
-        Command::AddBoxy { name: "crate".into(), size: [100.0; 3] },
-        Command::Place { name: "crate".into(), definition: 0, transform: Trs { translation: [200.0, 0.0, 0.0], ..Trs::default() } },
-        Command::SkeletonSet {
+        Command::Modeling(ModelingCommand::AddBoxy { name: "crate".into(), size: [100.0; 3] }),
+        Command::Modeling(ModelingCommand::Place {
+            name: "crate".into(),
+            definition: 0,
+            transform: Trs { translation: [200.0, 0.0, 0.0], ..Trs::default() },
+        }),
+        Command::Animation(AnimationCommand::SkeletonSet {
             joints: vec![
                 joint_record("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0]),
                 joint_record("tip", Some("root"), [0.0, 100.0, 0.0], [0.0, 200.0, 0.0]),
             ],
-        },
-        Command::SetWeights { definition: 0, weights: weighted(&[(0, 0), (1, 0), (2, 0), (3, 0), (4, 1), (5, 1), (6, 1), (7, 1)]) },
-        Command::MorphAdd {
+        }),
+        Command::Modeling(ModelingCommand::SetWeights {
+            definition: 0,
+            weights: weighted(&[(0, 0), (1, 0), (2, 0), (3, 0), (4, 1), (5, 1), (6, 1), (7, 1)]),
+        }),
+        Command::Modeling(ModelingCommand::MorphAdd {
             definition: 0,
             morph: Morph {
                 name: "puff".into(),
@@ -343,8 +351,8 @@ fn an_independent_gltf_player_matches_joints_vertices_and_morphs_at_start_middle
                     VertexOffset { vertex: VertexId(7), offset: [0.0, 0.0, 30.0] },
                 ],
             },
-        },
-        Command::ClipAdd {
+        }),
+        Command::Animation(AnimationCommand::ClipAdd {
             clip: ClipDeclaration {
                 name: "act".into(),
                 length: 4,
@@ -370,7 +378,7 @@ fn an_independent_gltf_player_matches_joints_vertices_and_morphs_at_start_middle
                 objects: Vec::new(),
                 morphs: vec![MorphTrack { definition: 0, morph: "puff".into(), keys: vec![weight_key(0, 0.0), weight_key(4, 1.0)] }],
             },
-        },
+        }),
     ];
     let applied = apply_commands(&empty, &commands, None).expect("a fixture");
     let document = applied.document;
@@ -501,40 +509,61 @@ fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
     let blink_offsets =
         (0..8).map(|vertex| VertexOffset { vertex: VertexId(vertex), offset: [0.0, -10.0, 0.0] }).collect::<Vec<_>>();
     let commands = vec![
-        Command::AddBoxy { name: "body".into(), size: [100.0; 3] },
-        Command::Place {
+        Command::Modeling(ModelingCommand::AddBoxy { name: "body".into(), size: [100.0; 3] }),
+        Command::Modeling(ModelingCommand::Place {
             name: "body".into(),
             definition: 0,
             transform: Trs { translation: [200.0, 0.0, 0.0], rotation: [0.258_819, 0.0, 0.0, 0.965_926], ..Trs::default() },
-        },
-        Command::AddBoxy { name: "lid.L".into(), size: [20.0, 8.0, 4.0] },
-        Command::Place { name: "lid.L".into(), definition: 1, transform: Trs { translation: [220.0, 24.0, 52.0], ..Trs::default() } },
-        Command::AddBoxy { name: "lid.R".into(), size: [20.0, 8.0, 4.0] },
-        Command::Place { name: "lid.R".into(), definition: 2, transform: Trs { translation: [180.0, 24.0, 52.0], ..Trs::default() } },
-        Command::AddBoxy { name: "prop".into(), size: [10.0; 3] },
-        Command::Place { name: "prop".into(), definition: 3, transform: Trs { translation: [0.0, 80.0, 0.0], ..Trs::default() } },
-        Command::MarkSeams { definition: 1, edges: None, edges_of: Some(FaceSelection::Group { name: "+y".into() }) },
-        Command::Unwrap { definition: 1, padding: None, resolution: Some(64) },
-        Command::AddMaterial { name: "paint".into(), color: "#cc9933".into() },
-        Command::TextureAdd { name: "swatch".into(), media_type: Some("image/png".into()), data: png.into() },
-        Command::TextureAssign { slot: 1, texture: Some(0), usage: TextureUsage::Base },
-        Command::AssignMaterial {
+        }),
+        Command::Modeling(ModelingCommand::AddBoxy { name: "lid.L".into(), size: [20.0, 8.0, 4.0] }),
+        Command::Modeling(ModelingCommand::Place {
+            name: "lid.L".into(),
+            definition: 1,
+            transform: Trs { translation: [220.0, 24.0, 52.0], ..Trs::default() },
+        }),
+        Command::Modeling(ModelingCommand::AddBoxy { name: "lid.R".into(), size: [20.0, 8.0, 4.0] }),
+        Command::Modeling(ModelingCommand::Place {
+            name: "lid.R".into(),
+            definition: 2,
+            transform: Trs { translation: [180.0, 24.0, 52.0], ..Trs::default() },
+        }),
+        Command::Modeling(ModelingCommand::AddBoxy { name: "prop".into(), size: [10.0; 3] }),
+        Command::Modeling(ModelingCommand::Place {
+            name: "prop".into(),
+            definition: 3,
+            transform: Trs { translation: [0.0, 80.0, 0.0], ..Trs::default() },
+        }),
+        Command::Modeling(ModelingCommand::MarkSeams {
+            definition: 1,
+            edges: None,
+            edges_of: Some(FaceSelection::Group { name: "+y".into() }),
+        }),
+        Command::Modeling(ModelingCommand::Unwrap { definition: 1, padding: None, resolution: Some(64) }),
+        Command::Modeling(ModelingCommand::AddMaterial { name: "paint".into(), color: "#cc9933".into() }),
+        Command::Modeling(ModelingCommand::TextureAdd { name: "swatch".into(), media_type: Some("image/png".into()), data: png.into() }),
+        Command::Modeling(ModelingCommand::TextureAssign { slot: 1, texture: Some(0), usage: TextureUsage::Base }),
+        Command::Modeling(ModelingCommand::AssignMaterial {
             definition: 1,
             point: None,
             by: Some(FaceSelection::Bounds { min: [-100.0; 3], max: [100.0; 3] }),
             slot: 1,
             tolerance: None,
-        },
-        Command::SkeletonSet { joints: vec![joint_record("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0])] },
-        Command::SetWeights { definition: 0, weights: all_weights.clone() },
-        Command::SetWeights { definition: 1, weights: all_weights.clone() },
-        Command::SetWeights { definition: 2, weights: all_weights },
-        Command::MorphAdd {
+        }),
+        Command::Animation(AnimationCommand::SkeletonSet {
+            joints: vec![joint_record("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0])],
+        }),
+        Command::Modeling(ModelingCommand::SetWeights { definition: 0, weights: all_weights.clone() }),
+        Command::Modeling(ModelingCommand::SetWeights { definition: 1, weights: all_weights.clone() }),
+        Command::Modeling(ModelingCommand::SetWeights { definition: 2, weights: all_weights }),
+        Command::Modeling(ModelingCommand::MorphAdd {
             definition: 1,
             morph: Morph { name: "blink".into(), weight: 0.0, offsets: blink_offsets.clone() },
-        },
-        Command::MorphAdd { definition: 2, morph: Morph { name: "blink".into(), weight: 0.0, offsets: blink_offsets } },
-        Command::ClipAdd {
+        }),
+        Command::Modeling(ModelingCommand::MorphAdd {
+            definition: 2,
+            morph: Morph { name: "blink".into(), weight: 0.0, offsets: blink_offsets },
+        }),
+        Command::Animation(AnimationCommand::ClipAdd {
             clip: ClipDeclaration {
                 name: "wink".into(),
                 length: 8,
@@ -558,7 +587,7 @@ fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
                     keys: vec![weight_key(0, 0.0), weight_key(8, 1.0)],
                 }],
             },
-        },
+        }),
     ];
     let empty = new_document().expect("new");
     let applied = apply_commands(&empty, &commands, None).expect("a fixture");

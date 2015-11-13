@@ -10,8 +10,8 @@ use open3d::clip::{
     TranslationTrack, WeightKey,
 };
 use open3d::command::{
-    BezierSpan, BoneSegment, Command, CommandResult, FaceSelection, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, Morph,
-    ProfileRow, Symmetry, TextureUsage, VertexId, VertexOffset, WeightedVertex,
+    AnimationCommand, BezierSpan, BoneSegment, Command, CommandResult, FaceSelection, FieldBasis, FieldMask, GaussianField, JointRecord,
+    JointRole, ModelingCommand, ModelingResult, Morph, ProfileRow, Symmetry, TextureUsage, VertexId, VertexOffset, WeightedVertex,
 };
 use open3d::doc::{
     ApplyResult, CheckOptions, DiagnoseOptions, EvaluateOptions, ExportObjRequest, GlbOptions, MeshSummary, Trs, apply_commands,
@@ -29,19 +29,23 @@ fn run(document: &str, commands: &[Command]) -> ApplyResult {
 }
 
 fn add_box(name: &str, size: f32) -> Command {
-    Command::AddBoxy { name: name.to_owned(), size: [size; 3] }
+    Command::Modeling(ModelingCommand::AddBoxy { name: name.to_owned(), size: [size; 3] })
 }
 
 fn place(name: &str, definition: u32) -> Command {
-    Command::Place { name: name.to_owned(), definition, transform: Trs::default() }
+    Command::Modeling(ModelingCommand::Place { name: name.to_owned(), definition, transform: Trs::default() })
 }
 
 fn placed_at(name: &str, definition: u32, translation: [f32; 3]) -> Command {
-    Command::Place { name: name.to_owned(), definition, transform: Trs { translation, ..Trs::default() } }
+    Command::Modeling(ModelingCommand::Place {
+        name: name.to_owned(),
+        definition,
+        transform: Trs { translation, ..Trs::default() },
+    })
 }
 
 fn material(name: &str, color: &str) -> Command {
-    Command::AddMaterial { name: name.to_owned(), color: color.to_owned() }
+    Command::Modeling(ModelingCommand::AddMaterial { name: name.to_owned(), color: color.to_owned() })
 }
 
 fn boxed() -> String {
@@ -78,7 +82,10 @@ fn uniform_weights(document: &str, definition: u32, joint: u32) -> Vec<WeightedV
 }
 
 fn preview(result: &CommandResult) -> &MeshSummary {
-    use CommandResult::{
+    let CommandResult::Modeling(result) = result else {
+        panic!("result has no preview");
+    };
+    use ModelingResult::{
         AddBezierTube, AddBoxy, AddEllipsoid, AddEllipsoidPatch, AddEllipsoidShell, AddMesh, AddProfileGrid, AddRuledPatch, AddStrand,
         AddTube, AutoWeights, Bevel, Bridge, ClearUvs,
         ClearWeights, DeleteVertices, Extrude, GroupFaces, Inset, Loft, MarkSeams, Mirror, ModifierAdd, ModifierApply, ModifierRemove,
@@ -149,7 +156,7 @@ fn glb_header(glb: &[u8]) -> Value {
 fn a_crate_placed_twice_keeps_one_definition_and_two_placements() {
     let document = boxed();
     let applied = run(&document, &[place("crate-a", 0), placed_at("crate-b", 0, [300.0, 0.0, 0.0])]);
-    let CommandResult::Place(second) = &applied.results[1]
+    let CommandResult::Modeling(ModelingResult::Place(second)) = &applied.results[1]
     else {
         panic!("place result");
     };
@@ -169,9 +176,9 @@ fn raising_the_shared_definition_reaches_every_placement() {
     // Lift the +Y face by 40 mm: the edit belongs to the definition.
     let applied = run(
         &placed.document,
-        &[Command::Extrude { definition: 0, point: [0.0, 50.0, 0.0], distance: 40.0, tolerance: None }],
+        &[Command::Modeling(ModelingCommand::Extrude { definition: 0, point: [0.0, 50.0, 0.0], distance: 40.0, tolerance: None })],
     );
-    let CommandResult::Extrude(result) = &applied.results[0]
+    let CommandResult::Modeling(ModelingResult::Extrude(result)) = &applied.results[0]
     else {
         panic!("extrude result");
     };
@@ -189,12 +196,12 @@ fn moving_one_placement_leaves_the_other_alone() {
     let before = summary(&placed.document).objects[1].world_bounds;
     let moved = run(
         &placed.document,
-        &[Command::TransformObject {
+        &[Command::Modeling(ModelingCommand::TransformObject {
             object: 0,
             transform: Trs { translation: [0.0, 0.0, 150.0], ..Trs::default() },
-        }],
+        })],
     );
-    let CommandResult::TransformObject(result) = &moved.results[0]
+    let CommandResult::Modeling(ModelingResult::TransformObject(result)) = &moved.results[0]
     else {
         panic!("transform result");
     };
@@ -209,7 +216,7 @@ fn a_hinged_placement_lands_on_hand_computed_bounds() {
     // Hinge along the edge through (0, -50, 50) and swing 90 degrees about +X.
     let applied = run(
         &document,
-        &[Command::Place {
+        &[Command::Modeling(ModelingCommand::Place {
             name: "lid".into(),
             definition: 0,
             transform: Trs {
@@ -218,9 +225,9 @@ fn a_hinged_placement_lands_on_hand_computed_bounds() {
                 scale: [1.0; 3],
                 pivot: [0.0, -50.0, 50.0],
             },
-        }],
+        })],
     );
-    let CommandResult::Place(result) = &applied.results[0]
+    let CommandResult::Modeling(ModelingResult::Place(result)) = &applied.results[0]
     else {
         panic!("place result");
     };
@@ -272,14 +279,20 @@ fn a_merged_export_bakes_each_placement_into_its_own_copy() {
 fn a_material_slot_reaches_the_export_as_a_usemtl_group() {
     let document = boxed();
     let added = run(&document, &[material("brass", "#cc9933")]);
-    let CommandResult::AddMaterial(slot) = &added.results[0]
+    let CommandResult::Modeling(ModelingResult::AddMaterial(slot)) = &added.results[0]
     else {
         panic!("material result");
     };
     assert_eq!(slot.slot, 1, "the neutral slot keeps index zero");
     let assigned = run(
         &added.document,
-        &[Command::AssignMaterial { definition: 0, point: Some([0.0, 50.0, 0.0]), by: None, slot: 1, tolerance: None }],
+        &[Command::Modeling(ModelingCommand::AssignMaterial {
+            definition: 0,
+            point: Some([0.0, 50.0, 0.0]),
+            by: None,
+            slot: 1,
+            tolerance: None,
+        })],
     );
     let obj = export_obj_typed(&assigned.document, &ExportObjRequest { definition: Some(0), ..ExportObjRequest::default() })
         .expect("an export");
@@ -292,8 +305,9 @@ fn ids_keep_growing_after_a_save_and_reload() {
     let saved: Value = serde_json::from_str(&document).expect("json");
     assert_eq!(saved["schema"].as_str(), Some("open-3d.doc/v0"));
     let reloaded = saved.to_string();
-    let applied = run(&reloaded, &[Command::AddBoxy { name: "lid".into(), size: [100.0, 20.0, 100.0] }]);
-    let CommandResult::AddBoxy(result) = &applied.results[0]
+    let applied =
+        run(&reloaded, &[Command::Modeling(ModelingCommand::AddBoxy { name: "lid".into(), size: [100.0, 20.0, 100.0] })]);
+    let CommandResult::Modeling(ModelingResult::AddBoxy(result)) = &applied.results[0]
     else {
         panic!("boxy result");
     };
@@ -319,9 +333,9 @@ fn the_box_offers_its_six_sides_and_a_named_region_round_trips() {
     // `+y` is the fifth face the box declares, and the only one facing up.
     let selected = run(
         &document,
-        &[Command::SelectFaces { definition: 0, by: FaceSelection::Group { name: "+y".into() } }],
+        &[Command::Modeling(ModelingCommand::SelectFaces { definition: 0, by: FaceSelection::Group { name: "+y".into() } })],
     );
-    let CommandResult::SelectFaces(result) = &selected.results[0]
+    let CommandResult::Modeling(ModelingResult::SelectFaces(result)) = &selected.results[0]
     else {
         panic!("selection result");
     };
@@ -330,13 +344,13 @@ fn the_box_offers_its_six_sides_and_a_named_region_round_trips() {
 
     let grouped = run(
         &selected.document,
-        &[Command::GroupFaces {
+        &[Command::Modeling(ModelingCommand::GroupFaces {
             definition: 0,
             name: "lid".into(),
             by: FaceSelection::Ids { ids: vec![4] },
-        }],
+        })],
     );
-    let CommandResult::GroupFaces(result) = &grouped.results[0]
+    let CommandResult::Modeling(ModelingResult::GroupFaces(result)) = &grouped.results[0]
     else {
         panic!("group result");
     };
@@ -345,35 +359,36 @@ fn the_box_offers_its_six_sides_and_a_named_region_round_trips() {
 
     let by_bounds = run(
         &grouped.document,
-        &[Command::SelectFaces {
+        &[Command::Modeling(ModelingCommand::SelectFaces {
             definition: 0,
             by: FaceSelection::Bounds { min: [-60.0, 40.0, -60.0], max: [60.0, 60.0, 60.0] },
-        }],
+        })],
     );
-    let CommandResult::SelectFaces(result) = &by_bounds.results[0]
+    let CommandResult::Modeling(ModelingResult::SelectFaces(result)) = &by_bounds.results[0]
     else {
         panic!("selection result");
     };
     assert_eq!(result.faces.first().copied(), Some(4), "a box around the top picks the top side");
     let by_name = run(
         &by_bounds.document,
-        &[Command::SelectFaces { definition: 0, by: FaceSelection::Group { name: "lid".into() } }],
+        &[Command::Modeling(ModelingCommand::SelectFaces { definition: 0, by: FaceSelection::Group { name: "lid".into() } })],
     );
-    let CommandResult::SelectFaces(result) = &by_name.results[0]
+    let CommandResult::Modeling(ModelingResult::SelectFaces(result)) = &by_name.results[0]
     else {
         panic!("selection result");
     };
     assert_eq!(result.faces.first().copied(), Some(4), "the named region still points at the same face");
 
-    let ungrouped = run(&by_name.document, &[Command::UngroupFaces { definition: 0, name: "lid".into() }]);
-    let CommandResult::UngroupFaces(result) = &ungrouped.results[0]
+    let ungrouped =
+        run(&by_name.document, &[Command::Modeling(ModelingCommand::UngroupFaces { definition: 0, name: "lid".into() })]);
+    let CommandResult::Modeling(ModelingResult::UngroupFaces(result)) = &ungrouped.results[0]
     else {
         panic!("ungroup result");
     };
     assert!(result.removed);
     let error = apply_commands(
         &ungrouped.document,
-        &[Command::SelectFaces { definition: 0, by: FaceSelection::Group { name: "lid".into() } }],
+        &[Command::Modeling(ModelingCommand::SelectFaces { definition: 0, by: FaceSelection::Group { name: "lid".into() } })],
         None,
     )
     .expect_err("the name is gone");
@@ -385,15 +400,15 @@ fn a_rim_bevel_keeps_the_crate_closed_and_stays_inside_the_box() {
     let document = boxed();
     let applied = run(
         &document,
-        &[Command::Bevel {
+        &[Command::Modeling(ModelingCommand::Bevel {
             definition: 0,
             width: 5.0,
             segments: 1,
             edges: None,
             edges_of: Some(FaceSelection::Group { name: "+y".into() }),
-        }],
+        })],
     );
-    let CommandResult::Bevel(result) = &applied.results[0]
+    let CommandResult::Modeling(ModelingResult::Bevel(result)) = &applied.results[0]
     else {
         panic!("bevel result");
     };
@@ -405,13 +420,13 @@ fn a_rim_bevel_keeps_the_crate_closed_and_stays_inside_the_box() {
 
     let error = apply_commands(
         &applied.document,
-        &[Command::Bevel {
+        &[Command::Modeling(ModelingCommand::Bevel {
             definition: 0,
             width: 2.0,
             segments: 2,
             edges: None,
             edges_of: Some(FaceSelection::Group { name: "+y".into() }),
-        }],
+        })],
         None,
     )
     .expect_err("a rounded bevel is not implemented");
@@ -428,24 +443,27 @@ fn a_hinge_swing_matches_the_hand_computed_world_point() {
         &document,
         &[
             place("flat", 0),
-            Command::Place {
+            Command::Modeling(ModelingCommand::Place {
                 name: "lid".into(),
                 definition: 0,
                 transform: Trs { rotation: [-sin, 0.0, 0.0, cos], ..Trs::default() },
-            },
+            }),
         ],
     );
-    let CommandResult::Place(flat) = &placed.results[0]
+    let CommandResult::Modeling(ModelingResult::Place(flat)) = &placed.results[0]
     else {
         panic!("place result");
     };
-    let CommandResult::Place(lid) = &placed.results[1]
+    let CommandResult::Modeling(ModelingResult::Place(lid)) = &placed.results[1]
     else {
         panic!("place result");
     };
     assert_eq!((flat.object, lid.object), (0, 1), "the box added no object, so the placements take the first two ids");
-    let posed = run(&placed.document, &[Command::WorldPoint { object: lid.object, point: [0.0, 0.0, 200.0] }]);
-    let CommandResult::WorldPoint(point) = &posed.results[0]
+    let posed = run(
+        &placed.document,
+        &[Command::Modeling(ModelingCommand::WorldPoint { object: lid.object, point: [0.0, 0.0, 200.0] })],
+    );
+    let CommandResult::Modeling(ModelingResult::WorldPoint(point)) = &posed.results[0]
     else {
         panic!("world-point result");
     };
@@ -453,8 +471,11 @@ fn a_hinge_swing_matches_the_hand_computed_world_point() {
     assert!(near(point.point[1], 200.0, 1e-3), "the front edge swings up: {:?}", point.point);
     assert!(near(point.point[2], 0.0, 1e-3), "{:?}", point.point);
     // A hinge is a placement, not a definition edit: the flat copy under it stays put.
-    let still = run(&placed.document, &[Command::WorldPoint { object: flat.object, point: [0.0, 0.0, 200.0] }]);
-    let CommandResult::WorldPoint(origin) = &still.results[0]
+    let still = run(
+        &placed.document,
+        &[Command::Modeling(ModelingCommand::WorldPoint { object: flat.object, point: [0.0, 0.0, 200.0] })],
+    );
+    let CommandResult::Modeling(ModelingResult::WorldPoint(origin)) = &still.results[0]
     else {
         panic!("world-point result");
     };
@@ -463,8 +484,12 @@ fn a_hinge_swing_matches_the_hand_computed_world_point() {
         "the unrotated placement does not move: {:?}",
         origin.point
     );
-    let error = apply_commands(&placed.document, &[Command::WorldPoint { object: 9, point: [0.0, 0.0, 200.0] }], None)
-        .expect_err("an object that does not exist is refused");
+    let error = apply_commands(
+        &placed.document,
+        &[Command::Modeling(ModelingCommand::WorldPoint { object: 9, point: [0.0, 0.0, 200.0] })],
+        None,
+    )
+    .expect_err("an object that does not exist is refused");
     assert!(error.message.contains("no object 9"), "{}", error.message);
 }
 
@@ -473,7 +498,7 @@ fn a_refused_command_names_the_command_index() {
     let document = boxed();
     let error = apply_commands(
         &document,
-        &[Command::Extrude { definition: 0, point: [0.0, 900.0, 0.0], distance: 5.0, tolerance: None }],
+        &[Command::Modeling(ModelingCommand::Extrude { definition: 0, point: [0.0, 900.0, 0.0], distance: 5.0, tolerance: None })],
         None,
     )
     .expect_err("no such face");
@@ -541,11 +566,13 @@ fn staged_document() -> String {
         &document,
         &[
             place("part", 0),
-            Command::AddBoxy { name: "prop".into(), size: [20.0, 20.0, 20.0] },
+            Command::Modeling(ModelingCommand::AddBoxy { name: "prop".into(), size: [20.0, 20.0, 20.0] }),
             placed_at("prop", 1, [300.0, 0.0, 0.0]),
-            Command::SkeletonSet { joints: vec![joint_record("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0])] },
-            Command::SetWeights { definition: 0, weights },
-            Command::MorphAdd {
+            Command::Animation(AnimationCommand::SkeletonSet {
+                joints: vec![joint_record("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0])],
+            }),
+            Command::Modeling(ModelingCommand::SetWeights { definition: 0, weights }),
+            Command::Modeling(ModelingCommand::MorphAdd {
                 definition: 0,
                 morph: Morph {
                     name: "lift".into(),
@@ -557,8 +584,8 @@ fn staged_document() -> String {
                         VertexOffset { vertex: VertexId(7), offset: [0.0, 10.0, 0.0] },
                     ],
                 },
-            },
-            Command::ClipAdd { clip },
+            }),
+            Command::Animation(AnimationCommand::ClipAdd { clip }),
         ],
     )
     .document
@@ -661,7 +688,7 @@ fn a_clip_render_applies_every_channel_and_matches_the_pose_entry() {
         objects: Vec::new(),
         morphs: Vec::new(),
     };
-    let rotated = run(&document, &[Command::ClipAdd { clip: wave }]).document;
+    let rotated = run(&document, &[Command::Animation(AnimationCommand::ClipAdd { clip: wave })]).document;
     let by_clip = open3d::review::render_typed(&rotated, &request(Some(RenderClip { name: "wave".into(), frame: 12.0 }), None))
         .expect("a clip render");
     let pose = RenderPose::new(SkeletonDeclaration {
@@ -680,19 +707,19 @@ fn a_posed_view_keeps_material_slots_textures_and_object_ids() {
         &document,
         &[
             material("ember", "#c04040"),
-            Command::AssignMaterial {
+            Command::Modeling(ModelingCommand::AssignMaterial {
                 definition: 1,
                 point: None,
                 by: Some(FaceSelection::Bounds { min: [-1e6, -1e6, -1e6], max: [1e6, 1e6, 1e6] }),
                 slot: 1,
                 tolerance: None,
-            },
-            Command::TextureAdd {
+            }),
+            Command::Modeling(ModelingCommand::TextureAdd {
                 name: "clay".into(),
                 media_type: None,
                 data: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAAFklEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC".into(),
-            },
-            Command::TextureAssign { slot: 1, texture: Some(0), usage: TextureUsage::Base },
+            }),
+            Command::Modeling(ModelingCommand::TextureAssign { slot: 1, texture: Some(0), usage: TextureUsage::Base }),
         ],
     );
     let parsed = media_mesh::MeshDocument::from_json(&applied.document).expect("a neutral document");
@@ -776,9 +803,9 @@ fn a_placement_material_override_survives_summary_render_and_glb() {
     .document;
     let overridden = run(
         &placed,
-        &[Command::OverrideMaterial { object: 1, slot: 0, material: Some(1) }],
+        &[Command::Modeling(ModelingCommand::OverrideMaterial { object: 1, slot: 0, material: Some(1) })],
     );
-    let CommandResult::OverrideMaterial(result) = &overridden.results[0]
+    let CommandResult::Modeling(ModelingResult::OverrideMaterial(result)) = &overridden.results[0]
     else {
         panic!("override result");
     };
@@ -797,7 +824,8 @@ fn a_placement_material_override_survives_summary_render_and_glb() {
         options: ReviewOptions { passes: vec![Pass::Material], ..ReviewOptions::default() },
     };
     let with_override = open3d::review::render_typed(&overridden.document, &request).expect("a render");
-    let cleared = run(&overridden.document, &[Command::OverrideMaterial { object: 1, slot: 0, material: None }]).document;
+    let cleared =
+        run(&overridden.document, &[Command::Modeling(ModelingCommand::OverrideMaterial { object: 1, slot: 0, material: None })]).document;
     let without = open3d::review::render_typed(&cleared, &request).expect("a render");
     assert_ne!(
         pass_bytes(&with_override, "material"),
@@ -809,7 +837,7 @@ fn a_placement_material_override_survives_summary_render_and_glb() {
     assert_eq!(header["meshes"].as_array().map(Vec::len), Some(2), "the override gets a material variant mesh");
     let error = apply_commands(
         &overridden.document,
-        &[Command::OverrideMaterial { object: 1, slot: 0, material: Some(9) }],
+        &[Command::Modeling(ModelingCommand::OverrideMaterial { object: 1, slot: 0, material: Some(9) })],
         None,
     )
     .expect_err("no such slot");
@@ -820,13 +848,13 @@ fn a_placement_material_override_survives_summary_render_and_glb() {
 fn typed_commands_run_a_batch_and_keep_the_document_canonical() {
     let document = new_document().expect("an empty document");
     let typed = apply_commands(&document, &[add_box("crate", 100.0), place("crate-a", 0)], None).expect("a typed batch");
-    let CommandResult::AddBoxy(boxy) = &typed.results[0]
+    let CommandResult::Modeling(ModelingResult::AddBoxy(boxy)) = &typed.results[0]
     else {
         panic!("boxy result");
     };
     assert_eq!(boxy.definition, 0);
     assert_eq!(boxy.preview.faces, 6, "a box has six faces");
-    let CommandResult::Place(placed) = &typed.results[1]
+    let CommandResult::Modeling(ModelingResult::Place(placed)) = &typed.results[1]
     else {
         panic!("place result");
     };
@@ -844,15 +872,15 @@ fn smoothing_a_fan_pulls_the_centre_towards_its_neighbors() {
     let applied = run(
         &document,
         &[
-            Command::AddMesh {
+            Command::Modeling(ModelingCommand::AddMesh {
                 name: "fan".into(),
                 positions: vec![[0.0, 10.0, 0.0], [-10.0, 0.0, -10.0], [10.0, 0.0, -10.0], [10.0, 0.0, 10.0], [-10.0, 0.0, 10.0]],
                 faces: vec![vec![0, 1, 2], vec![0, 2, 3], vec![0, 3, 4], vec![0, 4, 1]],
-            },
-            Command::SmoothVertices { definition: 0, vertices: vec![0], iterations: Some(2), strength: Some(0.5) },
+            }),
+            Command::Modeling(ModelingCommand::SmoothVertices { definition: 0, vertices: vec![0], iterations: Some(2), strength: Some(0.5) }),
         ],
     );
-    let CommandResult::SmoothVertices(result) = &applied.results[1]
+    let CommandResult::Modeling(ModelingResult::SmoothVertices(result)) = &applied.results[1]
     else {
         panic!("smooth result");
     };
@@ -865,14 +893,14 @@ fn smoothing_a_fan_pulls_the_centre_towards_its_neighbors() {
     assert_eq!(positions[1].position, [-10.0, 0.0, -10.0], "other vertices stay put");
     let error = apply_commands(
         &applied.document,
-        &[Command::SmoothVertices { definition: 0, vertices: vec![0], iterations: None, strength: Some(2.0) }],
+        &[Command::Modeling(ModelingCommand::SmoothVertices { definition: 0, vertices: vec![0], iterations: None, strength: Some(2.0) })],
         None,
     )
     .expect_err("strength above one is refused");
     assert!(error.message.contains("outside [0, 1]"), "{}", error.message);
     let error = apply_commands(
         &applied.document,
-        &[Command::SmoothVertices { definition: 0, vertices: vec![99], iterations: None, strength: None }],
+        &[Command::Modeling(ModelingCommand::SmoothVertices { definition: 0, vertices: vec![99], iterations: None, strength: None })],
         None,
     )
     .expect_err("a missing vertex is refused");
@@ -882,11 +910,11 @@ fn smoothing_a_fan_pulls_the_centre_towards_its_neighbors() {
 #[test]
 fn a_gaussian_shape_field_uses_the_standard_kernel_and_masks() {
     let document = new_document().expect("an empty document");
-    let add = Command::AddMesh {
+    let add = Command::Modeling(ModelingCommand::AddMesh {
         name: "sample".into(),
         positions: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [100.0, 0.0, 0.0]],
         faces: vec![vec![0, 1, 2]],
-    };
+    });
     let field = GaussianField {
         center: [0.0, 0.0, 0.0],
         sigma: [10.0, 10.0, 10.0],
@@ -896,9 +924,13 @@ fn a_gaussian_shape_field_uses_the_standard_kernel_and_masks() {
         threshold: 0.01,
         symmetry: Symmetry::None,
     };
-    let result =
-        apply_commands(&document, &[add, Command::SculptField { definition: 0, fields: vec![field.clone()] }], None).expect("a field");
-    let CommandResult::SculptField(sculpt) = &result.results[1]
+    let result = apply_commands(
+        &document,
+        &[add, Command::Modeling(ModelingCommand::SculptField { definition: 0, fields: vec![field.clone()] })],
+        None,
+    )
+    .expect("a field");
+    let CommandResult::Modeling(ModelingResult::SculptField(sculpt)) = &result.results[1]
     else {
         panic!("sculpt result");
     };
@@ -914,9 +946,13 @@ fn a_gaussian_shape_field_uses_the_standard_kernel_and_masks() {
         mask: FieldMask::Bounds { min: Some([5.0, -1.0, -1.0]), max: None },
         ..field.clone()
     };
-    let masked = apply_commands(&result.document, &[Command::SculptField { definition: 0, fields: vec![masked] }], None)
-        .expect("a masked field");
-    let CommandResult::SculptField(sculpt) = &masked.results[0]
+    let masked = apply_commands(
+        &result.document,
+        &[Command::Modeling(ModelingCommand::SculptField { definition: 0, fields: vec![masked] })],
+        None,
+    )
+    .expect("a masked field");
+    let CommandResult::Modeling(ModelingResult::SculptField(sculpt)) = &masked.results[0]
     else {
         panic!("sculpt result");
     };
@@ -924,11 +960,16 @@ fn a_gaussian_shape_field_uses_the_standard_kernel_and_masks() {
 
     let morph = apply_commands(
         &result.document,
-        &[Command::MorphFieldAdd { definition: 0, name: "lift".into(), weight: None, fields: vec![field.clone()] }],
+        &[Command::Modeling(ModelingCommand::MorphFieldAdd {
+            definition: 0,
+            name: "lift".into(),
+            weight: None,
+            fields: vec![field.clone()],
+        })],
         None,
     )
     .expect("a morph field");
-    let CommandResult::MorphFieldAdd(baked) = &morph.results[0]
+    let CommandResult::Modeling(ModelingResult::MorphFieldAdd(baked)) = &morph.results[0]
     else {
         panic!("morph-field result");
     };
@@ -936,24 +977,28 @@ fn a_gaussian_shape_field_uses_the_standard_kernel_and_masks() {
     assert_eq!(baked.offsets, 3, "threshold drops the far vertex");
 
     let bad = GaussianField { sigma: [0.0, 10.0, 10.0], ..field };
-    let error = apply_commands(&result.document, &[Command::SculptField { definition: 0, fields: vec![bad] }], None)
-        .expect_err("zero sigma is refused");
+    let error = apply_commands(
+        &result.document,
+        &[Command::Modeling(ModelingCommand::SculptField { definition: 0, fields: vec![bad] })],
+        None,
+    )
+    .expect_err("zero sigma is refused");
     assert!(error.message.contains("sigma.x"), "{}", error.message);
 }
 
 #[test]
 fn a_rotation_morph_bakes_a_rigid_turn_into_a_shape_key() {
     let document = new_document().expect("an empty document");
-    let add = Command::AddMesh {
+    let add = Command::Modeling(ModelingCommand::AddMesh {
         name: "lid".into(),
         positions: vec![[10.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
         faces: vec![vec![0, 1, 2]],
-    };
+    });
     let result = apply_commands(
         &document,
         &[
             add,
-            Command::MorphRotateAdd {
+            Command::Modeling(ModelingCommand::MorphRotateAdd {
                 definition: 0,
                 name: "blink".into(),
                 pivot: [0.0, 0.0, 0.0],
@@ -961,12 +1006,12 @@ fn a_rotation_morph_bakes_a_rigid_turn_into_a_shape_key() {
                 degrees: 90.0,
                 weight: None,
                 mask: None,
-            },
+            }),
         ],
         None,
     )
     .expect("a rotation morph");
-    let CommandResult::MorphRotateAdd(baked) = &result.results[1]
+    let CommandResult::Modeling(ModelingResult::MorphRotateAdd(baked)) = &result.results[1]
     else {
         panic!("morph-rotate result");
     };
@@ -975,7 +1020,7 @@ fn a_rotation_morph_bakes_a_rigid_turn_into_a_shape_key() {
     assert_eq!(baked.preview.morphs, 1);
     let error = apply_commands(
         &result.document,
-        &[Command::MorphRotateAdd {
+        &[Command::Modeling(ModelingCommand::MorphRotateAdd {
             definition: 0,
             name: "bad".into(),
             pivot: [0.0, 0.0, 0.0],
@@ -983,7 +1028,7 @@ fn a_rotation_morph_bakes_a_rigid_turn_into_a_shape_key() {
             degrees: 90.0,
             weight: None,
             mask: None,
-        }],
+        })],
         None,
     )
     .expect_err("a zero axis is refused");
@@ -996,7 +1041,7 @@ fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
     let result = apply_commands(
         &document,
         &[
-            Command::AddTube {
+            Command::Modeling(ModelingCommand::AddTube {
                 name: "horn".into(),
                 points: vec![[0.0, 0.0, 0.0], [0.0, 20.0, 0.0]],
                 radii: vec![2.0, 1.0],
@@ -1005,15 +1050,15 @@ fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
                 up: None,
                 cap_start: None,
                 cap_end: None,
-            },
-            Command::AddEllipsoid {
+            }),
+            Command::Modeling(ModelingCommand::AddEllipsoid {
                 name: "eye".into(),
                 center: [0.0, 0.0, 0.0],
                 radii: [4.0, 5.0, 6.0],
                 rows: None,
                 columns: None,
-            },
-            Command::AddStrand {
+            }),
+            Command::Modeling(ModelingCommand::AddStrand {
                 name: "lock".into(),
                 p0: [0.0, 0.0, 0.0],
                 p1: [0.0, 10.0, 0.0],
@@ -1025,8 +1070,8 @@ fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
                 taper_start: None,
                 taper_end: None,
                 up: None,
-            },
-            Command::AddBezierTube {
+            }),
+            Command::Modeling(ModelingCommand::AddBezierTube {
                 name: "horn2".into(),
                 p0: [0.0, 0.0, 0.0],
                 p1: [0.0, 5.0, 0.0],
@@ -1039,7 +1084,7 @@ fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
                 up: None,
                 cap_start: None,
                 cap_end: None,
-            },
+            }),
         ],
         None,
     )
@@ -1048,7 +1093,7 @@ fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
     assert_eq!(preview(&result.results[1]).vertices, 146, "nine rings of sixteen and two poles");
     assert_eq!(preview(&result.results[2]).vertices, 58);
     assert_eq!(preview(&result.results[2]).faces, 64, "six bands of eight and two caps");
-    let CommandResult::AddBezierTube(tube) = &result.results[3]
+    let CommandResult::Modeling(ModelingResult::AddBezierTube(tube)) = &result.results[3]
     else {
         panic!("bezier tube result");
     };
@@ -1059,14 +1104,20 @@ fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
 
     let error = apply_commands(
         &document,
-        &[Command::AddEllipsoid { name: "bad".into(), center: [0.0; 3], radii: [1.0, 0.0, 1.0], rows: None, columns: None }],
+        &[Command::Modeling(ModelingCommand::AddEllipsoid {
+            name: "bad".into(),
+            center: [0.0; 3],
+            radii: [1.0, 0.0, 1.0],
+            rows: None,
+            columns: None,
+        })],
         None,
     )
     .expect_err("zero radius is refused");
     assert!(error.message.contains("radii"), "{}", error.message);
     let error = apply_commands(
         &document,
-        &[Command::AddTube {
+        &[Command::Modeling(ModelingCommand::AddTube {
             name: "bad".into(),
             points: vec![[0.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
             radii: vec![1.0],
@@ -1075,14 +1126,14 @@ fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
             up: None,
             cap_start: None,
             cap_end: None,
-        }],
+        })],
         None,
     )
     .expect_err("radii count must match points");
     assert!(error.message.contains("half widths"), "{}", error.message);
     let error = apply_commands(
         &document,
-        &[Command::AddStrand {
+        &[Command::Modeling(ModelingCommand::AddStrand {
             name: "bad".into(),
             p0: [0.0, 0.0, 0.0],
             p1: [0.0, 1.0, 0.0],
@@ -1094,7 +1145,7 @@ fn procedural_commands_build_closed_tubes_strands_and_ellipsoids() {
             taper_start: None,
             taper_end: None,
             up: None,
-        }],
+        })],
         None,
     )
     .expect_err("zero steps is refused");
@@ -1116,8 +1167,8 @@ fn auto_weights_bind_a_mesh_by_inverse_distance_with_diagnostics() {
         &document,
         &[
             add_box("blob", 100.0),
-            Command::SkeletonSet { joints },
-            Command::AutoWeights {
+            Command::Animation(AnimationCommand::SkeletonSet { joints }),
+            Command::Modeling(ModelingCommand::AutoWeights {
                 definition: 0,
                 segments: segments.clone(),
                 bias: 5.0,
@@ -1126,12 +1177,12 @@ fn auto_weights_bind_a_mesh_by_inverse_distance_with_diagnostics() {
                 threshold: None,
                 max_distance: None,
                 locked: None,
-            },
+            }),
         ],
         None,
     )
     .expect("auto weights");
-    let CommandResult::AutoWeights(bound) = &result.results[2]
+    let CommandResult::Modeling(ModelingResult::AutoWeights(bound)) = &result.results[2]
     else {
         panic!("auto-weights result");
     };
@@ -1143,7 +1194,7 @@ fn auto_weights_bind_a_mesh_by_inverse_distance_with_diagnostics() {
 
     let error = apply_commands(
         &result.document,
-        &[Command::AutoWeights {
+        &[Command::Modeling(ModelingCommand::AutoWeights {
             definition: 0,
             segments: segments.clone(),
             bias: 5.0,
@@ -1152,14 +1203,14 @@ fn auto_weights_bind_a_mesh_by_inverse_distance_with_diagnostics() {
             threshold: None,
             max_distance: Some(1.0),
             locked: None,
-        }],
+        })],
         None,
     )
     .expect_err("unreachable vertices are reported");
     assert!(error.message.contains("unbound"), "{}", error.message);
     let error = apply_commands(
         &result.document,
-        &[Command::AutoWeights {
+        &[Command::Modeling(ModelingCommand::AutoWeights {
             definition: 0,
             segments: vec![BoneSegment { joint: 9, head: [0.0, 0.0, 0.0], tail: [0.0, 10.0, 0.0] }],
             bias: 5.0,
@@ -1168,7 +1219,7 @@ fn auto_weights_bind_a_mesh_by_inverse_distance_with_diagnostics() {
             threshold: None,
             max_distance: None,
             locked: None,
-        }],
+        })],
         None,
     )
     .expect_err("a segment outside the skeleton is refused");
@@ -1186,7 +1237,7 @@ fn a_profile_grid_command_samples_keys_and_caps_ends() {
     ];
     let result = apply_commands(
         &document,
-        &[Command::AddProfileGrid {
+        &[Command::Modeling(ModelingCommand::AddProfileGrid {
             name: "shell".into(),
             profile: profile.clone(),
             rows: Some(5),
@@ -1195,7 +1246,7 @@ fn a_profile_grid_command_samples_keys_and_caps_ends() {
             caps: Some(true),
             cap_offset: Some(4.0),
             orient: Some(true),
-        }],
+        })],
         None,
     )
     .expect("a profile grid");
@@ -1204,7 +1255,7 @@ fn a_profile_grid_command_samples_keys_and_caps_ends() {
 
     let error = apply_commands(
         &document,
-        &[Command::AddProfileGrid {
+        &[Command::Modeling(ModelingCommand::AddProfileGrid {
             name: "bad".into(),
             profile,
             rows: None,
@@ -1213,7 +1264,7 @@ fn a_profile_grid_command_samples_keys_and_caps_ends() {
             caps: Some(true),
             cap_offset: None,
             orient: None,
-        }],
+        })],
         None,
     )
     .expect_err("caps need a closed ring");
@@ -1253,7 +1304,7 @@ fn patch_commands_build_ruled_caps_and_shells() {
     let applied = run(
         &document,
         &[
-            Command::AddRuledPatch {
+            Command::Modeling(ModelingCommand::AddRuledPatch {
                 name: "membrane".into(),
                 leading: vec![BezierSpan {
                     points: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
@@ -1268,16 +1319,16 @@ fn patch_commands_build_ruled_caps_and_shells() {
                 billow: Some([0.0, 0.0, -8.0]),
                 ramp: Some(1.0),
                 flip: None,
-            },
-            Command::AddEllipsoidPatch {
+            }),
+            Command::Modeling(ModelingCommand::AddEllipsoidPatch {
                 name: "iris".into(),
                 center: [0.0, 0.0, 63.0],
                 radii: [20.0, 20.0, 8.0],
                 cone_angle: 0.52,
                 rings: 3,
                 segments: 24,
-            },
-            Command::AddEllipsoidShell {
+            }),
+            Command::Modeling(ModelingCommand::AddEllipsoidShell {
                 name: "lid".into(),
                 center: [0.0, 0.0, 63.0],
                 outer: [24.0, 24.0, 10.0],
@@ -1290,7 +1341,7 @@ fn patch_commands_build_ruled_caps_and_shells() {
                 edge_slope: 0.92,
                 edge_power: 1.55,
                 top_elevation: 1.52,
-            },
+            }),
         ],
     );
     assert_eq!(preview(&applied.results[0]).vertices, 25);
