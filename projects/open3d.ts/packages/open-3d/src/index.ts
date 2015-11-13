@@ -167,6 +167,7 @@ export type {
 } from './rig.js';
 export { deformSkin, poseSkeleton, sampleClip, solveTwoBone } from './rig.js';
 export type {
+    ModelAttachOptions,
     ModelBuildOutput,
     ModelContext,
     ModelDef,
@@ -182,7 +183,7 @@ export type {
     ModelSpecification,
     ParamValues,
 } from './model.js';
-export { defineModel, modelInspect, modelInstances, modelPlace, param, reconfigureModel, replaceModel } from './model.js';
+export { attachModel, defineModel, detachModel, modelInspect, modelInstances, modelPlace, param, reconfigureModel, replaceModel } from './model.js';
 export { AnimeFacePresetA, AnimeFacePresetB, AnimeHairBob, AnimeHairLong, AnimeHairPresetBob, AnimeHairPresetLong, AnimeScenePresetStudio, AnimeScenePresetValley, AnimeSoftHead, AnimeStudioScene, AnimeValleyScene, DragonHorn, DragonWing } from './models/index.js';
 export type { ModelPreset, ModelPresetInput, ModelPresetOverride, ModelPresetPart, PresetApplyResult } from './preset.js';
 export { PRESET_SCHEMA, applyPreset, capturePreset, definePreset, listPresets, lookupPreset, parsePreset, serializePreset } from './preset.js';
