@@ -69,6 +69,11 @@ pub mod review {
     pub use open3d_viewport::*;
 }
 
+pub mod expression {
+    //! Expression channel resolution over neutral identity, calibration and performance.
+    pub use open3d_animation::expression::*;
+}
+
 pub mod wardrobe {
     //! Wardrobe capability rules, layered envelopes and atomic outfit changes.
     pub use open3d_modeling::wardrobe::*;
