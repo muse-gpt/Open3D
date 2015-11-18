@@ -12,6 +12,8 @@ const neutralHead = {
     eyeCornerTilt: 0,
     browHeight: 0,
     mouthCorner: 1,
+    mouthWidth: 1,
+    mouthNeutralLift: 0,
     irisColor: '#666773',
     include: 1,
     withHair: 0,

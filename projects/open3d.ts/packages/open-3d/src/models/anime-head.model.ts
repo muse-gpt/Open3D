@@ -69,6 +69,8 @@ export default defineModel({
         eyeCornerTilt: param.scalar({ default: 0, min: -12, max: 12, unit: 'deg', note: 'positive lifts the outer eye corners' }),
         browHeight: param.scalar({ default: 0, min: -8, max: 8, unit: 'mm' }),
         mouthCorner: param.scalar({ default: 1, min: 0.65, max: 1.35, note: 'multiplier on the smile corner lift' }),
+        mouthWidth: param.scalar({ default: 1, min: 0.8, max: 1.2, note: 'neutral resting mouth width, independent of the smile shape key' }),
+        mouthNeutralLift: param.scalar({ default: 0, min: -1.5, max: 1.5, unit: 'mm', note: 'neutral resting mouth corner lift, independent of the smile shape key' }),
         irisColor: param.color({ default: '#666773' }),
         include: param.scalar({ default: 1, min: 0, max: 1, note: '1 keeps neck and shoulders, 0 builds the head alone' }),
         withHair: param.scalar({ default: 1, min: 0, max: 1, note: '1 keeps the built-in hair parts, 0 leaves hair to a separate hair module' }),
@@ -82,6 +84,8 @@ export default defineModel({
         const eyeCornerTilt = values.eyeCornerTilt;
         const browHeight = values.browHeight;
         const mouthCorner = values.mouthCorner;
+        const mouthWidth = values.mouthWidth;
+        const mouthNeutralLift = values.mouthNeutralLift;
         const irisColor = values.irisColor;
         const withBust = values.include >= 0.5;
         const withHair = values.withHair >= 0.5;
@@ -125,10 +129,17 @@ export default defineModel({
             faceField([0, 8, FACE_Z], [7, 22, FACE_DEPTH_SIGMA], [0, 0, 6.0], { mask: FRONT_FACE }),
             faceField([0, -21, FACE_Z], [10, 11, FACE_DEPTH_SIGMA], [0, 0, 11.4], { mask: FRONT_FACE }),
             faceField([8, -27, FACE_Z], [4.2, 6.5, FACE_DEPTH_SIGMA], [0, 0, 1.8], { mask: FRONT_FACE, symmetry: 'mirror-x' }),
-            // Lips: soft upper and lower volumes with a crease.
+            // Lips: soft upper and lower volumes with a crease. Neutral rest
+            // width and corner lift live here, separate from the smile shape key.
             faceField([0, -48, FACE_Z], [23, 7.5, FACE_DEPTH_SIGMA], [0, 0, 5.4], { mask: FRONT_FACE }),
             faceField([0, -65, FACE_Z], [21, 8.5, FACE_DEPTH_SIGMA], [0, 0, 5.8], { mask: FRONT_FACE }),
             faceField([0, -56.5, FACE_Z], [25, 2.6, FACE_DEPTH_SIGMA], [0, 0, -2.6], { mask: FRONT_FACE }),
+            faceField(
+                [22 * fw * mouthWidth, -55, FACE_Z],
+                [10, 8, FACE_DEPTH_SIGMA],
+                [(mouthWidth - 1) * 8, mouthNeutralLift * 1.2, 0],
+                { mask: FRONT_FACE, symmetry: 'mirror-x' },
+            ),
             // Chin.
             faceField([0, -96, FACE_Z], [16, 13, FACE_DEPTH_SIGMA], [0, 0, 3.4], { mask: FRONT_FACE }),
         ];
