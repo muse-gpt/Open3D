@@ -335,6 +335,142 @@ struct ModelGraphEntryDto {
     ports: Vec<ModelGraphPortDto>,
 }
 
+/// One semantic body region with its frame and radius.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentRegionDto {
+    name: String,
+    anchor: [f32; 3],
+    axes_x: [f32; 3],
+    axes_y: [f32; 3],
+    axes_z: [f32; 3],
+    radius_mm: f32,
+}
+
+/// One named body measurement in millimetres or a ratio.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentMeasurementDto {
+    name: String,
+    value: f32,
+}
+
+/// One body mapped onto a shared family interface.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentBodyDto {
+    topology: String,
+    revision: String,
+    vertex_count: u32,
+    regions: Vec<GarmentRegionDto>,
+    measurements: Vec<GarmentMeasurementDto>,
+}
+
+/// One allowed measurement interval.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentBoundDto {
+    name: String,
+    min: f32,
+    max: f32,
+}
+
+/// One jointly forbidden measurement combination.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentZoneDto {
+    a: String,
+    a_min: f32,
+    a_max: f32,
+    b: String,
+    b_min: f32,
+    b_max: f32,
+    reason: String,
+}
+
+/// One family interface definition.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentFamilyDto {
+    id: String,
+    interface_version: u32,
+    regions: Vec<String>,
+    measurement_bounds: Vec<GarmentBoundDto>,
+    forbidden_measurements: Vec<GarmentZoneDto>,
+}
+
+/// Optional measurement scaling for one anchor offset.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentScaleDto {
+    measurement: String,
+    baseline: f32,
+    axis: u8,
+}
+
+/// One garment anchor rule.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentAnchorDto {
+    name: String,
+    region: String,
+    offset_mm: [f32; 3],
+    scale_by: Option<GarmentScaleDto>,
+}
+
+/// One garment fit region with ease and thickness.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentFitRegionDto {
+    region: String,
+    ease_mm: f32,
+    thickness_mm: f32,
+    inner_min_mm: Option<f32>,
+    inner_max_mm: Option<f32>,
+    order: u32,
+}
+
+/// One garment pattern shared by bodies of a family.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentPatternDto {
+    id: String,
+    revision: String,
+    interface_version: u32,
+    anchors: Vec<GarmentAnchorDto>,
+    fit_regions: Vec<GarmentFitRegionDto>,
+    occupies: Vec<String>,
+}
+
+/// Fit request over one family, body and pattern.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentFitRequestDto {
+    family: GarmentFamilyDto,
+    body: GarmentBodyDto,
+    pattern: GarmentPatternDto,
+}
+
+/// One derived fitted anchor.
+#[wasm_object]
+struct GarmentFittedAnchorDto {
+    name: String,
+    point: [f32; 3],
+    axes_x: [f32; 3],
+    axes_y: [f32; 3],
+    axes_z: [f32; 3],
+    region: String,
+}
+
+/// One derived fitted envelope.
+#[wasm_object]
+struct GarmentFittedRegionDto {
+    region: String,
+    order: u32,
+    inner_mm: f32,
+    outer_mm: f32,
+}
+
+/// Derived fit of one pattern on one body.
+#[wasm_object]
+struct GarmentFittedDto {
+    pattern: String,
+    pattern_revision: String,
+    topology: String,
+    body_revision: String,
+    anchors: Vec<GarmentFittedAnchorDto>,
+    regions: Vec<GarmentFittedRegionDto>,
+}
+
 /// One authoring command in JavaScript spelling, converted to the typed core enum.
 #[wasm_object(tag = "kind", deny_unknown_fields)]
 enum CommandDto {
@@ -1158,6 +1294,148 @@ fn doc_model_graph(document: String) -> Result<Vec<ModelGraphEntryDto>, String> 
                 .collect(),
         })
         .collect())
+}
+
+fn garment_family_into_core(dto: GarmentFamilyDto) -> Result<open3d::garment::BodyFamily, Error> {
+    let mut measurement_bounds = std::collections::BTreeMap::new();
+    for entry in dto.measurement_bounds {
+        measurement_bounds.insert(entry.name, (entry.min, entry.max));
+    }
+    Ok(open3d::garment::BodyFamily {
+        id: dto.id,
+        interface_version: dto.interface_version,
+        regions: dto.regions,
+        measurement_bounds,
+        forbidden_measurements: dto
+            .forbidden_measurements
+            .into_iter()
+            .map(|zone| open3d::garment::ForbiddenZone {
+                a: zone.a,
+                a_range: (zone.a_min, zone.a_max),
+                b: zone.b,
+                b_range: (zone.b_min, zone.b_max),
+                reason: zone.reason,
+            })
+            .collect(),
+    })
+}
+
+fn garment_body_into_core(dto: GarmentBodyDto) -> Result<open3d::garment::BodyMap, Error> {
+    let mut regions = std::collections::BTreeMap::new();
+    for entry in dto.regions {
+        if regions.contains_key(&entry.name) {
+            return Err(Error::invalid_input(format!("body region `{}` is declared twice", entry.name)));
+        }
+        regions.insert(
+            entry.name,
+            open3d::garment::RegionSample {
+                anchor: entry.anchor,
+                axes: [entry.axes_x, entry.axes_y, entry.axes_z],
+                radius_mm: entry.radius_mm,
+            },
+        );
+    }
+    let mut measurements = std::collections::BTreeMap::new();
+    for entry in dto.measurements {
+        measurements.insert(entry.name, entry.value);
+    }
+    Ok(open3d::garment::BodyMap {
+        topology: dto.topology,
+        revision: dto.revision,
+        vertex_count: dto.vertex_count as usize,
+        regions,
+        measurements,
+    })
+}
+
+fn garment_pattern_into_core(dto: GarmentPatternDto) -> Result<open3d::garment::GarmentPattern, Error> {
+    let mut anchors = Vec::with_capacity(dto.anchors.len());
+    for anchor in dto.anchors {
+        let scale_by = match anchor.scale_by {
+            None => None,
+            Some(scale) => {
+                if scale.axis > 2 {
+                    return Err(Error::invalid_input(format!("anchor `{}` scale axis {} is outside 0..=2", anchor.name, scale.axis)));
+                }
+                Some(open3d::garment::MeasurementScale {
+                    measurement: scale.measurement,
+                    baseline: scale.baseline,
+                    axis: scale.axis as usize,
+                })
+            }
+        };
+        anchors.push(open3d::garment::AnchorRule {
+            name: anchor.name,
+            region: anchor.region,
+            offset_mm: anchor.offset_mm,
+            scale_by,
+        });
+    }
+    let mut fit_regions = Vec::with_capacity(dto.fit_regions.len());
+    for fit in dto.fit_regions {
+        let inner_range_mm = match (fit.inner_min_mm, fit.inner_max_mm) {
+            (None, None) => None,
+            (Some(min), Some(max)) => Some((min, max)),
+            _ => {
+                return Err(Error::invalid_input(format!(
+                    "fit region `{}` needs both inner_min_mm and inner_max_mm or neither",
+                    fit.region
+                )));
+            }
+        };
+        fit_regions.push(open3d::garment::FitRegion {
+            region: fit.region,
+            ease_mm: fit.ease_mm,
+            thickness_mm: fit.thickness_mm,
+            inner_range_mm,
+            order: fit.order,
+        });
+    }
+    Ok(open3d::garment::GarmentPattern {
+        id: dto.id,
+        revision: dto.revision,
+        interface_version: dto.interface_version,
+        anchors,
+        fit_regions,
+        occupies: dto.occupies,
+    })
+}
+
+/// Fits one shared garment pattern to one body through its family interface.
+#[wasm_function(js_name = "garmentFit")]
+fn garment_fit(request: GarmentFitRequestDto) -> Result<GarmentFittedDto, String> {
+    let family = garment_family_into_core(request.family).map_err(failure)?;
+    let body = garment_body_into_core(request.body).map_err(failure)?;
+    let pattern = garment_pattern_into_core(request.pattern).map_err(failure)?;
+    let fitted = open3d::garment::fit_garment(&family, &body, &pattern).map_err(failure)?;
+    Ok(GarmentFittedDto {
+        pattern: fitted.pattern,
+        pattern_revision: fitted.pattern_revision,
+        topology: fitted.topology,
+        body_revision: fitted.body_revision,
+        anchors: fitted
+            .anchors
+            .into_iter()
+            .map(|anchor| GarmentFittedAnchorDto {
+                name: anchor.name,
+                point: anchor.point,
+                axes_x: anchor.axes[0],
+                axes_y: anchor.axes[1],
+                axes_z: anchor.axes[2],
+                region: anchor.region,
+            })
+            .collect(),
+        regions: fitted
+            .regions
+            .into_iter()
+            .map(|region| GarmentFittedRegionDto {
+                region: region.region,
+                order: region.order,
+                inner_mm: region.inner_mm,
+                outer_mm: region.outer_mm,
+            })
+            .collect(),
+    })
 }
 
 /// Reports what changed between two document revisions.
