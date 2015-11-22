@@ -37,6 +37,22 @@ impl ExpressionChannel {
         }
     }
 
+    /// Parses a canonical channel name.
+    ///
+    /// # Errors
+    /// Unknown channel names are refused as `invalid_input`.
+    pub fn named(name: &str) -> Result<Self, Error> {
+        match name {
+            "blink.left" => Ok(Self::BlinkLeft),
+            "blink.right" => Ok(Self::BlinkRight),
+            "gaze.x" => Ok(Self::GazeX),
+            "gaze.y" => Ok(Self::GazeY),
+            "mouth.open" => Ok(Self::MouthOpen),
+            "mouth.smile" => Ok(Self::MouthSmile),
+            other => Err(Error::invalid_input(format!("unknown expression channel `{other}`")).with_context("channel", other.to_owned())),
+        }
+    }
+
     fn default_range(self) -> (f32, f32) {
         match self {
             Self::GazeX | Self::GazeY => (-1.0, 1.0),
