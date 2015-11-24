@@ -1,0 +1,59 @@
+/**
+ * First-batch calibrated face controls: bounded inputs, joint forbidden zone,
+ * vetted local presets and one-step undo on one placed head.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+    ANIME_FACE_CONTROLS,
+    AnimeEyePresetBright,
+    AnimeSoftHead,
+    Project,
+    applyFaceLocalPreset,
+    applyFaceParams,
+    faceControlSpec,
+    validateFaceControls,
+} from '../dist/index.js';
+
+function headProject() {
+    const project = Project.create();
+    project.placeModel(AnimeSoftHead, { key: 'head', params: { withHair: 0 } });
+    return project;
+}
+
+test('first-batch controls declare ownership and refuse the nasal-bridge joint zone', () => {
+    assert.equal(ANIME_FACE_CONTROLS.length, 5);
+    assert.equal(faceControlSpec('irisColor').owner, 'appearance');
+    assert.deepEqual(faceControlSpec('eyeSpacing').affects.includes('gaze'), true);
+    assert.equal(faceControlSpec('mouthWidth').owner, 'neutral');
+    assert.throws(() => validateFaceControls({ eyeSpacing: 0.9 }), /eyeSpacing/);
+    assert.throws(() => validateFaceControls({ eyeSize: 1.2, eyeSpacing: 0.97 }), /nasal-bridge/);
+    assert.doesNotThrow(() => validateFaceControls({ eyeSize: 1.06, eyeSpacing: 1.03 }));
+    assert.doesNotThrow(() => validateFaceControls(AnimeEyePresetBright.params));
+});
+
+test('a local preset rebuilds one head in one undo step and material edits keep geometry', () => {
+    const project = headProject();
+    const before = project.current().summary();
+    const rebuilt = applyFaceLocalPreset(project, 'head', AnimeEyePresetBright);
+    assert.equal(rebuilt.params.eyeSpacing, 1.03);
+    assert.equal(rebuilt.params.eyeSize, 1.06);
+    assert.equal(rebuilt.params.eyeCornerTilt, 4);
+    const revision = project.revision;
+    project.undo();
+    assert.deepEqual(project.current().summary().objects, before.objects, 'one undo restores the earlier head');
+    assert.equal(project.revision, revision + 1);
+
+    const baseObjects = project.current().summary().objects;
+    const basePreviews = project.current().summary().previews;
+    applyFaceParams(project, 'head', { irisColor: '#d04040' });
+    const recolored = project.current().summary();
+    assert.deepEqual(recolored.objects, baseObjects, 'colour only changes material state');
+    assert.deepEqual(recolored.previews, basePreviews, 'no geometry rebuild for iris colour');
+    assert.ok(recolored.materials.some((slot) => slot.color.toLowerCase() === '#d04040'));
+
+    const badRevision = project.revision;
+    assert.throws(() => applyFaceParams(project, 'head', { eyeSpacing: 0.9 }), /eyeSpacing/);
+    assert.equal(project.revision, badRevision, 'refused controls never touch the project');
+});
