@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Project, attachModel, defineModel, detachModel, param } from '../dist/index.js';
+import { Project, WorkbenchSession, attachModel, defineModel, detachModel, param } from '../dist/index.js';
 
 const center = (project, name) => {
     const object = project.current().summary().objects.find((entry) => entry.name === name);
@@ -206,6 +206,42 @@ test('nested and explicit attachments compose host root, port direction and offs
     assert.throws(() => body.edit([{ kind: 'forget-model', path: 'human' }]), /missing host|attached|host/);
     assert.equal(body.revision, revision);
     assert.equal(center(body, 'sleeve/sleeve')[1], 110);
+});
+
+test('the workbench protocol attaches and detaches through the same native transaction', () => {
+    const project = Project.create();
+    project.placeModel(Host, { key: 'host' });
+    project.placeModel(Plate, { key: 'sleeve' });
+    const session = new WorkbenchSession(project, { sessionId: 'wardrobe-session' });
+    let id = 0;
+    const ask = (request) => session.handle({ id: ++id, sessionId: 'wardrobe-session', ...request });
+    const attached = ask({
+        type: 'model.attach',
+        baseRevision: project.revision,
+        child: 'sleeve',
+        host: 'host',
+        port: 'back',
+        capability: 'back',
+        version: 1,
+        offset: { translation: [10, 0, 0] },
+    });
+    assert.equal(attached.ok, true, attached.error?.message);
+    assert.equal(attached.data.revision, project.revision);
+    assert.equal(attached.data.results[0].kind, 'model-attach');
+    assert.deepEqual(center(project, 'sleeve/plate'), [10, 100, 20]);
+    assert.equal(attached.data.canUndo, true);
+
+    const stale = ask({ type: 'model.detach', baseRevision: 0, path: 'sleeve' });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error.code, 'stale_revision');
+    const detached = ask({ type: 'model.detach', baseRevision: project.revision, path: 'sleeve' });
+    assert.equal(detached.ok, true, detached.error?.message);
+    assert.equal(detached.data.results[0].kind, 'model-detach');
+    assert.equal(project.current().summary().objects.find((entry) => entry.name === 'sleeve/plate').visible, false);
+
+    const bad = ask({ type: 'model.attach', baseRevision: project.revision, child: 'sleeve', host: 'host', port: 'missing' });
+    assert.equal(bad.ok, false);
+    assert.match(bad.error.message, /missing|no port/);
 });
 
 test('attachment refusals keep revision, geometry and undo history intact', () => {
