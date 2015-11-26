@@ -1,0 +1,93 @@
+/**
+ * Current face performance: semantic channels reach stable part morph names,
+ * survive a face preset rebuild and report missing capabilities by channel.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+    AnimeEyePresetBright,
+    AnimeSoftHead,
+    Project,
+    applyFaceLocalPreset,
+    applyFacePerformance,
+    defineModel,
+    facePerformanceWeights,
+} from '../dist/index.js';
+
+const calibration = {
+    channels: [
+        { channel: 'blink.left', neutral: 0, endpoint: 1, min: 0, max: 1 },
+        { channel: 'blink.right', neutral: 0, endpoint: 1, min: 0, max: 1 },
+        { channel: 'gaze.x', neutral: 0, endpoint: 1, min: -1, max: 1 },
+        { channel: 'gaze.y', neutral: 0, endpoint: 1, min: -1, max: 1 },
+        { channel: 'mouth.open', neutral: 0, endpoint: 1, min: 0, max: 1 },
+        { channel: 'mouth.smile', neutral: 0, endpoint: 1, min: 0, max: 1 },
+    ],
+    forbidden: [],
+};
+
+test('performance applies resolved channels by part name and survives a face preset rebuild', () => {
+    const project = Project.create();
+    project.placeModel(AnimeSoftHead, { key: 'head', params: { withHair: 0 } });
+    const result = applyFacePerformance(project, 'head', {
+        manual: [
+            { channel: 'blink.right', value: 0 },
+            { channel: 'mouth.smile', value: 0.5 },
+        ],
+        auto: [
+            { channel: 'blink.left', value: 0.8 },
+            { channel: 'mouth.open', value: 0.6 },
+        ],
+        emotions: [
+            {
+                policies: [
+                    { channel: 'blink.left', policy: 'attenuate', weight: 0.25 },
+                    { channel: 'blink.right', policy: 'block' },
+                ],
+                contribution: [],
+            },
+        ],
+        calibration,
+    });
+    const left = result.channels.find((entry) => entry.channel === 'blink.left');
+    assert.ok(Math.abs(left.value - 0.6) < 1e-6);
+    const weights = facePerformanceWeights(project, 'head');
+    assert.ok(Math.abs(weights['eyelid.L.blink'] - 0.6) < 1e-5, JSON.stringify(weights));
+    assert.equal(weights['eyelid.R.blink'] ?? 0, 0, 'explicit manual zero stays closed at zero');
+    assert.ok(Math.abs(weights['face.smile'] - 0.5) < 1e-5);
+    assert.ok(Math.abs(weights['face.mouth-open'] - 0.6) < 1e-5);
+
+    applyFaceLocalPreset(project, 'head', AnimeEyePresetBright);
+    const rebuilt = facePerformanceWeights(project, 'head');
+    assert.ok(Math.abs(rebuilt['eyelid.L.blink'] - 0.6) < 1e-5, 'blink survives face rebuild by morph name');
+    assert.equal(rebuilt['eyelid.R.blink'] ?? 0, 0);
+    assert.ok(Math.abs(rebuilt['face.smile'] - 0.5) < 1e-5);
+    assert.ok(Math.abs(rebuilt['face.mouth-open'] - 0.6) < 1e-5);
+});
+
+test('a face without the requested morph refuses the performance whole and names the channel', () => {
+    const Plain = defineModel({
+        key: 'fixtures/plain-head',
+        build(m) {
+            m.edit([
+                { kind: 'add-boxy', name: 'head', size: [40, 40, 40] },
+                { kind: 'place', name: 'head', definition: 0 },
+            ]);
+        },
+    });
+    const project = Project.create();
+    project.placeModel(Plain, { key: 'plain' });
+    const revision = project.revision;
+    assert.throws(
+        () =>
+            applyFacePerformance(project, 'plain', {
+                manual: [{ channel: 'blink.left', value: 0.5 }],
+                auto: [],
+                emotions: [],
+                calibration,
+            }),
+        /missing expression capability.*blink\.left/,
+    );
+    assert.equal(project.revision, revision, 'a refused performance changes nothing');
+});
