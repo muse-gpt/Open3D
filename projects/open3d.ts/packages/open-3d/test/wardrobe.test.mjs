@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { applyOutfit, evaluateOutfit } from '../dist/index.js';
+import { Project, WorkbenchSession, applyOutfit, evaluateOutfit } from '../dist/index.js';
 
 const garment = (id, extra = {}) => ({
     id,
@@ -113,4 +113,32 @@ test('atomic outfit changes publish once, refuse locked replacements and roll ba
     assert.equal(range.rangeMin, 100);
     assert.equal(range.rangeMax, 110);
     assert.ok(range.actualMm > 110);
+});
+
+test('the workbench protocol evaluates and applies wardrobe rules without project edits', () => {
+    const project = Project.create();
+    const session = new WorkbenchSession(project, { sessionId: 'wardrobe-wb' });
+    const evaluated = session.handle({
+        id: 1,
+        sessionId: 'wardrobe-wb',
+        type: 'wardrobe.evaluate',
+        wardrobe: { outfit: outfit(['hair.long', 'collar.high']), catalog },
+    });
+    assert.equal(evaluated.ok, true, evaluated.error?.message);
+    assert.equal(evaluated.data.report.status, 'pending');
+
+    const applied = session.handle({
+        id: 2,
+        sessionId: 'wardrobe-wb',
+        type: 'wardrobe.apply',
+        wardrobe: {
+            current: outfit(['coat.sealed', 'wing']),
+            catalog,
+            change: emptyChange({ variants: [{ name: 'coat.sealed', value: 'coat.open-back' }] }),
+        },
+    });
+    assert.equal(applied.ok, true, applied.error?.message);
+    assert.equal(applied.data.commit.accepted, true);
+    assert.equal(applied.data.commit.status, 'verified');
+    assert.equal(project.revision, 0, 'wardrobe rules do not mutate the project itself');
 });

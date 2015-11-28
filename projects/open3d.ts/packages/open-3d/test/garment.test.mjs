@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { fitGarment } from '../dist/index.js';
+import { Project, WorkbenchSession, fitGarment } from '../dist/index.js';
 
 const IDENTITY = {
     axesX: [1, 0, 0],
@@ -82,4 +82,19 @@ test('shoulder measurements refit anchors and joint forbidden zones report the m
         () => fitGarment({ family, body: body('topology-a', 1200, 420, 200), pattern }),
         /shoulderWidth/,
     );
+});
+
+test('the workbench protocol answers garment fit without changing the project', () => {
+    const project = Project.create();
+    const session = new WorkbenchSession(project, { sessionId: 'garment-session' });
+    const reply = session.handle({
+        id: 1,
+        sessionId: 'garment-session',
+        type: 'garment.fit',
+        garment: { family, body: body('topology-a', 1200, 300, 200), pattern },
+    });
+    assert.equal(reply.ok, true, reply.error?.message);
+    assert.equal(reply.data.fitted.pattern, pattern.id);
+    assert.equal(reply.data.fitted.regions[0].innerMm, 104);
+    assert.equal(project.revision, 0, 'a pure fit never edits the project');
 });
