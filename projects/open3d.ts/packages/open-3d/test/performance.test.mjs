@@ -93,6 +93,28 @@ test('a face without the requested morph refuses the performance whole and names
     assert.equal(project.revision, revision, 'a refused performance changes nothing');
 });
 
+test('face performance survives save and cold reopen with the same resolved readout', () => {
+    const project = Project.create();
+    project.placeModel(AnimeSoftHead, { key: 'head', params: { withHair: 0 } });
+    const request = {
+        manual: [{ channel: 'mouth.smile', value: 0.5 }],
+        auto: [
+            { channel: 'blink.left', value: 0.8 },
+            { channel: 'mouth.open', value: 0.6 },
+        ],
+        emotions: [{ policies: [{ channel: 'blink.left', policy: 'attenuate', weight: 0.25 }], contribution: [] }],
+        calibration,
+    };
+    applyFacePerformance(project, 'head', request);
+    const reopened = Project.open(new TextDecoder().decode(project.save()));
+    const weights = facePerformanceWeights(reopened, 'head');
+    assert.ok(Math.abs(weights['eyelid.L.blink'] - 0.6) < 1e-5);
+    assert.ok(Math.abs(weights['face.smile'] - 0.5) < 1e-5);
+    assert.ok(Math.abs(weights['face.mouth-open'] - 0.6) < 1e-5);
+    const cold = applyFacePerformance(reopened, 'head', request);
+    assert.ok(Math.abs(cold.channels.find((entry) => entry.channel === 'blink.left').value - 0.6) < 1e-6);
+});
+
 test('the workbench protocol applies one resolved performance step', () => {
     const project = Project.create();
     project.placeModel(AnimeSoftHead, { key: 'head', params: { withHair: 0 } });
