@@ -186,6 +186,8 @@ export type {
 export { attachModel, defineModel, detachModel, modelInspect, modelInstances, modelPlace, param, reconfigureModel, replaceModel } from './model.js';
 export type { GarmentAnchor, GarmentBody, GarmentFamily, GarmentFitRegion, GarmentFitRequest, GarmentFitted, GarmentPattern, GarmentRegion, GarmentScale } from './garment.js';
 export { fitGarment } from './garment.js';
+export type { SyntheticBodyOptions } from './garment-fixtures.js';
+export { SYNTHETIC_HUMANOID_FAMILY, SYNTHETIC_SHORT_COAT_PATTERN, syntheticBodyMap } from './garment-fixtures.js';
 export type { ExpressionCalibration, ExpressionCalibrationChannel, ExpressionChannelName, ExpressionEmotion, ExpressionForbidden, ExpressionPolicy, ExpressionResolveRequest, ExpressionResolvedChannel, ExpressionValue } from './expression.js';
 export { resolveExpressions } from './expression.js';
 export type { WardrobeApplyRequest, WardrobeCapability, WardrobeCatalog, WardrobeChange, WardrobeCommit, WardrobeDiagnostic, WardrobeEntry, WardrobeEvaluateRequest, WardrobeEvidence, WardrobeFit, WardrobeGarment, WardrobeInteraction, WardrobeNumberEntry, WardrobeOutfit, WardrobeReport, WardrobeStatus } from './wardrobe.js';
