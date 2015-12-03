@@ -84,6 +84,11 @@ pub mod wardrobe {
     pub use open3d_modeling::wardrobe::*;
 }
 
+pub mod local_chain {
+    //! Local attachment bone chains, namespaced joints and sleeping action tracks.
+    pub use open3d_modeling::local_chain::*;
+}
+
 pub mod rigid {
     //! Typed rigid-frame batch transforms and compositions.
     pub use open3d_types::rigid::*;
