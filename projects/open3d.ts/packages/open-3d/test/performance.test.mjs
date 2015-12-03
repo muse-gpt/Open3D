@@ -67,6 +67,63 @@ test('performance applies resolved channels by part name and survives a face pre
     assert.ok(Math.abs(rebuilt['face.mouth-open'] - 0.6) < 1e-5);
 });
 
+test('resolved blink, gaze, smile and open channels move their separate markers', () => {
+    const project = Project.create();
+    project.placeModel(AnimeSoftHead, { key: 'head', params: { withHair: 0 } });
+    const evaluate = () => {
+        const result = project.evaluate();
+        const vertices = (name) => {
+            const object = result.objects.find((entry) => entry.name === name);
+            assert.ok(object?.vertices?.length, `${name} is evaluated`);
+            return object.vertices;
+        };
+        const mean = (list, axis) => list.reduce((sum, vertex) => sum + vertex.position[axis], 0) / list.length;
+        const moved = (before, after) => {
+            const byId = new Map(before.map((vertex) => [vertex.id, vertex.position]));
+            return Math.max(...after.map((vertex) => {
+                const origin = byId.get(vertex.id);
+                return Math.hypot(vertex.position[0] - origin[0], vertex.position[1] - origin[1], vertex.position[2] - origin[2]);
+            }));
+        };
+        return {
+            eyelidL: vertices('head/eyelid.L'),
+            eyelidR: vertices('head/eyelid.R'),
+            irisL: vertices('head/iris.L'),
+            irisR: vertices('head/iris.R'),
+            pupilL: vertices('head/pupil.L'),
+            face: vertices('head/face'),
+            mean,
+            moved,
+        };
+    };
+    const before = evaluate();
+    applyFacePerformance(project, 'head', {
+        manual: [
+            { channel: 'blink.left', value: 0.5 },
+            { channel: 'gaze.x', value: 0.6 },
+            { channel: 'gaze.y', value: -0.4 },
+            { channel: 'mouth.smile', value: 0.5 },
+            { channel: 'mouth.open', value: 0.6 },
+        ],
+        auto: [],
+        emotions: [],
+        calibration,
+    });
+    const after = evaluate();
+    assert.ok(after.moved(before.eyelidL, after.eyelidL) > 2, 'left eyelid closes partway');
+    assert.ok(after.moved(before.eyelidR, after.eyelidR) < 1e-3, 'right eyelid stays open when only the left is keyed');
+    const leftIrisMove = after.moved(before.irisL, after.irisL);
+    const rightIrisMove = after.moved(before.irisR, after.irisR);
+    assert.ok(leftIrisMove > 1 && Math.abs(leftIrisMove - rightIrisMove) < 0.05, `both irises glance together ${leftIrisMove} / ${rightIrisMove}`);
+    assert.ok(after.moved(before.pupilL, after.pupilL) > 1, 'the pupil follows the iris');
+    const verticalMove = Math.max(...after.irisL.map((vertex) => {
+        const origin = before.irisL.find((entry) => entry.id === vertex.id).position;
+        return Math.abs(vertex.position[1] - origin[1]);
+    }));
+    assert.ok(verticalMove > 0.5, `negative gaze.y turns the iris downward: ${verticalMove}`);
+    assert.ok(after.moved(before.face, after.face) > 1, 'smile and mouth-open deform the face markers');
+});
+
 test('a face without the requested morph refuses the performance whole and names the channel', () => {
     const Plain = defineModel({
         key: 'fixtures/plain-head',
