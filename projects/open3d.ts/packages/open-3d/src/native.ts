@@ -442,6 +442,85 @@ export interface WardrobeCommit {
     report: WardrobeReport;
 }
 
+export interface LocalChainMainJoint {
+    name: string;
+    parent?: string | null;
+    head: [number, number, number];
+    tail: [number, number, number];
+    up: [number, number, number];
+}
+
+export interface LocalChainJoint {
+    name: string;
+    parent?: string | null;
+    head: [number, number, number];
+    tail: [number, number, number];
+    up: [number, number, number];
+}
+
+export interface LocalChain {
+    owner: string;
+    capability: string;
+    version: number;
+    parentJoint: string;
+    joints: LocalChainJoint[];
+}
+
+export interface LocalChainKey {
+    frame: number;
+    degrees: number;
+}
+
+export interface LocalChainTrack {
+    owner: string;
+    capability: string;
+    version: number;
+    joint: string;
+    keys: LocalChainKey[];
+}
+
+export interface LocalChainState {
+    mainJoints: LocalChainMainJoint[];
+    attached: LocalChain[];
+    tracks: LocalChainTrack[];
+}
+
+export type LocalChainOperation =
+    | { kind: 'attach'; chain: LocalChain }
+    | { kind: 'detach'; owner: string }
+    | { kind: 'upsert-track'; track: LocalChainTrack };
+
+export interface LocalChainApplyRequest {
+    state: LocalChainState;
+    operation: LocalChainOperation;
+}
+
+export interface LocalChainApplyResult {
+    state: LocalChainState;
+    changed: boolean;
+    removedJoints: string[];
+    activeTracks: string[];
+    dormantTracks: string[];
+}
+
+export interface LocalChainResolvedJoint {
+    index: number;
+    name: string;
+    localName: string;
+    owner?: string | null;
+    parent?: string | null;
+    head: [number, number, number];
+    tail: [number, number, number];
+    up: [number, number, number];
+}
+
+export interface LocalChainResolved {
+    mainCount: number;
+    joints: LocalChainResolvedJoint[];
+    activeTracks: string[];
+    dormantTracks: string[];
+}
+
 export interface NativeBinding {
     version(): string;
     build(): BuildInfo;
@@ -464,6 +543,10 @@ export interface NativeBinding {
     wardrobeEvaluate(request: WardrobeEvaluateRequest): WardrobeReport;
     /** Applies one outfit change atomically and reports whether it was published. */
     wardrobeApply(request: WardrobeApplyRequest): WardrobeCommit;
+    /** Resolves main and attachment local bone chains with active and sleeping tracks. */
+    localChainResolve(state: LocalChainState): LocalChainResolved;
+    /** Applies one local chain attach, detach or track write and answers the next state. */
+    localChainApply(request: LocalChainApplyRequest): LocalChainApplyResult;
     /** Resolved model instances with derived world roots, attachments and ports. */
     docModelGraph(document: string): Array<{
         key: string;
