@@ -11,48 +11,123 @@ import type { Project } from './project.js';
 /** Which authoring layer owns one control. */
 export type FaceControlOwner = 'neutral' | 'calibration' | 'appearance';
 
+/** Whether a calibrated control is open for first-batch authoring or still a candidate. */
+export type FaceControlStatus = 'open' | 'candidate';
+
 /** One first-batch calibrated control declaration. */
 export interface FaceControlSpec {
     readonly id: string;
     readonly owner: FaceControlOwner;
+    readonly status: FaceControlStatus;
+    readonly baseline: number | string;
     readonly min?: number;
     readonly max?: number;
     readonly unit?: string;
     /** Parts or state this control recomputes together. */
     readonly affects: readonly string[];
+    /** State this control must leave untouched when it runs. */
+    readonly keeps: readonly string[];
+    /** Invariants that follow the evaluated calibration. */
+    readonly invariants: readonly string[];
+    /** Actions whose evidence covers this control. */
+    readonly actions: readonly string[];
 }
+
+/** One jointly forbidden combination of two calibrated controls. */
+export interface FaceJointForbidden {
+    readonly a: string;
+    readonly aMin: number;
+    readonly aMax: number;
+    readonly b: string;
+    readonly bMin: number;
+    readonly bMax: number;
+    readonly reason: string;
+}
+
+const FACE_ACTIONS = Object.freeze(['neutral', 'half-blink', 'full-blink', 'side-glance', 'smile-talk', 'single-eye-zero'] as const);
+const MOUTH_ACTIONS = Object.freeze(['neutral', 'smile-talk', 'single-eye-zero'] as const);
 
 /** The first-batch calibrated face controls. */
 export const ANIME_FACE_CONTROLS: readonly FaceControlSpec[] = Object.freeze([
-    Object.freeze({ id: 'irisColor', owner: 'appearance', affects: ['material.iris'] }),
+    Object.freeze({
+        id: 'irisColor',
+        owner: 'appearance',
+        status: 'open',
+        baseline: '#666773',
+        unit: 'color',
+        affects: ['material.iris'],
+        keeps: ['geometry', 'expression-calibration', 'clothing-fit'],
+        invariants: Object.freeze(['iris colour edits never rebuild geometry']),
+        actions: FACE_ACTIONS,
+    }),
     Object.freeze({
         id: 'eyeSpacing',
         owner: 'calibration',
+        status: 'open',
+        baseline: 1,
         min: 0.97,
         max: 1.05,
+        unit: 'multiplier',
         affects: ['face.socket', 'eye', 'iris', 'pupil', 'eyelid', 'lash', 'gaze'],
+        keeps: ['eyeball-radius', 'mouth', 'clothing-fit'],
+        invariants: Object.freeze([
+            'eye spacing shifts both sockets symmetrically',
+            'eyeball radius stays constant',
+            'left and right eyelids still close independently',
+        ]),
+        actions: FACE_ACTIONS,
     }),
     Object.freeze({
         id: 'mouthWidth',
         owner: 'neutral',
+        status: 'candidate',
+        baseline: 1,
         min: 0.9,
         max: 1.1,
+        unit: 'multiplier',
         affects: ['face.lips'],
+        keeps: ['morph.smile', 'audio', 'clothing-fit'],
+        invariants: Object.freeze(['neutral mouth width leaves the smile amplitude alone']),
+        actions: MOUTH_ACTIONS,
     }),
     Object.freeze({
         id: 'mouthNeutralLift',
         owner: 'neutral',
+        status: 'candidate',
+        baseline: 0,
         min: -1,
         max: 1,
         unit: 'mm',
         affects: ['face.lips'],
+        keeps: ['morph.smile', 'audio', 'clothing-fit'],
+        invariants: Object.freeze(['neutral mouth lift leaves the smile amplitude alone']),
+        actions: MOUTH_ACTIONS,
     }),
     Object.freeze({
         id: 'mouthCorner',
         owner: 'calibration',
+        status: 'candidate',
+        baseline: 1,
         min: 0.9,
         max: 1.1,
+        unit: 'multiplier',
         affects: ['morph.smile'],
+        keeps: ['neutral-lips', 'audio', 'clothing-fit'],
+        invariants: Object.freeze(['the smile calibration scales only the smile shape key']),
+        actions: MOUTH_ACTIONS,
+    }),
+]);
+
+/** Jointly forbidden calibrated control zones; each pair is refused before any edit. */
+export const FACE_JOINT_FORBIDDEN_ZONES: readonly FaceJointForbidden[] = Object.freeze([
+    Object.freeze({
+        a: 'eyeSize',
+        aMin: 1.1,
+        aMax: 1.3,
+        b: 'eyeSpacing',
+        bMin: 0.97,
+        bMax: 0.98,
+        reason: 'enlarged eyes with a shrunken eye gap enter the forbidden nasal-bridge zone',
     }),
 ]);
 
@@ -111,8 +186,20 @@ export function validateFaceControls(values: FaceControlValues): void {
     if (values.irisColor !== undefined && !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(values.irisColor)) {
         throw new RangeError('face control `irisColor` must be a #rrggbb colour');
     }
-    if (spacing !== undefined && size !== undefined && spacing < 0.98 && size > 1.1) {
-        throw new RangeError('face controls `eyeSize` and `eyeSpacing` enter the forbidden nasal-bridge zone');
+    const observed: Readonly<Record<string, number | string | undefined>> = { eyeSize: values.eyeSize, eyeSpacing: values.eyeSpacing };
+    for (const zone of FACE_JOINT_FORBIDDEN_ZONES) {
+        const a = observed[zone.a];
+        const b = observed[zone.b];
+        if (
+            typeof a === 'number'
+            && typeof b === 'number'
+            && a >= zone.aMin
+            && a <= zone.aMax
+            && b >= zone.bMin
+            && b <= zone.bMax
+        ) {
+            throw new RangeError(`face controls \`${zone.a}\` and \`${zone.b}\` enter the forbidden nasal-bridge zone: ${zone.reason}`);
+        }
     }
 }
 
