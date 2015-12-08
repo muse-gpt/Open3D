@@ -67,9 +67,10 @@ export const SyntheticBodyB = defineModel({
 /** Non-human four-legged fixture declaring only a back armor capability. */
 export const SyntheticFourLeg = defineModel({
     key: 'fixtures/four-leg',
-    build(m) {
+    params: { torsoLength: param.length({ default: 220, min: 160, max: 320 }) },
+    build(m, values) {
         m.edit([
-            { kind: 'add-boxy', name: 'body', size: [220, 80, 120] },
+            { kind: 'add-boxy', name: 'body', size: [values.torsoLength, 80, 120] },
             { kind: 'place', name: 'body', definition: 0 },
             { kind: 'add-boxy', name: 'leg.front.L', size: [30, 80, 30] },
             { kind: 'place', name: 'leg.front.L', definition: 1, transform: { translation: [80, -80, 40] } },
@@ -80,7 +81,7 @@ export const SyntheticFourLeg = defineModel({
             { kind: 'add-boxy', name: 'leg.back.R', size: [30, 80, 30] },
             { kind: 'place', name: 'leg.back.R', definition: 1, transform: { translation: [-80, -80, -40] } },
         ]);
-        return { ports: { back: { point: [0, 40, 0], capability: 'back.armor', version: 1 } } };
+        return { ports: { back: { point: [values.torsoLength / 2 - 110, 40, 0], capability: 'back.armor', version: 1 } } };
     },
 });
 
