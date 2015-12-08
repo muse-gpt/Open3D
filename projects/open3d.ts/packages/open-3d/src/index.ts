@@ -184,8 +184,8 @@ export type {
     ParamValues,
 } from './model.js';
 export { attachModel, defineModel, detachModel, modelInspect, modelInstances, modelPlace, param, reconfigureModel, replaceModel } from './model.js';
-export type { GarmentAnchor, GarmentBody, GarmentFamily, GarmentFitRegion, GarmentFitRequest, GarmentFitted, GarmentPattern, GarmentRegion, GarmentScale } from './garment.js';
-export { fitGarment } from './garment.js';
+export type { GarmentAnchor, GarmentBody, GarmentFamily, GarmentFitRegion, GarmentFitRequest, GarmentFitted, GarmentPattern, GarmentRefitRequest, GarmentRegion, GarmentScale } from './garment.js';
+export { fitGarment, refitGarment } from './garment.js';
 export type { SyntheticBodyOptions } from './garment-fixtures.js';
 export { SYNTHETIC_HUMANOID_FAMILY, SYNTHETIC_SHORT_COAT_PATTERN, syntheticBodyMap } from './garment-fixtures.js';
 export type { ExpressionCalibration, ExpressionCalibrationChannel, ExpressionChannelName, ExpressionEmotion, ExpressionForbidden, ExpressionPolicy, ExpressionResolveRequest, ExpressionResolvedChannel, ExpressionValue } from './expression.js';

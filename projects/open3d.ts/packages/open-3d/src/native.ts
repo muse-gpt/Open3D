@@ -265,6 +265,10 @@ export interface GarmentFitted {
     regions: Array<{ region: string; order: number; innerMm: number; outerMm: number }>;
 }
 
+export interface GarmentRefitRequest extends GarmentFitRequest {
+    previous: GarmentFitted;
+}
+
 export type ExpressionChannelName = 'blink.left' | 'blink.right' | 'gaze.x' | 'gaze.y' | 'mouth.open' | 'mouth.smile';
 
 export interface ExpressionValue {
@@ -537,6 +541,8 @@ export interface NativeBinding {
     docSummary(document: string): unknown;
     /** Fits one shared garment pattern to one body through a family interface. */
     garmentFit(request: GarmentFitRequest): GarmentFitted;
+    /** Re-derives a previously fitted garment after its body measurements changed. */
+    garmentRefit(request: GarmentRefitRequest): GarmentFitted;
     /** Resolves expression channels through manual, automatic, emotion and calibration rules. */
     expressionResolve(request: ExpressionResolveRequest): ExpressionResolvedChannel[];
     /** Evaluates one outfit over a capability catalog. */
