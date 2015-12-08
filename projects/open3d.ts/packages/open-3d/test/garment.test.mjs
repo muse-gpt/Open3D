@@ -100,7 +100,7 @@ test('wearing then editing and editing then wearing converge on the same derived
     );
 });
 
-test('the workbench protocol answers garment fit without changing the project', () => {
+test('the workbench protocol answers garment fit and refit without changing the project', () => {
     const project = Project.create();
     const session = new WorkbenchSession(project, { sessionId: 'garment-session' });
     const reply = session.handle({
@@ -113,4 +113,24 @@ test('the workbench protocol answers garment fit without changing the project', 
     assert.equal(reply.data.fitted.pattern, pattern.id);
     assert.equal(reply.data.fitted.regions[0].innerMm, 104);
     assert.equal(project.revision, 0, 'a pure fit never edits the project');
+
+    const refit = session.handle({
+        id: 2,
+        sessionId: 'garment-session',
+        type: 'garment.refit',
+        baseRevision: project.revision,
+        garment: { family, body: body('topology-a', 1200, 360, 200), pattern, previous: reply.data.fitted },
+    });
+    assert.equal(refit.ok, true, refit.error?.message);
+    assert.ok(Math.abs(refit.data.fitted.anchors.find((entry) => entry.name === 'strap.L').point[0] - 60) < 1e-3);
+    assert.equal(project.revision, 0, 'a pure refit never edits the project');
+    const stale = session.handle({
+        id: 3,
+        sessionId: 'garment-session',
+        type: 'garment.refit',
+        baseRevision: project.revision + 1,
+        garment: { family, body: body('topology-a', 1200, 360, 200), pattern, previous: reply.data.fitted },
+    });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error.code, 'stale_revision');
 });
