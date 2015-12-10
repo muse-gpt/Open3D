@@ -13,10 +13,20 @@ import {
     Project,
     applyFaceLocalPreset,
     applyFaceParams,
+    defineModel,
     faceControlSpec,
     validateFaceControls,
     WorkbenchSession,
 } from '../dist/index.js';
+
+function displayedIrisColor(project, path) {
+    const raw = JSON.parse(project.current().text);
+    const definition = raw.definitions.find((entry) => entry.name === `${path}/iris.L`);
+    assert.ok(definition, `${path}/iris.L exists`);
+    const slots = new Set((definition.mesh.faces ?? []).map((face) => face.material));
+    assert.equal(slots.size, 1, `${path}/iris.L uses one material slot`);
+    return raw.materials[[...slots][0]].color.toLowerCase();
+}
 
 function headProject() {
     const project = Project.create();
@@ -117,6 +127,56 @@ test('a local eye preset only resets its owned eye channels', () => {
     close(rebuilt.params.mouthNeutralLift, 0.4, 'the neutral mouth lift stays');
     close(rebuilt.params.mouthCorner, 1.08, 'the smile calibration stays');
     assert.equal(rebuilt.params.irisColor.toLowerCase(), '#d04040', 'the iris colour stays');
+});
+
+test('iris colour edits only touch the targeted instance across order, nesting, undo and reopen', () => {
+    const project = Project.create();
+    project.placeModel(AnimeSoftHead, { key: 'first', params: { withHair: 0, irisColor: '#335577' } });
+    project.placeModel(AnimeSoftHead, { key: 'second', params: { withHair: 0, irisColor: '#117755' } });
+    const before = project.current().summary();
+    applyFaceParams(project, 'second', { irisColor: '#ee2266' });
+    assert.equal(displayedIrisColor(project, 'first'), '#335577', 'the first character keeps its iris material');
+    assert.equal(displayedIrisColor(project, 'second'), '#ee2266', 'the second character receives its iris material');
+    assert.equal(project.inspectModel('first').params.irisColor, '#335577');
+    assert.equal(project.inspectModel('second').params.irisColor, '#ee2266');
+    const after = project.current().summary();
+    assert.deepEqual(after.objects, before.objects, 'no geometry placement changes');
+    assert.deepEqual(after.previews, before.previews, 'no definition rebuild changes');
+    project.undo();
+    assert.equal(displayedIrisColor(project, 'second'), '#117755', 'one undo restores the previous iris colour');
+    assert.equal(project.inspectModel('second').params.irisColor, '#117755');
+    project.redo();
+    assert.equal(displayedIrisColor(project, 'second'), '#ee2266', 'redo restores the edited iris colour');
+    assert.equal(project.inspectModel('second').params.irisColor, '#ee2266');
+    const reopened = Project.open(new TextDecoder().decode(project.save()));
+    assert.equal(displayedIrisColor(reopened, 'first'), '#335577');
+    assert.equal(displayedIrisColor(reopened, 'second'), '#ee2266');
+    applyFaceParams(reopened, 'second', { irisColor: '#22aa44' });
+    assert.equal(displayedIrisColor(reopened, 'first'), '#335577');
+    assert.equal(displayedIrisColor(reopened, 'second'), '#22aa44');
+
+    // Reverse creation order and equal starting colours stay isolated too.
+    const reversed = Project.create();
+    reversed.placeModel(AnimeSoftHead, { key: 'second', params: { withHair: 0, irisColor: '#445566' } });
+    reversed.placeModel(AnimeSoftHead, { key: 'first', params: { withHair: 0, irisColor: '#445566' } });
+    applyFaceParams(reversed, 'first', { irisColor: '#cc2299' });
+    assert.equal(displayedIrisColor(reversed, 'first'), '#cc2299');
+    assert.equal(displayedIrisColor(reversed, 'second'), '#445566');
+
+    // A nested instance resolves its own material binding without touching a sibling head.
+    const Parent = defineModel({
+        key: 'fixtures/face-parent',
+        build(m) {
+            m.place(AnimeSoftHead, { key: 'head', params: { withHair: 0, irisColor: '#112233' } });
+        },
+    });
+    const nested = Project.create();
+    nested.placeModel(Parent, { key: 'parent' });
+    nested.placeModel(AnimeSoftHead, { key: 'solo', params: { withHair: 0, irisColor: '#778899' } });
+    applyFaceParams(nested, 'parent/head', { irisColor: '#ff8800' });
+    assert.equal(displayedIrisColor(nested, 'parent/head'), '#ff8800');
+    assert.equal(displayedIrisColor(nested, 'solo'), '#778899', 'the sibling standalone head stays untouched');
+    assert.throws(() => applyFaceParams(Project.create(), 'missing', { irisColor: '#ffffff' }), /does not exist/);
 });
 
 test('the workbench protocol applies calibrated face controls and presets', () => {
