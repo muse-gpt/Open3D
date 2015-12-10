@@ -74,6 +74,11 @@ pub mod expression {
     pub use open3d_animation::expression::*;
 }
 
+pub mod face_control {
+    //! Calibrated face control bounds, precision and joint forbidden zones.
+    pub use open3d_modeling::face_control::*;
+}
+
 pub mod garment {
     //! Shared garment fitting over semantic body regions and measurements.
     pub use open3d_modeling::garment::*;
