@@ -178,7 +178,7 @@ export function validateFaceControls(values: FaceControlValues): void {
     const spacing = values.eyeSpacing;
     const size = values.eyeSize;
     if (spacing !== undefined) checkNumber('eyeSpacing', spacing, 0.97, 1.05);
-    if (size !== undefined && size < 0.75) throw new RangeError('face control `eyeSize` is outside its calibrated minimum');
+    if (size !== undefined) checkNumber('eyeSize', size, 0.75, 1.3);
     if (values.mouthWidth !== undefined) checkNumber('mouthWidth', values.mouthWidth, 0.9, 1.1);
     if (values.mouthNeutralLift !== undefined) checkNumber('mouthNeutralLift', values.mouthNeutralLift, -1, 1);
     if (values.mouthCorner !== undefined) checkNumber('mouthCorner', values.mouthCorner, 0.9, 1.1);

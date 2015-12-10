@@ -42,6 +42,8 @@ test('first-batch controls declare ownership and refuse the nasal-bridge joint z
     assert.equal(Object.isFrozen(FACE_JOINT_FORBIDDEN_ZONES), true);
     assert.ok(FACE_JOINT_FORBIDDEN_ZONES.some((zone) => zone.a === 'eyeSize' && zone.b === 'eyeSpacing'));
     assert.throws(() => validateFaceControls({ eyeSpacing: 0.9 }), /eyeSpacing/);
+    assert.throws(() => validateFaceControls({ eyeSize: Number.NaN }), /eyeSize/);
+    assert.throws(() => validateFaceControls({ eyeSize: 1.4 }), /eyeSize/);
     assert.throws(() => validateFaceControls({ eyeSize: 1.2, eyeSpacing: 0.97 }), /nasal-bridge/);
     assert.doesNotThrow(() => validateFaceControls({ eyeSize: 1.06, eyeSpacing: 1.03 }));
     assert.doesNotThrow(() => validateFaceControls(AnimeEyePresetBright.params));
