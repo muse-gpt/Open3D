@@ -121,7 +121,7 @@ test('a local eye preset only resets its owned eye channels', () => {
         params: {
             withHair: 0,
             faceWidth: 1.1,
-            mouthWidth: 1.12,
+            mouthWidth: 1.08,
             mouthNeutralLift: 0.4,
             mouthCorner: 1.08,
             irisColor: '#d04040',
@@ -139,7 +139,7 @@ test('a local eye preset only resets its owned eye channels', () => {
     };
     assert.equal(rebuilt.params.withHair, 0, 'the hair-swap choice stays');
     close(rebuilt.params.faceWidth, 1.1, 'a non-eye face proportion stays');
-    close(rebuilt.params.mouthWidth, 1.12, 'the neutral mouth width stays');
+    close(rebuilt.params.mouthWidth, 1.08, 'the neutral mouth width stays');
     close(rebuilt.params.mouthNeutralLift, 0.4, 'the neutral mouth lift stays');
     close(rebuilt.params.mouthCorner, 1.08, 'the smile calibration stays');
     assert.equal(rebuilt.params.irisColor.toLowerCase(), '#d04040', 'the iris colour stays');
@@ -193,6 +193,59 @@ test('iris colour edits only touch the targeted instance across order, nesting, 
     assert.equal(displayedIrisColor(nested, 'parent/head'), '#ff8800');
     assert.equal(displayedIrisColor(nested, 'solo'), '#778899', 'the sibling standalone head stays untouched');
     assert.throws(() => applyFaceParams(Project.create(), 'missing', { irisColor: '#ffffff' }), /does not exist/);
+});
+
+test('character and asset edit modes share calibration rules across public entries', () => {
+    const project = Project.create();
+    project.placeModel(AnimeSoftHead, { key: 'head', params: { withHair: 0, eyeSize: 1.2 } });
+    assert.equal(project.inspectModel('head').calibration, 'calibrated');
+    const revision = project.revision;
+    assert.throws(
+        () => project.reconfigureModel('head', { params: { eyeSpacing: 0.97 }, preserve: true }),
+        /nasal-bridge|eyeSpacing/,
+    );
+    assert.equal(project.revision, revision, 'the refused generic entry changes nothing');
+    assert.equal(project.inspectModel('head').params.eyeSpacing, 1);
+
+    // Asset authoring stays free, but leaving the calibrated domain loses qualification.
+    const asset = project.reconfigureModel('head', { params: { eyeSpacing: 0.97 }, preserve: true, mode: 'asset' });
+    assert.ok(Math.abs(asset.params.eyeSpacing - 0.97) < 1e-5);
+    assert.equal(asset.calibration, 'uncalibrated');
+    const reopened = Project.open(new TextDecoder().decode(project.save()));
+    assert.equal(reopened.inspectModel('head').calibration, 'uncalibrated');
+    assert.throws(
+        () => applyFaceParams(reopened, 'head', { mouthWidth: 1.02 }),
+        /nasal-bridge|eyeSpacing/,
+        'a character edit cannot silently keep an invalid asset state',
+    );
+    const restored = applyFaceParams(reopened, 'head', { eyeSize: 1.05, eyeSpacing: 1 });
+    assert.equal(restored.calibration, 'calibrated');
+    assert.equal(Project.open(new TextDecoder().decode(reopened.save())).inspectModel('head').calibration, 'calibrated');
+
+    // The workbench entry follows the same character/asset split.
+    const workbench = new WorkbenchSession(project, { sessionId: 'face-modes' });
+    let id = 0;
+    const ask = (request) => workbench.handle({ id: ++id, sessionId: 'face-modes', ...request });
+    const before = project.revision;
+    const refused = ask({
+        type: 'model.reconfigure',
+        baseRevision: project.revision,
+        path: 'head',
+        params: { eyeSize: 1.3 },
+        preserve: true,
+    });
+    assert.equal(refused.ok, false);
+    assert.equal(project.revision, before);
+    const assetMode = ask({
+        type: 'model.reconfigure',
+        baseRevision: project.revision,
+        path: 'head',
+        params: { eyeSpacing: 0.97 },
+        preserve: true,
+        mode: 'asset',
+    });
+    assert.equal(assetMode.ok, true, assetMode.error?.message);
+    assert.equal(assetMode.data.results[0].calibration, 'uncalibrated');
 });
 
 test('the workbench protocol applies calibrated face controls and presets', () => {

@@ -169,8 +169,10 @@ export { deformSkin, poseSkeleton, sampleClip, solveTwoBone } from './rig.js';
 export type {
     ModelAttachOptions,
     ModelBuildOutput,
+    ModelCalibration,
     ModelContext,
     ModelDef,
+    ModelEditMode,
     ModelInstanceRef,
     ColorParamSpec,
     ModelParamSpec,

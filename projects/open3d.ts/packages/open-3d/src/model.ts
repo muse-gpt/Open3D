@@ -1,5 +1,6 @@
 import type { Command, Commit, ModelPortRecord, ModelRecord, Trs, VertexWeights } from './document.js';
 import { native } from './native.js';
+import type { FaceControlPatch } from './native.js';
 import type { Project } from './project.js';
 
 /** A numeric parameter declaration for a reusable model module. */
@@ -76,6 +77,8 @@ export interface ModelPlaceOptions<P extends ModelParams> {
     /** Stable local instance key; defaults to the last segment of the model key. */
     readonly key?: string;
     readonly params?: Partial<ParamValues<P>>;
+    /** Character authoring enforces calibrated controls; asset authoring is free but may lose calibration. */
+    readonly mode?: ModelEditMode;
     /** Parent attachment port; its point is in the parent module's space. */
     readonly at?: ModelPort;
     /** Extra offset and turn relative to the attachment. */
@@ -85,12 +88,19 @@ export interface ModelPlaceOptions<P extends ModelParams> {
     };
 }
 
+/** Whether an edit speaks as a calibrated character author or a free asset author. */
+export type ModelEditMode = 'character' | 'asset';
+
+/** Whether a placed character still satisfies the calibrated face domain. */
+export type ModelCalibration = 'calibrated' | 'uncalibrated';
+
 /** A placed module instance addressed by a stable key path. */
 export interface ModelInstanceRef {
     readonly key: string;
     readonly path: string;
     readonly definitionKey: string;
     readonly params: Readonly<Record<string, number | string>>;
+    readonly calibration: ModelCalibration;
     readonly ports: Readonly<Record<string, ModelPort>>;
     readonly objects: readonly number[];
     readonly definitions: readonly number[];
@@ -161,6 +171,8 @@ export interface ModelReconfigureOptions {
      * refuses the rebuild whenever a clip or placement still references them.
      */
     readonly preserve?: boolean;
+    /** Defaults to `character`: calibrated controls are enforced before any rebuild. */
+    readonly mode?: ModelEditMode;
 }
 
 /** Options for swapping one root model instance to another registered definition. */
@@ -168,6 +180,8 @@ export interface ModelReplaceOptions<P extends ModelParams = ModelParams> {
     readonly params?: Partial<ParamValues<P>>;
     /** See {@link ModelReconfigureOptions.preserve}. */
     readonly preserve?: boolean;
+    /** Defaults to `character`: calibrated controls are enforced before any rebuild. */
+    readonly mode?: ModelEditMode;
 }
 
 type Rigid = { readonly translation: readonly [number, number, number]; readonly rotation: readonly [number, number, number, number] };
@@ -413,6 +427,52 @@ interface InstanceMeta {
     attachment?: { host: string; port: string; capability?: string; version?: number; offset: Trs };
     /** Local-space ports kept for persistence, including hidden attachment anchors. */
     localPorts: Record<string, ModelPortRecord>;
+    calibration?: ModelCalibration;
+}
+
+const CALIBRATION_PARAM = '$o3d/calibration';
+const FACE_CONTROL_KEYS = ['eyeSpacing', 'eyeSize', 'eyeCornerTilt', 'mouthWidth', 'mouthNeutralLift', 'mouthCorner', 'irisColor'] as const;
+
+interface ParamDeclaringDefinition {
+    readonly params: Readonly<Record<string, ModelParamSpec>>;
+}
+
+function facePatchFor(definition: ParamDeclaringDefinition, params: Readonly<Record<string, number | string>>): FaceControlPatch | null {
+    const keys = FACE_CONTROL_KEYS.filter((key) => key in definition.params && params[key] !== undefined);
+    if (keys.length === 0) return null;
+    const patch: Record<string, number | string> = {};
+    for (const key of keys) {
+        const value = params[key];
+        if (key === 'irisColor') {
+            if (typeof value === 'string') patch[key] = value;
+        }
+        else if (typeof value === 'number') patch[key] = value;
+    }
+    return patch as FaceControlPatch;
+}
+
+function faceCalibrationFor(definition: ParamDeclaringDefinition, params: Readonly<Record<string, number | string>>): ModelCalibration {
+    const patch = facePatchFor(definition, params);
+    if (!patch) return 'calibrated';
+    try {
+        native.faceValidateControls({ patch });
+        return 'calibrated';
+    }
+    catch {
+        return 'uncalibrated';
+    }
+}
+
+function assertFaceCalibration(definition: ParamDeclaringDefinition, params: Readonly<Record<string, number | string>>, label: string): void {
+    const patch = facePatchFor(definition, params);
+    if (!patch) return;
+    try {
+        native.faceValidateControls({ patch });
+    }
+    catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new RangeError(`${label}: ${message}`);
+    }
 }
 
 const registry = new WeakMap<Project, Map<string, ModelInstanceRef>>();
@@ -446,13 +506,15 @@ function portFromRecord(port: ModelPortRecord): ModelPort {
 function recordOf(reference: ModelInstanceRef): ModelRecord {
     const meta = metaByRef.get(reference);
     const localPorts = meta?.localPorts ?? {};
+    const params: ModelRecord['params'][number][] = Object.entries(reference.params).map(([name, value]) =>
+        typeof value === 'number' ? { name, number: value } : { name, color: value },
+    );
+    if (reference.calibration === 'uncalibrated') params.push({ name: CALIBRATION_PARAM, number: 0 });
     return {
         key: reference.key,
         path: reference.path,
         definitionKey: reference.definitionKey,
-        params: Object.entries(reference.params).map(([name, value]) =>
-            typeof value === 'number' ? { name, number: value } : { name, color: value },
-        ),
+        params,
         ports: Object.values(localPorts),
         objects: [...reference.objects],
         definitions: [...reference.definitions],
@@ -471,7 +533,12 @@ function recordOf(reference: ModelInstanceRef): ModelRecord {
 
 function referenceFrom(record: ModelRecord, worldPorts?: Readonly<Record<string, ModelPort>>): ModelInstanceRef {
     const params: Record<string, number | string> = {};
+    let calibration: ModelCalibration = 'calibrated';
     for (const entry of record.params) {
+        if (entry.name === CALIBRATION_PARAM) {
+            if (entry.number === 0) calibration = 'uncalibrated';
+            continue;
+        }
         if (entry.number !== undefined) params[entry.name] = entry.number;
         else if (entry.color !== undefined) params[entry.name] = entry.color;
     }
@@ -493,12 +560,14 @@ function referenceFrom(record: ModelRecord, worldPorts?: Readonly<Record<string,
         path: record.path,
         definitionKey: record.definitionKey,
         params: Object.freeze(params),
+        calibration,
         ports: Object.freeze(ports),
         objects: Object.freeze([...record.objects]),
         definitions: Object.freeze([...record.definitions]),
     });
     metaByRef.set(reference, {
         localPorts,
+        calibration,
         ...(record.root ? { root: record.root } : {}),
         ...(record.host && record.port
             ? {
@@ -790,11 +859,17 @@ function placeWithin<P extends ModelParams>(
         else {
             root = { translation: placementRigid.translation, rotation: placementRigid.rotation };
         }
+        const resolvedParams = resolveParams(effectiveDefinition, effectiveParams);
+        if (!override && options.mode === 'character') {
+            assertFaceCalibration(effectiveDefinition, resolvedParams, `model instance \`${path}\``);
+        }
+        const calibration = faceCalibrationFor(effectiveDefinition, resolvedParams);
         reference = Object.freeze({
             key,
             path,
             definitionKey: effectiveDefinition.key,
-            params: Object.freeze(resolveParams(effectiveDefinition, effectiveParams)),
+            params: Object.freeze(resolvedParams),
+            calibration,
             ports: Object.freeze(forwardedPorts),
             objects: Object.freeze(result.objects),
             definitions: Object.freeze(result.definitions),
@@ -802,7 +877,7 @@ function placeWithin<P extends ModelParams>(
         const localPorts: Record<string, ModelPortRecord> = {};
         for (const [name, port] of Object.entries(result.ports)) localPorts[name] = localPortRecord(name, port);
         for (const [name, port] of Object.entries(result.anchors)) localPorts[name] = localPortRecord(name, port);
-        metaByRef.set(reference, { localPorts, ...(root ? { root } : {}), ...(attachment ? { attachment } : {}) });
+        metaByRef.set(reference, { localPorts, calibration, ...(root ? { root } : {}), ...(attachment ? { attachment } : {}) });
         registryOf(project).set(path, reference);
     }
     finally {
@@ -825,17 +900,20 @@ export function updateModelParams(
     project: Project,
     instance: ModelInstanceRef | string,
     params: Readonly<Record<string, number | string>>,
+    calibration?: ModelCalibration,
 ): ModelInstanceRef {
     const path = typeof instance === 'string' ? instance : instance.path;
     const current = registryOf(project).get(path);
     if (!current) throw new RangeError(`model instance \`${path}\` does not exist`);
     const meta = metaByRef.get(current);
     if (!meta) throw new RangeError(`model instance \`${path}\` has no persisted metadata`);
+    const nextCalibration = calibration ?? current.calibration;
     const next: ModelInstanceRef = Object.freeze({
         ...current,
         params: Object.freeze({ ...(current.params as Record<string, number | string>), ...params }),
+        calibration: nextCalibration,
     });
-    metaByRef.set(next, meta);
+    metaByRef.set(next, { ...meta, calibration: nextCalibration });
     registryOf(project).set(path, next);
     project.edit([{ kind: 'record-model', record: recordOf(next) }]);
     rebuildRegistry(project);
@@ -844,9 +922,10 @@ export function updateModelParams(
     const exact: ModelInstanceRef = Object.freeze({
         ...refreshed,
         params: Object.freeze({ ...(refreshed.params as Record<string, number | string>), ...params }),
+        calibration: nextCalibration,
     });
     const refreshedMeta = metaByRef.get(refreshed);
-    if (refreshedMeta) metaByRef.set(exact, refreshedMeta);
+    if (refreshedMeta) metaByRef.set(exact, { ...refreshedMeta, calibration: nextCalibration });
     registryOf(project).set(path, exact);
     return exact;
 }
@@ -1091,12 +1170,15 @@ function rebuildRootModel(
     preserve: boolean,
     label: string,
     nested?: NestedRebuildState,
+    mode: ModelEditMode = 'character',
 ): ModelInstanceRef {
     const map = registryOf(project);
     const merged = mergePrevious
         ? { ...(previous.params as Record<string, number | string>), ...(supplied ?? {}) }
         : { ...(supplied ?? {}) };
     const resolved = resolveParams(definition, merged as Partial<ParamValues<any>>);
+    if (mode === 'character') assertFaceCalibration(definition, resolved, label);
+    const calibration = faceCalibrationFor(definition, resolved);
     const backup = new Map(map);
     const previousMeta = metaByRef.get(previous);
     const subtree = [...map.keys()].filter((entry) => entry === path || entry.startsWith(`${path}/`));
@@ -1149,6 +1231,7 @@ function rebuildRootModel(
                     path,
                     definitionKey: definition.key,
                     params: Object.freeze(resolved as Record<string, number | string>),
+                    calibration,
                     ports: Object.freeze(result.ports),
                     objects: Object.freeze(result.objects),
                     definitions: Object.freeze(result.definitions),
@@ -1158,6 +1241,7 @@ function rebuildRootModel(
                 for (const [name, port] of Object.entries(result.anchors)) localPorts[name] = localPortRecord(name, port);
                 metaByRef.set(reference, {
                     localPorts,
+                    calibration,
                     ...(previousMeta?.root ? { root: previousMeta.root } : {}),
                 });
                 map.set(path, reference);
@@ -1254,6 +1338,10 @@ export function reconfigureModel(
         definitionOrOptions !== undefined &&
         typeof definitionOrOptions === 'object' &&
         Boolean((definitionOrOptions as ModelReconfigureOptions).preserve);
+    const mode: ModelEditMode =
+        !explicit(definitionOrOptions) && definitionOrOptions !== undefined && typeof definitionOrOptions === 'object'
+            ? ((definitionOrOptions as ModelReconfigureOptions).mode ?? 'character')
+            : 'character';
     const segments = path.split('/');
     if (segments.length === 1) {
         return rebuildRootModel(
@@ -1265,6 +1353,8 @@ export function reconfigureModel(
             true,
             preserve,
             `model instance \`${path}\``,
+            undefined,
+            mode,
         );
     }
     const rootPath = segments[0]!;
@@ -1281,6 +1371,7 @@ export function reconfigureModel(
         ...((overrides ?? {}) as Record<string, number | string>),
     };
     const resolvedTarget = resolveParams(definition, mergedTarget as Partial<ParamValues<any>>);
+    if (mode === 'character') assertFaceCalibration(definition, resolvedTarget, `model instance \`${path}\``);
     const nested: NestedRebuildState = {
         overrides: new Map([[path, { params: resolvedTarget as Record<string, number | string> }]]),
         applied: new Set(),
@@ -1295,6 +1386,7 @@ export function reconfigureModel(
         preserve,
         `model instance \`${path}\``,
         nested,
+        mode,
     );
     const rebuilt = registryOf(project).get(path);
     if (!rebuilt) throw new RangeError(`model instance \`${path}\` is not placed by the rebuilt root`);
@@ -1322,6 +1414,7 @@ export function replaceModel<P extends ModelParams>(
     if (!resolved) {
         throw new RangeError(`model definition \`${String(definition)}\` is not loaded; define it before replacing \`${path}\``);
     }
+    const mode = options.mode ?? 'character';
     const segments = path.split('/');
     if (segments.length === 1) {
         return rebuildRootModel(
@@ -1333,6 +1426,8 @@ export function replaceModel<P extends ModelParams>(
             previous.definitionKey === resolved.key,
             Boolean(options.preserve),
             `model instance \`${path}\``,
+            undefined,
+            mode,
         );
     }
     const rootPath = segments[0]!;
@@ -1349,6 +1444,7 @@ export function replaceModel<P extends ModelParams>(
             ? { ...(previous.params as Record<string, number | string>), ...((options.params ?? {}) as Record<string, number | string>) }
             : { ...((options.params ?? {}) as Record<string, number | string>) };
     const resolvedTarget = resolveParams(resolved, mergedTarget as Partial<ParamValues<any>>);
+    if (mode === 'character') assertFaceCalibration(resolved, resolvedTarget, `model instance \`${path}\``);
     const nested: NestedRebuildState = {
         overrides: new Map([[path, { definition: resolved as ModelDef<any>, params: resolvedTarget as Record<string, number | string> }]]),
         applied: new Set(),
@@ -1363,6 +1459,7 @@ export function replaceModel<P extends ModelParams>(
         Boolean(options.preserve),
         `model instance \`${path}\``,
         nested,
+        mode,
     );
     const rebuilt = registryOf(project).get(path);
     if (!rebuilt) throw new RangeError(`model instance \`${path}\` is not placed by the rebuilt root`);
