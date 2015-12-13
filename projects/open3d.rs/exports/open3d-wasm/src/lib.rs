@@ -628,6 +628,7 @@ struct WardrobeGarmentDto {
     blocks: Vec<String>,
     needs_free: Vec<String>,
     covers: Vec<String>,
+    part: Option<String>,
     variant_of: Option<String>,
     variant_requires: Vec<String>,
     alternatives: Vec<String>,
@@ -818,6 +819,44 @@ struct LocalChainResolvedDto {
     joints: Vec<LocalChainResolvedJointDto>,
     active_tracks: Vec<String>,
     dormant_tracks: Vec<String>,
+}
+
+/// One project-bound wardrobe plan request.
+#[wasm_object(deny_unknown_fields)]
+struct WardrobeProjectRequestDto {
+    target: String,
+    catalog: WardrobeCatalogDto,
+    change: WardrobeChangeDto,
+}
+
+/// One reserved outfit parameter entry to write on a model record.
+#[wasm_object]
+struct WardrobeProjectParamDto {
+    name: String,
+    number: Option<f32>,
+    color: Option<String>,
+}
+
+/// One visible/hidden placement change produced by an outfit commit.
+#[wasm_object]
+struct WardrobeProjectVisibilityDto {
+    object: u32,
+    visible: bool,
+}
+
+/// One project-bound wardrobe plan answer.
+#[wasm_object]
+struct WardrobeProjectPlanDto {
+    target: String,
+    accepted: bool,
+    status: String,
+    changed: bool,
+    diagnostics: Vec<WardrobeDiagnosticDto>,
+    previous: WardrobeOutfitDto,
+    outfit: WardrobeOutfitDto,
+    report: WardrobeReportDto,
+    params: Vec<WardrobeProjectParamDto>,
+    visibility: Vec<WardrobeProjectVisibilityDto>,
 }
 
 /// One authoring command in JavaScript spelling, converted to the typed core enum.
@@ -1194,7 +1233,7 @@ fn model_record_into_core(record: ModelRecordDto) -> Result<open3d::command::Mod
         if entry.name.trim().is_empty() {
             return Err(failure(Error::invalid_input("model record parameter needs a name")));
         }
-        if entry.name.starts_with("$o3d/") && entry.name != "$o3d/calibration" {
+        if entry.name.starts_with("$o3d/") && entry.name != "$o3d/calibration" && !entry.name.starts_with("$o3d/outfit.") {
             continue;
         }
         let value = match (entry.number, entry.color) {
@@ -1258,7 +1297,7 @@ fn model_record_dto(record: open3d::command::ModelInstanceRecord) -> ModelRecord
     let params = record
         .params
         .iter()
-        .filter(|(name, _)| !name.starts_with("$o3d/") || name.as_str() == "$o3d/calibration")
+        .filter(|(name, _)| !name.starts_with("$o3d/") || name.as_str() == "$o3d/calibration" || name.starts_with("$o3d/outfit."))
         .map(|(name, value)| match value {
             open3d::command::ModelParamValue::Number(number) => ModelParamDto { name: name.clone(), number: Some(*number), color: None },
             open3d::command::ModelParamValue::Text(color) => ModelParamDto { name: name.clone(), number: None, color: Some(color.clone()) },
@@ -1750,6 +1789,42 @@ fn garment_pattern_into_core(dto: GarmentPatternDto) -> Result<open3d::garment::
     })
 }
 
+/// Plans one project-bound wardrobe change against the target character record.
+#[wasm_function(js_name = "wardrobeProjectPlan")]
+fn wardrobe_project_plan(document: String, request: WardrobeProjectRequestDto) -> Result<WardrobeProjectPlanDto, String> {
+    let decoded = open3d::document::decode_document(&document).map_err(failure)?;
+    let catalog = wardrobe_catalog_into_core(request.catalog).map_err(failure)?;
+    let change = open3d::wardrobe::OutfitChange {
+        wear: request.change.wear,
+        unwear: request.change.unwear,
+        variants: request.change.variants.into_iter().map(|entry| (entry.name, entry.value)).collect(),
+        clear_variants: request.change.clear_variants,
+        lock: request.change.lock,
+        unlock: request.change.unlock,
+    };
+    let plan = open3d::wardrobe::plan_project_outfit(&decoded, &request.target, &catalog, &change).map_err(failure)?;
+    Ok(WardrobeProjectPlanDto {
+        target: plan.target,
+        accepted: plan.accepted,
+        status: wardrobe_status_name(plan.status),
+        changed: plan.changed,
+        diagnostics: plan.diagnostics.into_iter().map(wardrobe_diagnostic_dto).collect(),
+        previous: wardrobe_outfit_dto(plan.previous),
+        outfit: wardrobe_outfit_dto(plan.outfit),
+        report: wardrobe_report_dto(plan.report),
+        params: plan
+            .params
+            .into_iter()
+            .map(|entry| WardrobeProjectParamDto { name: entry.name, number: entry.number, color: entry.text })
+            .collect(),
+        visibility: plan
+            .visibility
+            .into_iter()
+            .map(|entry| WardrobeProjectVisibilityDto { object: entry.object, visible: entry.visible })
+            .collect(),
+    })
+}
+
 fn face_control_patch_into_core(dto: FaceControlPatchDto) -> open3d::face_control::FaceControlPatch {
     open3d::face_control::FaceControlPatch {
         eye_spacing: dto.eye_spacing,
@@ -1974,6 +2049,7 @@ fn wardrobe_catalog_into_core(dto: WardrobeCatalogDto) -> std::result::Result<op
                 blocks: garment.blocks,
                 needs_free: garment.needs_free,
                 covers: garment.covers,
+                part: garment.part,
                 variant_of: garment.variant_of,
                 variant_requires: garment.variant_requires,
                 alternatives: garment.alternatives,

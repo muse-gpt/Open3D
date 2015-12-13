@@ -428,6 +428,8 @@ interface InstanceMeta {
     /** Local-space ports kept for persistence, including hidden attachment anchors. */
     localPorts: Record<string, ModelPortRecord>;
     calibration?: ModelCalibration;
+    /** Reserved domain parameters such as the character wardrobe state. */
+    reservedParams?: Record<string, number | string>;
 }
 
 const CALIBRATION_PARAM = '$o3d/calibration';
@@ -510,6 +512,9 @@ function recordOf(reference: ModelInstanceRef): ModelRecord {
         typeof value === 'number' ? { name, number: value } : { name, color: value },
     );
     if (reference.calibration === 'uncalibrated') params.push({ name: CALIBRATION_PARAM, number: 0 });
+    for (const [name, value] of Object.entries(meta?.reservedParams ?? {})) {
+        params.push(typeof value === 'number' ? { name, number: value } : { name, color: value });
+    }
     return {
         key: reference.key,
         path: reference.path,
@@ -534,9 +539,17 @@ function recordOf(reference: ModelInstanceRef): ModelRecord {
 function referenceFrom(record: ModelRecord, worldPorts?: Readonly<Record<string, ModelPort>>): ModelInstanceRef {
     const params: Record<string, number | string> = {};
     let calibration: ModelCalibration = 'calibrated';
+    const reservedParams: Record<string, number | string> = {};
     for (const entry of record.params) {
         if (entry.name === CALIBRATION_PARAM) {
             if (entry.number === 0) calibration = 'uncalibrated';
+            continue;
+        }
+        if (entry.name.startsWith('$o3d/')) {
+            if (entry.name.startsWith('$o3d/outfit.')) {
+                if (entry.number !== undefined) reservedParams[entry.name] = entry.number;
+                else if (entry.color !== undefined) reservedParams[entry.name] = entry.color;
+            }
             continue;
         }
         if (entry.number !== undefined) params[entry.name] = entry.number;
@@ -568,6 +581,7 @@ function referenceFrom(record: ModelRecord, worldPorts?: Readonly<Record<string,
     metaByRef.set(reference, {
         localPorts,
         calibration,
+        ...(Object.keys(reservedParams).length > 0 ? { reservedParams } : {}),
         ...(record.root ? { root: record.root } : {}),
         ...(record.host && record.port
             ? {
@@ -1242,6 +1256,7 @@ function rebuildRootModel(
                 metaByRef.set(reference, {
                     localPorts,
                     calibration,
+                    ...(previousMeta?.reservedParams ? { reservedParams: { ...previousMeta.reservedParams } } : {}),
                     ...(previousMeta?.root ? { root: previousMeta.root } : {}),
                 });
                 map.set(path, reference);

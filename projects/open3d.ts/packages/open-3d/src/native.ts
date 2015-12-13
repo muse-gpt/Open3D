@@ -387,6 +387,7 @@ export interface WardrobeGarment {
     blocks: string[];
     needsFree: string[];
     covers: string[];
+    part?: string | null;
     variantOf?: string | null;
     variantRequires: string[];
     alternatives: string[];
@@ -459,6 +460,36 @@ export interface WardrobeCommit {
     diagnostics: WardrobeDiagnostic[];
     outfit: WardrobeOutfit;
     report: WardrobeReport;
+}
+
+export interface WardrobeProjectParam {
+    name: string;
+    number?: number | null;
+    color?: string | null;
+}
+
+export interface WardrobeProjectVisibility {
+    object: number;
+    visible: boolean;
+}
+
+export interface WardrobeProjectPlan {
+    target: string;
+    accepted: boolean;
+    status: WardrobeStatus;
+    changed: boolean;
+    diagnostics: WardrobeDiagnostic[];
+    previous: WardrobeOutfit;
+    outfit: WardrobeOutfit;
+    report: WardrobeReport;
+    params: WardrobeProjectParam[];
+    visibility: WardrobeProjectVisibility[];
+}
+
+export interface WardrobeProjectRequest {
+    target: string;
+    catalog: WardrobeCatalog;
+    change: WardrobeChange;
 }
 
 export interface LocalChainMainJoint {
@@ -566,6 +597,8 @@ export interface NativeBinding {
     wardrobeEvaluate(request: WardrobeEvaluateRequest): WardrobeReport;
     /** Applies one outfit change atomically and reports whether it was published. */
     wardrobeApply(request: WardrobeApplyRequest): WardrobeCommit;
+    /** Plans a project-bound wardrobe change from the target character record and visible parts. */
+    wardrobeProjectPlan(document: string, request: WardrobeProjectRequest): WardrobeProjectPlan;
     /** Resolves main and attachment local bone chains with active and sleeping tracks. */
     localChainResolve(state: LocalChainState): LocalChainResolved;
     /** Applies one local chain attach, detach or track write and answers the next state. */

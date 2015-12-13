@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use media_mesh::{MeshDocument, ModelInstanceRecord, ModelParamValue};
 use media_types::Error;
 
 /// Compatibility status of one item or a whole outfit.
@@ -120,6 +121,8 @@ pub struct Garment {
     pub needs_free: Vec<String>,
     /// Regions this garment can hide when it is worn.
     pub covers: Vec<String>,
+    /// Optional placed part path relative to the character instance; defaults to the garment id.
+    pub part: Option<String>,
     /// Optional variant selection; this item replaces `variant_of` while worn.
     pub variant_of: Option<String>,
     /// Optional garment ids whose presence is required for this variant to apply.
@@ -145,6 +148,7 @@ impl Garment {
             blocks: Vec::new(),
             needs_free: Vec::new(),
             covers: Vec::new(),
+            part: None,
             variant_of: None,
             variant_requires: Vec::new(),
             alternatives: Vec::new(),
@@ -544,5 +548,270 @@ pub fn apply_outfit(
         diagnostics: report.diagnostics.clone(),
         outfit: target,
         report,
+    })
+}
+
+/// One outfit change patch in host spelling, applied by the project planner.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OutfitChange {
+    /// Garments to wear.
+    pub wear: Vec<String>,
+    /// Garments to remove.
+    pub unwear: Vec<String>,
+    /// Variant selections keyed by base garment.
+    pub variants: Vec<(String, String)>,
+    /// Variants to clear.
+    pub clear_variants: Vec<String>,
+    /// Garments to lock.
+    pub lock: Vec<String>,
+    /// Garments to unlock.
+    pub unlock: Vec<String>,
+}
+
+/// One reserved outfit parameter to persist on the target model record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectOutfitParam {
+    /// Reserved parameter name.
+    pub name: String,
+    /// Numeric value when present.
+    pub number: Option<f32>,
+    /// Text value when present.
+    pub text: Option<String>,
+}
+
+/// One object visibility change produced by a wardrobe commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectVisibility {
+    /// Placement id to show or hide.
+    pub object: u32,
+    /// Desired visibility.
+    pub visible: bool,
+}
+
+/// Project-bound wardrobe preview and commit plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectOutfitPlan {
+    /// Target character model instance path.
+    pub target: String,
+    /// Whether the outfit state was accepted.
+    pub accepted: bool,
+    /// Compatibility status of the evaluated target.
+    pub status: WearStatus,
+    /// Whether a project transaction would change any state.
+    pub changed: bool,
+    /// Diagnostics of the evaluated target state.
+    pub diagnostics: Vec<WardrobeDiagnostic>,
+    /// Outfit read from the project before this change.
+    pub previous: Outfit,
+    /// Published outfit when accepted, or the current outfit when refused.
+    pub outfit: Outfit,
+    /// Report of the accepted or evaluated target state.
+    pub report: OutfitReport,
+    /// Reserved outfit parameters to write on the target record.
+    pub params: Vec<ProjectOutfitParam>,
+    /// Visibility changes for garment part objects.
+    pub visibility: Vec<ProjectVisibility>,
+}
+
+const OUTFIT_PREFIX: &str = "$o3d/outfit.";
+
+fn garment_part_path(target: &str, garment: &Garment) -> String {
+    let raw = garment.part.as_deref().unwrap_or(&garment.id);
+    if raw.starts_with(target) && raw.as_bytes().get(target.len()) == Some(&b'/') {
+        raw.to_owned()
+    }
+    else {
+        format!("{target}/{raw}")
+    }
+}
+
+fn outfit_part_visible(document: &MeshDocument, record: &ModelInstanceRecord) -> bool {
+    record.objects.iter().any(|id| {
+        document
+            .objects()
+            .iter()
+            .any(|object| object.id.0 == *id && object.visible)
+    })
+}
+
+fn decode_outfit_record(record: &ModelInstanceRecord) -> Outfit {
+    let mut outfit = Outfit::default();
+    for (name, value) in &record.params {
+        let Some(tail) = name.strip_prefix(OUTFIT_PREFIX) else {
+            continue;
+        };
+        if let Some(id) = tail.strip_prefix("worn.")
+            && matches!(value, ModelParamValue::Number(number) if *number != 0.0)
+        {
+            outfit.worn.insert(id.to_owned());
+        }
+        else if let Some(base) = tail.strip_prefix("variant.")
+            && let ModelParamValue::Text(variant) = value
+        {
+            outfit.variants.insert(base.to_owned(), variant.clone());
+        }
+        else if let Some(id) = tail.strip_prefix("locked.")
+            && matches!(value, ModelParamValue::Number(number) if *number != 0.0)
+        {
+            outfit.locked.insert(id.to_owned());
+        }
+    }
+    outfit
+}
+
+fn infer_visible_outfit(document: &MeshDocument, target: &str, catalog: &Catalog) -> Outfit {
+    let records: BTreeMap<&str, &ModelInstanceRecord> =
+        document.models().iter().map(|record| (record.path.as_str(), record)).collect();
+    let mut outfit = Outfit::default();
+    for garment in catalog.garments.values() {
+        if garment.variant_of.is_some() {
+            continue;
+        }
+        let Some(record) = records.get(garment_part_path(target, garment).as_str()) else {
+            continue;
+        };
+        if outfit_part_visible(document, record) {
+            outfit.worn.insert(garment.id.clone());
+        }
+    }
+    let mut resolved_bases = BTreeSet::new();
+    for garment in catalog.garments.values() {
+        let Some(base) = garment.variant_of.as_deref() else {
+            continue;
+        };
+        let Some(record) = records.get(garment_part_path(target, garment).as_str()) else {
+            continue;
+        };
+        if outfit_part_visible(document, record) && resolved_bases.insert(base.to_owned()) {
+            outfit.worn.insert(base.to_owned());
+            outfit.variants.insert(base.to_owned(), garment.id.clone());
+        }
+    }
+    outfit
+}
+
+fn write_outfit_params(outfit: &Outfit, report: &OutfitReport, catalog: &Catalog) -> Vec<ProjectOutfitParam> {
+    let mut params = vec![
+        ProjectOutfitParam { name: format!("{OUTFIT_PREFIX}version"), number: Some(1.0), text: None },
+        ProjectOutfitParam { name: format!("{OUTFIT_PREFIX}status"), number: None, text: Some(report.status.name().to_owned()) },
+    ];
+    for id in &outfit.worn {
+        params.push(ProjectOutfitParam { name: format!("{OUTFIT_PREFIX}worn.{id}"), number: Some(1.0), text: None });
+    }
+    for (base, variant) in &outfit.variants {
+        params.push(ProjectOutfitParam {
+            name: format!("{OUTFIT_PREFIX}variant.{base}"),
+            number: None,
+            text: Some(variant.clone()),
+        });
+    }
+    for id in &outfit.locked {
+        params.push(ProjectOutfitParam { name: format!("{OUTFIT_PREFIX}locked.{id}"), number: Some(1.0), text: None });
+    }
+    let mut revisions: BTreeSet<&str> = outfit.worn.iter().map(String::as_str).collect();
+    revisions.extend(report.active.iter().map(String::as_str));
+    for id in revisions {
+        if let Some(garment) = catalog.garments.get(id) {
+            params.push(ProjectOutfitParam {
+                name: format!("{OUTFIT_PREFIX}revision.{id}"),
+                number: None,
+                text: Some(garment.revision.clone()),
+            });
+        }
+    }
+    params
+}
+
+/// Plans one wardrobe change bound to a character model instance in the project.
+///
+/// The current outfit is read from the target record's reserved outfit state,
+/// or inferred from the visible garment parts when the character has no saved
+/// wardrobe state yet. Refused, unchanged and pending states are classified by
+/// the same capability rules as the pure evaluator.
+///
+/// # Errors
+/// A missing target, missing catalog source or malformed state is refused whole.
+pub fn plan_project_outfit(
+    document: &MeshDocument,
+    target: &str,
+    catalog: &Catalog,
+    change: &OutfitChange,
+) -> Result<ProjectOutfitPlan, Error> {
+    let record = document
+        .models()
+        .iter()
+        .find(|record| record.path == target)
+        .ok_or_else(|| {
+            Error::invalid_input(format!("wardrobe target `{target}` is not a model instance"))
+                .with_context("model", target.to_owned())
+        })?;
+    let stored = record.params.keys().any(|name| name.starts_with(OUTFIT_PREFIX));
+    let current = if stored {
+        decode_outfit_record(record)
+    }
+    else {
+        infer_visible_outfit(document, target, catalog)
+    };
+    let commit = apply_outfit(&current, catalog, |outfit| {
+        for item in &change.unwear {
+            outfit.worn.remove(item);
+        }
+        for item in &change.wear {
+            outfit.worn.insert(item.clone());
+        }
+        for (base, variant) in &change.variants {
+            outfit.variants.insert(base.clone(), variant.clone());
+        }
+        for base in &change.clear_variants {
+            outfit.variants.remove(base);
+        }
+        for item in &change.unlock {
+            outfit.locked.remove(item);
+        }
+        for item in &change.lock {
+            outfit.locked.insert(item.clone());
+        }
+    })?;
+    let changed = commit.accepted && commit.undo_steps > 0;
+    let mut params = Vec::new();
+    let mut visibility = Vec::new();
+    if changed {
+        params = write_outfit_params(&commit.outfit, &commit.report, catalog);
+        let active: BTreeSet<&str> = commit.report.active.iter().map(String::as_str).collect();
+        let records: BTreeMap<&str, &ModelInstanceRecord> =
+            document.models().iter().map(|record| (record.path.as_str(), record)).collect();
+        let mut desired: BTreeMap<u32, bool> = BTreeMap::new();
+        for garment in catalog.garments.values() {
+            let path = garment_part_path(target, garment);
+            let Some(part) = records.get(path.as_str()) else {
+                continue;
+            };
+            let visible = active.contains(garment.id.as_str());
+            for object in &part.objects {
+                desired.insert(*object, visible);
+            }
+        }
+        for (object, visible) in desired {
+            let current_visible = document
+                .objects()
+                .iter()
+                .find(|entry| entry.id.0 == object)
+                .map_or(true, |entry| entry.visible);
+            if current_visible != visible {
+                visibility.push(ProjectVisibility { object, visible });
+            }
+        }
+    }
+    Ok(ProjectOutfitPlan {
+        target: target.to_owned(),
+        accepted: commit.accepted,
+        status: commit.status,
+        changed,
+        diagnostics: commit.diagnostics,
+        previous: current,
+        outfit: commit.outfit,
+        report: commit.report,
+        params,
+        visibility,
     })
 }
