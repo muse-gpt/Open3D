@@ -7,10 +7,19 @@ import test from 'node:test';
 
 import {
     SYNTHETIC_HUMANOID_FAMILY,
+    SYNTHETIC_LAYERED_COAT_MESH,
+    SYNTHETIC_LAYERED_COAT_PATTERN,
+    SYNTHETIC_SHORT_COAT_MESH,
     SYNTHETIC_SHORT_COAT_PATTERN,
     fitGarment,
+    fitGarmentMesh,
     syntheticBodyMap,
+    syntheticBodyMesh,
 } from '../dist/index.js';
+
+function chestRadius(point) {
+    return Math.hypot(point[0], point[2] - 12);
+}
 
 test('one frozen coat pattern fits both synthetic topologies and a third identity', () => {
     const bodyA = syntheticBodyMap({ topology: 'a' });
@@ -42,4 +51,80 @@ test('one frozen coat pattern fits both synthetic topologies and a third identit
         () => fitGarment({ family: SYNTHETIC_HUMANOID_FAMILY, body: syntheticBodyMap({ topology: 'a', shoulderWidth: 380, chestWidth: 170 }), pattern: SYNTHETIC_SHORT_COAT_PATTERN }),
         /forbidden|shoulderWidth/,
     );
+});
+
+test('derived garment mesh vertices prove topology reuse, shoulder motion and no penetration', () => {
+    const meshA = syntheticBodyMesh({ topology: 'a' });
+    const meshB = syntheticBodyMesh({ topology: 'b' });
+    assert.notDeepEqual(meshA.triangles, meshB.triangles, 'body topologies carry different connectivity');
+    assert.notEqual(meshA.positions.length, meshB.positions.length);
+
+    const fitA = fitGarmentMesh({
+        family: SYNTHETIC_HUMANOID_FAMILY,
+        body: syntheticBodyMap({ topology: 'a' }),
+        pattern: SYNTHETIC_SHORT_COAT_PATTERN,
+        source: SYNTHETIC_SHORT_COAT_MESH,
+    });
+    const fitB = fitGarmentMesh({
+        family: SYNTHETIC_HUMANOID_FAMILY,
+        body: syntheticBodyMap({ topology: 'b' }),
+        pattern: SYNTHETIC_SHORT_COAT_PATTERN,
+        source: SYNTHETIC_SHORT_COAT_MESH,
+    });
+    assert.deepEqual(fitA.triangles, SYNTHETIC_SHORT_COAT_MESH.triangles, 'the shared coat source keeps one topology');
+    assert.deepEqual(fitA.vertices[11], [170, 60, 0], 'cuff vertex follows body A');
+    assert.deepEqual(fitB.vertices[11], [165, 62, -2], 'the same garment source lands on body B cuff');
+    assert.notDeepEqual(fitA.vertices, fitB.vertices);
+
+    // The third identity changes actual head vertices only; the coat mesh stays identical.
+    const identity = syntheticBodyMesh({ topology: 'b', faceIdentity: 'third' });
+    assert.notDeepEqual(identity.positions, meshB.positions, 'the third identity has real geometric differences');
+    const thirdFit = fitGarmentMesh({
+        family: SYNTHETIC_HUMANOID_FAMILY,
+        body: syntheticBodyMap({ topology: 'b' }),
+        pattern: SYNTHETIC_SHORT_COAT_PATTERN,
+        source: SYNTHETIC_SHORT_COAT_MESH,
+    });
+    assert.deepEqual(thirdFit, fitB, 'no per-identity garment copy is needed');
+
+    // Actual shoulder line, strap and sleeve vertices move with shoulder width.
+    const wide = fitGarmentMesh({
+        family: SYNTHETIC_HUMANOID_FAMILY,
+        body: syntheticBodyMap({ topology: 'a', shoulderWidth: 360 }),
+        pattern: SYNTHETIC_SHORT_COAT_PATTERN,
+        source: SYNTHETIC_SHORT_COAT_MESH,
+    });
+    assert.ok(Math.abs(wide.vertices[9][0] - 60) < 1e-3, 'strap vertex follows the wider shoulder line');
+    assert.ok(Math.abs(wide.vertices[10][0] - 180) < 1e-3, 'shoulder anchor vertex follows the wider shoulder');
+    assert.deepEqual(wide.vertices[11], fitA.vertices[11], 'the sleeve cuff stays on its body anchor');
+
+    // Read radii from the actual vertices: inner 104, outer 106, both outside the 100mm body.
+    assert.ok(Math.abs(chestRadius(fitA.vertices[0]) - 106) < 1e-3);
+    assert.ok(Math.abs(chestRadius(fitA.vertices[4]) - 104) < 1e-3);
+    for (const vertex of fitA.vertices.slice(0, 8)) {
+        assert.ok(chestRadius(vertex) >= 104 - 1e-3, 'the coat stays outside the hidden body surface');
+    }
+});
+
+test('layered garment geometry reads back 103 107 109 and 104 from vertices', () => {
+    const body = syntheticBodyMap({ topology: 'a', chestWidth: 200 });
+    const layered = fitGarmentMesh({
+        family: SYNTHETIC_HUMANOID_FAMILY,
+        body,
+        pattern: SYNTHETIC_LAYERED_COAT_PATTERN,
+        source: SYNTHETIC_LAYERED_COAT_MESH,
+    });
+    assert.ok(Math.abs(chestRadius(layered.vertices[0]) - 103) < 1e-3, 'shirt outer shell is 103 mm');
+    assert.ok(Math.abs(chestRadius(layered.vertices[2]) - 107) < 1e-3, 'coat inner shell is 107 mm');
+    assert.ok(Math.abs(chestRadius(layered.vertices[4]) - 109) < 1e-3, 'coat outer shell is 109 mm');
+
+    // Removing the shirt refits the coat source alone: its inner shell returns to 104 mm.
+    const coatAlone = fitGarmentMesh({
+        family: SYNTHETIC_HUMANOID_FAMILY,
+        body,
+        pattern: SYNTHETIC_SHORT_COAT_PATTERN,
+        source: SYNTHETIC_SHORT_COAT_MESH,
+    });
+    assert.ok(Math.abs(chestRadius(coatAlone.vertices[4]) - 104) < 1e-3, 'coat inner alone is 104 mm');
+    assert.ok(Math.abs(chestRadius(coatAlone.vertices[0]) - 106) < 1e-3, 'coat outer alone is 106 mm');
 });

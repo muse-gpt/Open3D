@@ -269,6 +269,35 @@ export interface GarmentRefitRequest extends GarmentFitRequest {
     previous: GarmentFitted;
 }
 
+export interface GarmentMeshVertex {
+    anchor?: string | null;
+    region?: string | null;
+    local: [number, number, number];
+    order?: number | null;
+    inner: boolean;
+}
+
+export interface GarmentMeshSource {
+    id: string;
+    revision: string;
+    interfaceVersion: number;
+    vertices: GarmentMeshVertex[];
+    triangles: Array<[number, number, number]>;
+}
+
+export interface GarmentMeshFitRequest extends GarmentFitRequest {
+    source: GarmentMeshSource;
+}
+
+export interface GarmentFittedMesh {
+    pattern: string;
+    patternRevision: string;
+    topology: string;
+    bodyRevision: string;
+    vertices: Array<[number, number, number]>;
+    triangles: Array<[number, number, number]>;
+}
+
 export interface FaceControlPatch {
     eyeSpacing?: number;
     eyeSize?: number;
@@ -589,6 +618,8 @@ export interface NativeBinding {
     garmentFit(request: GarmentFitRequest): GarmentFitted;
     /** Re-derives a previously fitted garment after its body measurements changed. */
     garmentRefit(request: GarmentRefitRequest): GarmentFitted;
+    /** Fits a shared garment mesh source and returns its derived world-space vertices. */
+    garmentFitMesh(request: GarmentMeshFitRequest): GarmentFittedMesh;
     /** Validates calibrated face controls with native f32 precision and joint zones. */
     faceValidateControls(request: FaceControlValidateRequest): boolean;
     /** Resolves expression channels through manual, automatic, emotion and calibration rules. */

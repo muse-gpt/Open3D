@@ -3,7 +3,7 @@
  * two different body topologies mapped onto it, and one frozen coat pattern.
  * Production bodies and garments keep their own assets.
  */
-import type { GarmentBody, GarmentFamily, GarmentPattern } from './garment.js';
+import type { GarmentBody, GarmentFamily, GarmentMeshSource, GarmentPattern } from './garment.js';
 
 const identity = {
     axesX: [1, 0, 0] as [number, number, number],
@@ -46,11 +46,149 @@ export const SYNTHETIC_SHORT_COAT_PATTERN: GarmentPattern = Object.freeze({
             offsetMm: [50, 0, 4] as [number, number, number],
             scaleBy: { measurement: 'shoulderWidth', baseline: 300, axis: 0 },
         },
+        { name: 'shoulder.L', region: 'shoulder.L', offsetMm: [0, 0, 0] as [number, number, number] },
         { name: 'cuff.L', region: 'cuff.L', offsetMm: [0, 0, 0] as [number, number, number] },
     ],
     fitRegions: [{ region: 'chest', easeMm: 4, thicknessMm: 2, order: 1 }],
     occupies: ['torso.outer'],
 });
+
+/** One layered pattern: inner shirt order 1 then outer coat order 2 on the same chest. */
+export const SYNTHETIC_LAYERED_COAT_PATTERN: GarmentPattern = Object.freeze({
+    id: 'fixtures/layered-coat',
+    revision: '1',
+    interfaceVersion: 1,
+    anchors: SYNTHETIC_SHORT_COAT_PATTERN.anchors,
+    fitRegions: [
+        { region: 'chest', easeMm: 2, thicknessMm: 1, order: 1 },
+        { region: 'chest', easeMm: 4, thicknessMm: 2, order: 2 },
+    ],
+    occupies: ['torso.outer'],
+});
+
+/** One shared coat mesh source with inner and outer chest rings plus anchor vertices. */
+export const SYNTHETIC_SHORT_COAT_MESH: GarmentMeshSource = Object.freeze({
+    id: 'fixtures/short-coat',
+    revision: '1',
+    interfaceVersion: 1,
+    vertices: [
+        { region: 'chest', local: [1, 0, 0] as [number, number, number], inner: false },
+        { region: 'chest', local: [0, 0, 1] as [number, number, number], inner: false },
+        { region: 'chest', local: [-1, 0, 0] as [number, number, number], inner: false },
+        { region: 'chest', local: [0, 0, -1] as [number, number, number], inner: false },
+        { region: 'chest', local: [1, 0, 0] as [number, number, number], inner: true },
+        { region: 'chest', local: [0, 0, 1] as [number, number, number], inner: true },
+        { region: 'chest', local: [-1, 0, 0] as [number, number, number], inner: true },
+        { region: 'chest', local: [0, 0, -1] as [number, number, number], inner: true },
+        { anchor: 'collar', local: [0, 0, 0] as [number, number, number], inner: false },
+        { anchor: 'strap.L', local: [0, 0, 0] as [number, number, number], inner: false },
+        { anchor: 'shoulder.L', local: [0, 0, 0] as [number, number, number], inner: false },
+        { anchor: 'cuff.L', local: [0, 0, 0] as [number, number, number], inner: false },
+    ],
+    triangles: [
+        [0, 1, 2],
+        [0, 2, 3],
+        [4, 6, 5],
+        [4, 7, 6],
+        [8, 9, 10],
+        [9, 10, 11],
+    ] as Array<[number, number, number]>,
+});
+
+/** One shared layered mesh source selecting order 1 shirt and order 2 coat shells. */
+export const SYNTHETIC_LAYERED_COAT_MESH: GarmentMeshSource = Object.freeze({
+    ...SYNTHETIC_SHORT_COAT_MESH,
+    id: 'fixtures/layered-coat',
+    vertices: [
+        { region: 'chest', local: [1, 0, 0] as [number, number, number], order: 1, inner: false },
+        { region: 'chest', local: [0, 0, 1] as [number, number, number], order: 1, inner: false },
+        { region: 'chest', local: [-1, 0, 0] as [number, number, number], order: 2, inner: true },
+        { region: 'chest', local: [0, 0, 1] as [number, number, number], order: 2, inner: true },
+        { region: 'chest', local: [1, 0, 0] as [number, number, number], order: 2, inner: false },
+        { region: 'chest', local: [0, 0, 1] as [number, number, number], order: 2, inner: false },
+    ],
+    triangles: [
+        [0, 1, 2],
+        [1, 3, 2],
+        [2, 3, 4],
+        [3, 5, 4],
+    ] as Array<[number, number, number]>,
+});
+
+export interface SyntheticBodyMesh {
+    readonly topology: string;
+    readonly revision: string;
+    readonly positions: Array<[number, number, number]>;
+    readonly triangles: Array<[number, number, number]>;
+}
+
+/**
+ * Actual body meshes for the synthetic topologies: A uses a boxy 6-face body,
+ * B uses a profile-grid torso with a different vertex count and connectivity;
+ * a third identity changes only head vertices, leaving shared garment regions.
+ */
+export function syntheticBodyMesh(options: SyntheticBodyOptions & { readonly faceIdentity?: string } = {}): SyntheticBodyMesh {
+    const topology = options.topology ?? 'a';
+    const shoulderWidth = options.shoulderWidth ?? 300;
+    const chestWidth = options.chestWidth ?? 200;
+    const half = shoulderWidth / 2;
+    const chest = chestWidth / 2;
+    const face = options.faceIdentity === 'third' ? 1 : 0;
+    if (topology === 'a') {
+        const positions: Array<[number, number, number]> = [
+            [0, 190 + face * 6, 0],
+            [20 + face * 4, 210 + face * 4, 10],
+            [chest, 150, 0],
+            [-chest, 150, 0],
+            [chest, 60, 0],
+            [-chest, 60, 0],
+            [half, 170, 0],
+            [-half, 170, 0],
+        ];
+        return {
+            topology: 'fixtures/body-a',
+            revision: '1',
+            positions,
+            triangles: [
+                [0, 1, 2],
+                [1, 0, 3],
+                [2, 3, 4],
+                [3, 5, 4],
+                [2, 4, 6],
+                [3, 7, 5],
+            ],
+        };
+    }
+    const positions: Array<[number, number, number]> = [
+        [0, 190 + face * 7, 0],
+        [24 + face * 5, 214 + face * 3, 12],
+        [16, 215, -10],
+        [chest, 160, 12],
+        [chest, 150, 0],
+        [-chest, 150, 0],
+        [chest, 110, 12],
+        [chest, 60, 0],
+        [-chest, 60, 0],
+        [half, 165, -2],
+        [-half, 165, -2],
+    ];
+    return {
+        topology: 'fixtures/body-b',
+        revision: '2',
+        positions,
+        triangles: [
+            [0, 1, 2],
+            [1, 0, 2],
+            [0, 2, 3],
+            [3, 2, 4],
+            [4, 5, 6],
+            [5, 8, 6],
+            [6, 7, 8],
+            [3, 4, 9],
+            [5, 10, 8],
+        ],
+    };
+}
 
 export interface SyntheticBodyOptions {
     readonly topology?: 'a' | 'b';
