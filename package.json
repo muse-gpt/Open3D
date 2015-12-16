@@ -8,6 +8,7 @@
         "build:wasm": "node scripts/build-wasm.mjs",
         "test": "pnpm --filter @wae/open-3d run test",
         "test:install": "node scripts/check-install.mjs",
+        "check:debug": "node scripts/check-debug-native.mjs",
         "typecheck": "pnpm --filter @wae/open-3d run typecheck"
     }
 }
