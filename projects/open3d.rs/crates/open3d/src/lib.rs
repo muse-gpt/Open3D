@@ -54,7 +54,8 @@ pub mod doc {
     pub use open3d_document::doc::{diff_typed, new_document, stamp_typed};
     pub use open3d_document::{DocumentSession, Snapshot};
     pub use open3d_exchange::{
-        import_asset, AssetFormat, export_glb_document, export_glb_typed, GlbExport, GlbOptions, ImportedAsset,
+        import_asset, AssetFormat, export_glb_document, export_glb_typed, GlbExport, GlbLoss, GlbLossDisposition, GlbOptions,
+        ImportedAsset,
     };
     pub use open3d_modeling::doc::{
         diagnose_document, diagnose_typed, export_obj_document, export_obj_typed, summary_document, summary_typed, vertices_document,
