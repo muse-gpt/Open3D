@@ -6,6 +6,7 @@ use open3d::garment::{
     fit_garment, refit_garment, AnchorRule, BodyFamily, BodyMap, FitRegion, ForbiddenZone, GarmentPattern, MeasurementScale,
     RegionSample,
 };
+use open3d::garment_geometry::{fit_garment_mesh, GarmentMeshSource, GarmentMeshVertex};
 
 const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
@@ -165,6 +166,61 @@ fn wear_then_edit_and_edit_then_wear_reach_the_same_derived_fit() {
     revised.revision = "4".into();
     let error = refit_garment(&family, &after, &revised, &worn_then_edited).expect_err("stale pattern");
     assert!(error.message.contains("revision"), "{}", error.message);
+}
+
+#[test]
+fn missing_measurements_ambiguous_layers_and_degenerate_regions_are_refused() {
+    let family = family();
+    let pattern = coat();
+
+    let mut no_measurement = body("topology-a", 1200, 300.0, 200.0);
+    no_measurement.measurements.remove("shoulderWidth");
+    let error = fit_garment(&family, &no_measurement, &pattern).expect_err("missing measurement");
+    assert!(error.message.contains("missing body measurement `shoulderWidth`"), "{}", error.message);
+    assert!(error.context().iter().any(|(key, value)| *key == "measurement" && value == "shoulderWidth"));
+
+    let mut duplicate_order = pattern.clone();
+    duplicate_order.fit_regions.push(duplicate_order.fit_regions[0].clone());
+    let error = fit_garment(&family, &body("topology-a", 1200, 300.0, 200.0), &duplicate_order).expect_err("same-layer ambiguity");
+    assert!(error.message.contains("duplicate layer order 1"), "{}", error.message);
+    assert!(error.context().iter().any(|(key, value)| *key == "order" && value == "1"));
+
+    let mut duplicate_anchor = pattern.clone();
+    duplicate_anchor.anchors.push(duplicate_anchor.anchors[0].clone());
+    let error = fit_garment(&family, &body("topology-a", 1200, 300.0, 200.0), &duplicate_anchor).expect_err("duplicate anchor");
+    assert!(error.message.contains("duplicate anchor `collar`"), "{}", error.message);
+
+    let mut degenerate = body("topology-a", 1200, 300.0, 200.0);
+    degenerate.regions.get_mut("chest").expect("chest").radius_mm = 0.0;
+    let error = fit_garment(&family, &degenerate, &pattern).expect_err("degenerate region");
+    assert!(error.message.contains("degenerate"), "{}", error.message);
+    assert!(error.context().iter().any(|(key, value)| *key == "region" && value == "chest"));
+    let mut collapsed = body("topology-a", 1200, 300.0, 200.0);
+    collapsed.regions.get_mut("chest").expect("chest").axes = [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    let error = fit_garment(&family, &collapsed, &pattern).expect_err("dependent axes");
+    assert!(error.message.contains("degenerate"), "{}", error.message);
+
+    let vertex = |anchor: Option<&str>, region: Option<&str>| GarmentMeshVertex {
+        anchor: anchor.map(str::to_owned),
+        region: region.map(str::to_owned),
+        local: [0.0, 0.0, 0.0],
+        order: None,
+        inner: false,
+    };
+    let source = |vertices: Vec<GarmentMeshVertex>, triangles: Vec<[u32; 3]>| GarmentMeshSource {
+        id: "garments/test".into(),
+        revision: "1".into(),
+        interface_version: 1,
+        vertices,
+        triangles,
+    };
+    let body_a = body("topology-a", 1200, 300.0, 200.0);
+    let both = source(vec![vertex(Some("collar"), Some("chest"))], vec![]);
+    let error = fit_garment_mesh(&family, &body_a, &pattern, &both).expect_err("both bindings");
+    assert!(error.message.contains("both an anchor and a region"), "{}", error.message);
+    let degenerate_triangle = source(vec![vertex(Some("collar"), None), vertex(Some("cuff.L"), None)], vec![[0, 0, 1]]);
+    let error = fit_garment_mesh(&family, &body_a, &pattern, &degenerate_triangle).expect_err("degenerate triangle");
+    assert!(error.message.contains("degenerate"), "{}", error.message);
 }
 
 #[test]

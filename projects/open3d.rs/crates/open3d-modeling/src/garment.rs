@@ -6,7 +6,7 @@
 //! the declared region maps and measurements; there is no per-character garment
 //! branch or copied source.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use media_types::Error;
 
@@ -165,6 +165,12 @@ pub struct FittedGarment {
     pub regions: Vec<FittedRegion>,
 }
 
+fn region_determinant(axes: [[f32; 3]; 3]) -> f32 {
+    axes[0][0] * (axes[1][1] * axes[2][2] - axes[1][2] * axes[2][1])
+        - axes[0][1] * (axes[1][0] * axes[2][2] - axes[1][2] * axes[2][0])
+        + axes[0][2] * (axes[1][0] * axes[2][1] - axes[1][1] * axes[2][0])
+}
+
 fn validate_body(family: &BodyFamily, body: &BodyMap) -> Result<(), Error> {
     for region in &family.regions {
         if !body.regions.contains_key(region) {
@@ -176,7 +182,26 @@ fn validate_body(family: &BodyFamily, body: &BodyMap) -> Result<(), Error> {
             .with_context("region", region.clone()));
         }
     }
+    for (name, sample) in &body.regions {
+        let finite = sample.anchor.iter().all(|value| value.is_finite())
+            && sample.axes.iter().flatten().all(|value| value.is_finite())
+            && sample.radius_mm.is_finite()
+            && sample.radius_mm > 0.0;
+        let determinant = region_determinant(sample.axes);
+        if !finite || determinant.abs() <= 1e-5 {
+            return Err(Error::invalid_input(format!(
+                "body region `{name}` is degenerate: radius {} must be positive, all values finite and frame axes independent (determinant {determinant})",
+                sample.radius_mm
+            ))
+            .with_context("topology", body.topology.clone())
+            .with_context("region", name.clone()));
+        }
+    }
     for (name, value) in &body.measurements {
+        if !value.is_finite() {
+            return Err(Error::invalid_input(format!("measurement `{name}` must be finite"))
+                .with_context("measurement", name.clone()));
+        }
         if let Some((min, max)) = family.measurement_bounds.get(name)
             && (*value < *min || *value > *max)
         {
@@ -227,8 +252,25 @@ pub fn fit_garment(family: &BodyFamily, body: &BodyMap, pattern: &GarmentPattern
         .with_context("garment", pattern.id.clone())
         .with_context("interface", pattern.interface_version.to_string()));
     }
+    let mut anchor_names = BTreeSet::new();
     let mut anchors = Vec::with_capacity(pattern.anchors.len());
     for rule in &pattern.anchors {
+        if !anchor_names.insert(rule.name.as_str()) {
+            return Err(Error::invalid_input(format!(
+                "garment `{}` declares duplicate anchor `{}`",
+                pattern.id, rule.name
+            ))
+            .with_context("garment", pattern.id.clone())
+            .with_context("anchor", rule.name.clone()));
+        }
+        if rule.offset_mm.iter().any(|value| !value.is_finite()) {
+            return Err(Error::invalid_input(format!(
+                "garment `{}` anchor `{}` offset must be finite",
+                pattern.id, rule.name
+            ))
+            .with_context("garment", pattern.id.clone())
+            .with_context("anchor", rule.name.clone()));
+        }
         let Some(region) = body.regions.get(&rule.region) else {
             return Err(Error::invalid_input(format!(
                 "garment `{}` anchor `{}` needs missing body region `{}`",
@@ -240,9 +282,35 @@ pub fn fit_garment(family: &BodyFamily, body: &BodyMap, pattern: &GarmentPattern
         let mut local = rule.offset_mm;
         if let Some(scale) = &rule.scale_by {
             let baseline = scale.baseline;
-            let current = body.measurements.get(&scale.measurement).copied().unwrap_or(baseline);
-            if !(baseline > 0.0) {
-                return Err(Error::invalid_input(format!("measurement `{}` baseline must be positive", scale.measurement)));
+            if scale.axis >= 3 {
+                return Err(Error::invalid_input(format!(
+                    "garment `{}` anchor `{}` scales axis {} outside the region frame",
+                    pattern.id, rule.name, scale.axis
+                ))
+                .with_context("garment", pattern.id.clone())
+                .with_context("anchor", rule.name.clone()));
+            }
+            if !baseline.is_finite() || baseline <= 0.0 {
+                return Err(Error::invalid_input(format!("measurement `{}` baseline must be positive", scale.measurement))
+                    .with_context("garment", pattern.id.clone())
+                    .with_context("measurement", scale.measurement.clone()));
+            }
+            let Some(current) = body.measurements.get(&scale.measurement).copied() else {
+                return Err(Error::invalid_input(format!(
+                    "garment `{}` anchor `{}` needs missing body measurement `{}`",
+                    pattern.id, rule.name, scale.measurement
+                ))
+                .with_context("garment", pattern.id.clone())
+                .with_context("anchor", rule.name.clone())
+                .with_context("measurement", scale.measurement.clone()));
+            };
+            if !current.is_finite() || current <= 0.0 {
+                return Err(Error::invalid_input(format!(
+                    "measurement `{}` value {current} must be positive for anchor `{}`",
+                    scale.measurement, rule.name
+                ))
+                .with_context("garment", pattern.id.clone())
+                .with_context("measurement", scale.measurement.clone()));
             }
             local[scale.axis] *= current / baseline;
         }
@@ -255,7 +323,16 @@ pub fn fit_garment(family: &BodyFamily, body: &BodyMap, pattern: &GarmentPattern
         anchors.push(FittedAnchor { name: rule.name.clone(), point, axes: region.axes, region: rule.region.clone() });
     }
     let mut by_region: BTreeMap<&str, Vec<&FitRegion>> = BTreeMap::new();
+    let mut layer_orders: BTreeSet<(&str, u32)> = BTreeSet::new();
     for fit in &pattern.fit_regions {
+        if !fit.ease_mm.is_finite() || !fit.thickness_mm.is_finite() || fit.thickness_mm <= 0.0 {
+            return Err(Error::invalid_input(format!(
+                "garment `{}` fit on region `{}` needs finite ease and positive thickness",
+                pattern.id, fit.region
+            ))
+            .with_context("garment", pattern.id.clone())
+            .with_context("region", fit.region.clone()));
+        }
         if !body.regions.contains_key(&fit.region) {
             return Err(Error::invalid_input(format!(
                 "garment `{}` fit needs missing body region `{}`",
@@ -263,6 +340,15 @@ pub fn fit_garment(family: &BodyFamily, body: &BodyMap, pattern: &GarmentPattern
             ))
             .with_context("garment", pattern.id.clone())
             .with_context("region", fit.region.clone()));
+        }
+        if !layer_orders.insert((fit.region.as_str(), fit.order)) {
+            return Err(Error::invalid_input(format!(
+                "garment `{}` declares duplicate layer order {} on region `{}`",
+                pattern.id, fit.order, fit.region
+            ))
+            .with_context("garment", pattern.id.clone())
+            .with_context("region", fit.region.clone())
+            .with_context("order", fit.order.to_string()));
         }
         by_region.entry(fit.region.as_str()).or_default().push(fit);
     }
