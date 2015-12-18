@@ -6,6 +6,8 @@
 
 #![deny(missing_docs)]
 
+use std::collections::BTreeMap;
+
 use media_types::Error;
 use open3d_document::decode_document;
 
@@ -44,12 +46,23 @@ pub struct ImportedAsset {
 /// and hidden controllers are never invented, and dropped source features are
 /// listed in the report instead of being silently discarded.
 pub fn import_asset(format: AssetFormat, bytes: &[u8]) -> Result<ImportedAsset, Error> {
+    import_asset_with_resources(format, bytes, &BTreeMap::new())
+}
+
+/// Imports OBJ text or GLB bytes while resolving external GLB buffers and
+/// images from a resource map keyed by URI. A missing resource is refused with
+/// the exact URI instead of silently dropping the feature.
+pub fn import_asset_with_resources(
+    format: AssetFormat,
+    bytes: &[u8],
+    resources: &BTreeMap<String, Vec<u8>>,
+) -> Result<ImportedAsset, Error> {
     let (mut document, report) = match format {
         AssetFormat::Obj => {
             let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("obj: the file is not UTF-8: {error}")))?;
             media_mesh::import_obj(text)?
         }
-        AssetFormat::Glb => media_mesh::import_glb(bytes)?,
+        AssetFormat::Glb => media_mesh::import_glb_with_resources(bytes, resources)?,
     };
     document.stamp(1)?;
     Ok(ImportedAsset { document: document.to_json()?, report })

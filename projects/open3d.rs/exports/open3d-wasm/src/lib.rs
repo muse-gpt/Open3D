@@ -2694,6 +2694,13 @@ struct ImportReportDto {
     warnings: Vec<String>,
 }
 
+/// One external resource referenced by a glTF `uri`.
+#[wasm_object(deny_unknown_fields)]
+struct ImportResourceDto {
+    path: String,
+    bytes: Bytes,
+}
+
 /// Answer of one asset import: canonical document text and its report.
 #[wasm_object]
 struct ImportAssetAnswer {
@@ -2701,11 +2708,17 @@ struct ImportAssetAnswer {
     report: ImportReportDto,
 }
 
-/// Imports an OBJ text or GLB binary as a fresh document.
+/// Imports an OBJ text or GLB binary as a fresh document with optional external resources.
 #[wasm_function(js_name = "docImportAsset")]
-fn doc_import_asset(format: String, bytes: Bytes) -> Result<ImportAssetAnswer, String> {
+fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportResourceDto>>) -> Result<ImportAssetAnswer, String> {
     let format = doc::AssetFormat::parse(&format).map_err(failure)?;
-    let imported = doc::import_asset(format, &bytes.0).map_err(failure)?;
+    let mut resolved = std::collections::BTreeMap::new();
+    for entry in resources.unwrap_or_default() {
+        if resolved.insert(entry.path.clone(), entry.bytes.0).is_some() {
+            return Err(failure(open3d::Error::invalid_input(format!("duplicate import resource `{}`", entry.path))));
+        }
+    }
+    let imported = doc::import_asset_with_resources(format, &bytes.0, &resolved).map_err(failure)?;
     Ok(ImportAssetAnswer {
         document: imported.document,
         report: ImportReportDto {
