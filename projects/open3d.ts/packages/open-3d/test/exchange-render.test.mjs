@@ -1,0 +1,311 @@
+/**
+ * Exchange and shading regressions through the public SDK: authored GLB
+ * normals, alpha modes, double-sided culling, cutoffs and linear blending.
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { deflateSync, inflateSync } from 'node:zlib';
+
+import { Project, importAsset } from '../dist/index.js';
+
+function crc32(bytes) {
+    let value = 0xffffffff;
+    for (const byte of bytes) {
+        value ^= byte;
+        for (let bit = 0; bit < 8; bit += 1) value = (value >>> 1) ^ (0xedb88320 & -(value & 1));
+    }
+    return (value ^ 0xffffffff) >>> 0;
+}
+
+function chunk(type, data) {
+    const head = Buffer.alloc(4);
+    head.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const tail = Buffer.alloc(4);
+    tail.writeUInt32BE(crc32(body));
+    return Buffer.concat([head, body, tail]);
+}
+
+function onePixelPng(rgba) {
+    return Buffer.concat([
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        chunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0])),
+        chunk('IDAT', deflateSync(Buffer.from([0, ...rgba]))),
+        chunk('IEND', Buffer.alloc(0)),
+    ]);
+}
+
+function buildGlb(json, binary) {
+    const jsonBytes = Buffer.from(JSON.stringify(json), 'utf8');
+    const jsonChunk = Buffer.concat([jsonBytes, Buffer.alloc((4 - (jsonBytes.length % 4)) % 4, 0x20)]);
+    const binaryChunk = Buffer.concat([binary, Buffer.alloc((4 - (binary.length % 4)) % 4, 0)]);
+    const total = 12 + 8 + jsonChunk.length + (binaryChunk.length ? 8 + binaryChunk.length : 0);
+    const file = Buffer.alloc(total);
+    file.writeUInt32LE(0x46546c67, 0);
+    file.writeUInt32LE(2, 4);
+    file.writeUInt32LE(total, 8);
+    file.writeUInt32LE(jsonChunk.length, 12);
+    file.writeUInt32LE(0x4e4f534a, 16);
+    jsonChunk.copy(file, 20);
+    if (binaryChunk.length) {
+        file.writeUInt32LE(binaryChunk.length, 20 + jsonChunk.length);
+        file.writeUInt32LE(0x004e4942, 24 + jsonChunk.length);
+        binaryChunk.copy(file, 28 + jsonChunk.length);
+    }
+    return file;
+}
+
+function parseGlb(bytes) {
+    const buffer = Buffer.from(bytes);
+    const jsonLength = buffer.readUInt32LE(12);
+    const json = JSON.parse(buffer.subarray(20, 20 + jsonLength).toString('utf8'));
+    const binaryStart = 20 + jsonLength;
+    const binaryLength = binaryStart + 8 <= buffer.length ? buffer.readUInt32LE(binaryStart) : 0;
+    const binary = binaryLength ? buffer.subarray(binaryStart + 8, binaryStart + 8 + binaryLength) : Buffer.alloc(0);
+    return { buffer, json, binary };
+}
+
+function accessorFloats(glb, accessorIndex, components) {
+    const { json, binary } = parseGlb(glb);
+    const accessor = json.accessors[accessorIndex];
+    const view = json.bufferViews[accessor.bufferView];
+    const offset = (view.byteOffset ?? 0) + (accessor.byteOffset ?? 0);
+    const stride = view.byteStride ?? components * 4;
+    const values = [];
+    for (let index = 0; index < accessor.count; index += 1) {
+        for (let axis = 0; axis < components; axis += 1) {
+            values.push(binary.readFloatLE(offset + index * stride + axis * 4));
+        }
+    }
+    return values;
+}
+
+function mutateGlb(glb, mutate) {
+    const { json, binary } = parseGlb(glb);
+    mutate(json);
+    return buildGlb(json, binary);
+}
+
+function decodePng(bytes) {
+    const buffer = Buffer.from(bytes);
+    let at = 8;
+    let width = 0;
+    let height = 0;
+    const idat = [];
+    while (at + 12 <= buffer.length) {
+        const length = buffer.readUInt32BE(at);
+        const type = buffer.subarray(at + 4, at + 8).toString('latin1');
+        const data = buffer.subarray(at + 8, at + 8 + length);
+        if (type === 'IHDR') {
+            width = data.readUInt32BE(0);
+            height = data.readUInt32BE(4);
+        }
+        else if (type === 'IDAT') {
+            idat.push(data);
+        }
+        at += 12 + length;
+    }
+    const raw = inflateSync(Buffer.concat(idat));
+    const stride = width * 4;
+    const out = Buffer.alloc(height * stride);
+    for (let y = 0; y < height; y += 1) {
+        const filter = raw[y * (stride + 1)];
+        const row = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+        for (let x = 0; x < stride; x += 1) {
+            const left = x >= 4 ? out[y * stride + x - 4] : 0;
+            const up = y > 0 ? out[(y - 1) * stride + x] : 0;
+            const upperLeft = x >= 4 && y > 0 ? out[(y - 1) * stride + x - 4] : 0;
+            let value = row[x];
+            if (filter === 1) value += left;
+            else if (filter === 2) value += up;
+            else if (filter === 3) value += Math.floor((left + up) / 2);
+            else if (filter === 4) {
+                const estimate = left + up - upperLeft;
+                const pa = Math.abs(estimate - left);
+                const pb = Math.abs(estimate - up);
+                const pc = Math.abs(estimate - upperLeft);
+                value += pa <= pb && pa <= pc ? left : pb <= pc ? up : upperLeft;
+            }
+            out[y * stride + x] = value & 0xff;
+        }
+    }
+    return {
+        width,
+        height,
+        pixel(x, y) {
+            const index = (y * width + x) * 4;
+            return [out[index], out[index + 1], out[index + 2], out[index + 3]];
+        },
+    };
+}
+
+function authoredNormalGlb(turned) {
+    const positions = [
+        [-0.8, -0.8, 0], [0.8, -0.8, 0], [0.8, 0.8, 0],
+        [-0.8, -0.8, 0], [0.8, 0.8, 0], [-0.8, 0.8, 0],
+    ];
+    const normals = turned
+        ? [[0, 0, 1], [0, 0, 1], [0, 0, 1], [0.6, 0, 0.8], [0.6, 0, 0.8], [0.6, 0, 0.8]]
+        : Array.from({ length: 6 }, () => [0, 0, 1]);
+    const indices = [0, 1, 2, 3, 4, 5];
+    const positionBytes = Buffer.alloc(positions.length * 12);
+    positions.flat().forEach((value, index) => positionBytes.writeFloatLE(value, index * 4));
+    const normalBytes = Buffer.alloc(normals.length * 12);
+    normals.flat().forEach((value, index) => normalBytes.writeFloatLE(value, index * 4));
+    const indexBytes = Buffer.alloc(indices.length * 2);
+    indices.forEach((value, index) => indexBytes.writeUInt16LE(value, index * 2));
+    const binary = Buffer.concat([positionBytes, normalBytes, indexBytes]);
+    return buildGlb(
+        {
+            asset: { version: '2.0' },
+            scene: 0,
+            scenes: [{ nodes: [0] }],
+            nodes: [{ name: 'plane', mesh: 0 }],
+            meshes: [{ name: 'plane', primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2 }] }],
+            buffers: [{ byteLength: binary.length }],
+            bufferViews: [
+                { buffer: 0, byteOffset: 0, byteLength: positionBytes.length, target: 34962 },
+                { buffer: 0, byteOffset: positionBytes.length, byteLength: normalBytes.length, target: 34962 },
+                { buffer: 0, byteOffset: positionBytes.length + normalBytes.length, byteLength: indexBytes.length, target: 34963 },
+            ],
+            accessors: [
+                { bufferView: 0, componentType: 5126, count: 6, type: 'VEC3', min: [-0.8, -0.8, 0], max: [0.8, 0.8, 0] },
+                { bufferView: 1, componentType: 5126, count: 6, type: 'VEC3' },
+                { bufferView: 2, componentType: 5123, count: 6, type: 'SCALAR' },
+            ],
+        },
+        binary,
+    );
+}
+
+const orthoCamera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 2700 } };
+const shade = { ambient: 1, background: [3, 5, 7] };
+
+function exportedNormals(document) {
+    const glb = document.exportGlb();
+    const { json } = parseGlb(glb);
+    return { glb, json, normals: accessorFloats(glb, json.meshes[0].primitives[0].attributes.NORMAL, 3) };
+}
+
+test('authored GLB normals round-trip through save reopen export and drive shading', async () => {
+    const turned = await importAsset({ format: 'glb', source: authoredNormalGlb(true) });
+    const plain = await importAsset({ format: 'glb', source: authoredNormalGlb(false) });
+    assert.equal(turned.project.current().summary().counts.vertices, 4, 'shared positions merge while corner normals stay per corner');
+    const first = exportedNormals(turned.project.current());
+    for (const [index, expected] of [[0, [0, 0, 1]], [1, [0, 0, 1]], [2, [0, 0, 1]], [3, [0.6, 0, 0.8]], [4, [0.6, 0, 0.8]], [5, [0.6, 0, 0.8]]]) {
+        for (let axis = 0; axis < 3; axis += 1) {
+            assert.ok(Math.abs(first.normals[index * 3 + axis] - expected[axis]) < 1e-6, `corner ${index} normal ${first.normals.slice(index * 3, index * 3 + 3)}`);
+        }
+    }
+    const reopened = Project.open(turned.project.current().text);
+    const second = exportedNormals(reopened.current());
+    assert.deepEqual(second.normals, first.normals, 'save and cold reopen keep authored normals');
+
+    const options = { camera: orthoCamera, width: 64, height: 64, passes: ['normals', 'clay'] };
+    const plainImage = plain.project.current().render(options);
+    const turnedImage = turned.project.current().render(options);
+    assert.equal(plainImage.coveredPixels, turnedImage.coveredPixels, 'authored normals never change coverage');
+    const plainNormals = decodePng(plainImage.png('normals'));
+    const turnedNormals = decodePng(turnedImage.png('normals'));
+    assert.deepEqual(plainNormals.pixel(48, 48), turnedNormals.pixel(48, 48), 'the unmodified triangle keeps its normal');
+    assert.notDeepEqual(plainNormals.pixel(16, 16), turnedNormals.pixel(16, 16), 'the authored triangle changes its normal pixel');
+    assert.ok(turnedNormals.pixel(16, 16)[0] > plainNormals.pixel(16, 16)[0] + 50, 'the authored +X normal turns toward +X');
+    const plainClay = decodePng(plainImage.png('clay'));
+    const turnedClay = decodePng(turnedImage.png('clay'));
+    assert.deepEqual(plainClay.pixel(48, 48), turnedClay.pixel(48, 48), 'unmodified shading stays identical');
+    assert.notDeepEqual(plainClay.pixel(16, 16), turnedClay.pixel(16, 16), 'authored normals drive clay shading');
+});
+
+function templateQuad({ texture = null, reversed = false } = {}) {
+    const project = Project.create();
+    const faces = reversed ? [[0, 2, 1]] : [[0, 1, 2]];
+    const positions = [[-10, -10, 0], [10, -10, 0], [0, 10, 0]];
+    const commands = [
+        { kind: 'add-mesh', name: 'plane', positions, faces },
+        { kind: 'place', name: 'plane', definition: 0 },
+    ];
+    if (texture) {
+        commands.push(
+            { kind: 'set-uvs', definition: 0, samples: [{ face: 0, corner: 0, uv: [0, 0] }, { face: 0, corner: 1, uv: [1, 0] }, { face: 0, corner: 2, uv: [0.5, 1] }] },
+            { kind: 'texture-add', name: 'map', data: texture.toString('base64') },
+            { kind: 'texture-assign', slot: 0, texture: 0 },
+        );
+    }
+    project.edit(commands);
+    return project;
+}
+
+async function importMutated(project, mutate) {
+    const glb = Buffer.from(project.current().exportGlb());
+    const mutated = mutateGlb(glb, mutate);
+    return importAsset({ format: 'glb', source: mutated });
+}
+
+function renderMaterial(document, size = 32, verticalSize = 40) {
+    const image = document.render({
+        camera: { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize } },
+        width: size,
+        height: size,
+        passes: ['material'],
+        shade,
+    });
+    return decodePng(image.png('material'));
+}
+
+test('GLB material factors, MASK cutoffs, double-sided culling and BLEND layers render natively', async () => {
+    // Base texture times a half linear factor; then a flat half red factor.
+    const textured = templateQuad({ texture: onePixelPng([0, 255, 0, 255]) });
+    const mapped = await importMutated(textured, (json) => {
+        json.materials[0].pbrMetallicRoughness.baseColorFactor = [0, 0.5, 0, 1];
+    });
+    assert.deepEqual(renderMaterial(mapped.project.current()).pixel(16, 16), [0, 188, 0, 255], 'texture green times half factor is 188');
+    const flat = templateQuad();
+    const tinted = await importMutated(flat, (json) => {
+        json.materials[0].pbrMetallicRoughness.baseColorFactor = [0.5, 0, 0, 1];
+    });
+    assert.deepEqual(renderMaterial(tinted.project.current()).pixel(16, 16), [188, 0, 0, 255], 'untextured half red factor is 188');
+
+    // A reversed triangle is culled unless the GLB material is double sided.
+    const reversed = templateQuad({ reversed: true });
+    const culled = await importMutated(reversed, (json) => {
+        json.materials[0].pbrMetallicRoughness.baseColorFactor = [1, 0, 0, 1];
+    });
+    assert.deepEqual(renderMaterial(culled.project.current()).pixel(16, 16), [3, 5, 7, 255], 'single-sided back face shows background');
+    const doubled = await importMutated(reversed, (json) => {
+        json.materials[0].pbrMetallicRoughness.baseColorFactor = [1, 0, 0, 1];
+        json.materials[0].doubleSided = true;
+    });
+    assert.deepEqual(renderMaterial(doubled.project.current()).pixel(16, 16), [255, 0, 0, 255], 'double-sided back face shows red');
+
+    // Two planes at different depths exercise MASK and BLEND with two materials.
+    const layers = Project.create();
+    layers.edit([
+        { kind: 'add-mesh', name: 'quad', positions: [[-10, -10, 0], [10, -10, 0], [10, 10, 0], [-10, 10, 0]], faces: [[0, 1, 2, 3]] },
+        { kind: 'place', name: 'near', definition: 0, transform: { translation: [0, 0, 100] } },
+        { kind: 'place', name: 'far', definition: 0, transform: { translation: [0, 0, 0] } },
+        { kind: 'add-material', name: 'near-red', color: '#ff0000' },
+        { kind: 'add-material', name: 'far-blue', color: '#0000ff' },
+        { kind: 'override-material', object: 0, slot: 0, material: 1 },
+        { kind: 'override-material', object: 1, slot: 0, material: 2 },
+    ]);
+    const base = Buffer.from(layers.current().exportGlb());
+    const mask = (cutoff) =>
+        importMutated({ current: () => ({ exportGlb: () => base }) }, (json) => {
+            const near = json.materials.find((material) => material.name === 'near-red');
+            const far = json.materials.find((material) => material.name === 'far-blue');
+            near.alphaMode = 'MASK';
+            near.alphaCutoff = cutoff;
+            near.pbrMetallicRoughness.baseColorFactor = [1, 0, 0, 0.25];
+            far.pbrMetallicRoughness.baseColorFactor = [0, 0, 1, 1];
+        });
+    assert.deepEqual(renderMaterial((await mask(0.5)).project.current()).pixel(16, 16), [0, 0, 255, 255], 'masked near plane is discarded before depth');
+    assert.deepEqual(renderMaterial((await mask(0.2)).project.current()).pixel(16, 16), [255, 0, 0, 255], 'a higher cutoff keeps the near plane');
+    const blend = await importMutated({ current: () => ({ exportGlb: () => base }) }, (json) => {
+        const near = json.materials.find((material) => material.name === 'near-red');
+        const far = json.materials.find((material) => material.name === 'far-blue');
+        near.alphaMode = 'BLEND';
+        near.pbrMetallicRoughness.baseColorFactor = [1, 0, 0, 0.5];
+        far.pbrMetallicRoughness.baseColorFactor = [0, 0, 1, 1];
+    });
+    assert.deepEqual(renderMaterial(blend.project.current()).pixel(16, 16), [188, 0, 188, 255], 'half red blends over blue in linear space');
+});
