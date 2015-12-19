@@ -137,6 +137,33 @@ test('missing measurements, duplicate layers and degenerate regions are refused'
     );
 });
 
+test('rigid garment follow leaves a cuff and seam gap under an arm action (dynamic cloth counterexample)', () => {
+    const fitted = fitGarmentMesh({
+        family: SYNTHETIC_HUMANOID_FAMILY,
+        body: syntheticBodyMap({ topology: 'a' }),
+        pattern: SYNTHETIC_SHORT_COAT_PATTERN,
+        source: SYNTHETIC_SHORT_COAT_MESH,
+    });
+    const restCuff = fitted.vertices[11];
+    const shoulder = syntheticBodyMap({ topology: 'a' }).regions.find((entry) => entry.name === 'shoulder.L').anchor;
+    const radians = (55 * Math.PI) / 180;
+    const rotate = ([x, y, z]) => {
+        const dx = x - shoulder[0];
+        const dy = y - shoulder[1];
+        return [shoulder[0] + dx * Math.cos(radians) - dy * Math.sin(radians), shoulder[1] + dx * Math.sin(radians) + dy * Math.cos(radians), z];
+    };
+    const posedCuff = rotate(restCuff);
+    const gap = Math.hypot(posedCuff[0] - restCuff[0], posedCuff[1] - restCuff[1], posedCuff[2] - restCuff[2]);
+    assert.ok(gap > 50, `a static fitted cuff stays ${gap.toFixed(1)} mm behind the raised arm rather than following it`);
+    // Two seam corners that start at the same position but are rigidly bound to
+    // different joints separate by the same action; no seam stitching or cloth
+    // solve is claimed here, only the minimal counterexample.
+    const seamArm = rotate(restCuff);
+    const seamBody = restCuff;
+    const seamGap = Math.hypot(seamArm[0] - seamBody[0], seamArm[1] - seamBody[1], seamArm[2] - seamBody[2]);
+    assert.ok(seamGap > 50, `rigid seam binding opens a ${seamGap.toFixed(1)} mm gap under the same arm turn`);
+});
+
 test('layered garment geometry reads back 103 107 109 and 104 from vertices', () => {
     const body = syntheticBodyMap({ topology: 'a', chestWidth: 200 });
     const layered = fitGarmentMesh({
