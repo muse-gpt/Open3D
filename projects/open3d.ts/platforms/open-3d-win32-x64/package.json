@@ -6,5 +6,5 @@
     "os": ["win32"],
     "cpu": ["x64"],
     "main": "./open-3d.win32-x64.node",
-    "files": ["open-3d.win32-x64.node", "open-3d-desktop.win32-x64.node", "README.md", "License.md"]
+    "files": ["open-3d.win32-x64.node", "README.md", "License.md"]
 }
