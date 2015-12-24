@@ -30,6 +30,8 @@ assert.notEqual(guiDir, viewerDir, 'the two desktop entries keep separate pages'
 const build = native.build();
 assert.equal(typeof build.sourceRev, 'string', 'the addon answers its source revision');
 assert.equal(build.profile === 'release' || build.profile === 'debug', true, 'the addon names its profile');
+    assert.equal(typeof native[name], 'function', \`the single addon exports \${name}\`);
+}
 
 const project = Project.create();
 const { revision } = project.edit([
