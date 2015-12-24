@@ -260,10 +260,19 @@ try {
     if (Number(process.versions.node.split('.')[0]) >= 22) {
         const character = join(workspace, 'character');
         mkdirSync(character, { recursive: true });
+        copyFileSync(join(example, 'regression.ts'), join(character, 'regression.ts'));
         copyFileSync(join(example, 'index.ts'), join(character, 'index.ts'));
+        copyFileSync(join(example, 'character.model.ts'), join(character, 'character.model.ts'));
+        const showcase = spawnSync(process.execPath, ['--experimental-strip-types', 'index.ts', join(workspace,'character')], {
+            cwd: character, encoding: 'utf8', env: environment, shell: false,
+        });
+        if (showcase.status !== 0) throw new Error(showcase.stderr);
+        const model = readFileSync(join(workspace, 'character', 'character-blockout.glb'));
+        const scene = JSON.parse(model.subarray(20,20+model.readUInt32LE(12)).toString('utf8'));
+        if (!(scene.skins.length > 100 && scene.animations.length === 2)) throw new Error('Missing character rig or clips');
         copyFileSync(join(example, 'character-blockout.model.ts'), join(character, 'character-blockout.model.ts'));
         const outDir = join(workspace, 'character-out');
-        const built = spawnSync(process.execPath, ['--experimental-strip-types', 'index.ts', outDir], {
+        const built = spawnSync(process.execPath, ['--experimental-strip-types', 'regression.ts', outDir], {
             cwd: character,
             encoding: 'utf8',
             env: environment,
