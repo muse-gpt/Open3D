@@ -120,6 +120,8 @@ export interface SyntheticBodyMesh {
     readonly revision: string;
     readonly positions: Array<[number, number, number]>;
     readonly triangles: Array<[number, number, number]>;
+    /** Base iris colour of this identity; fitting never reads it. */
+    readonly eyeColor: string;
 }
 
 /**
@@ -127,13 +129,16 @@ export interface SyntheticBodyMesh {
  * B uses a profile-grid torso with a different vertex count and connectivity;
  * a third identity changes only head vertices, leaving shared garment regions.
  */
-export function syntheticBodyMesh(options: SyntheticBodyOptions & { readonly faceIdentity?: string } = {}): SyntheticBodyMesh {
+export function syntheticBodyMesh(
+    options: SyntheticBodyOptions & { readonly faceIdentity?: string; readonly eyeColor?: string } = {},
+): SyntheticBodyMesh {
     const topology = options.topology ?? 'a';
     const shoulderWidth = options.shoulderWidth ?? 300;
     const chestWidth = options.chestWidth ?? 200;
     const half = shoulderWidth / 2;
     const chest = chestWidth / 2;
     const face = options.faceIdentity === 'third' ? 1 : 0;
+    const eyeColor = options.eyeColor ?? (face === 1 ? '#2288cc' : '#666773');
     if (topology === 'a') {
         const positions: Array<[number, number, number]> = [
             [0, 190 + face * 6, 0],
@@ -157,6 +162,7 @@ export function syntheticBodyMesh(options: SyntheticBodyOptions & { readonly fac
                 [2, 4, 6],
                 [3, 7, 5],
             ],
+            eyeColor,
         };
     }
     const positions: Array<[number, number, number]> = [
@@ -187,6 +193,7 @@ export function syntheticBodyMesh(options: SyntheticBodyOptions & { readonly fac
             [3, 4, 9],
             [5, 10, 8],
         ],
+        eyeColor,
     };
 }
 

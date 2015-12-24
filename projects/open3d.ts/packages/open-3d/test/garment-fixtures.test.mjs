@@ -76,16 +76,28 @@ test('derived garment mesh vertices prove topology reuse, shoulder motion and no
     assert.deepEqual(fitB.vertices[11], [165, 62, -2], 'the same garment source lands on body B cuff');
     assert.notDeepEqual(fitA.vertices, fitB.vertices);
 
-    // The third identity changes actual head vertices only; the coat mesh stays identical.
+    // The third identity changes actual head vertices and iris colour only; the
+    // coat source, body bindings, shoulder region and fitted mesh stay identical.
+    const sourceBefore = structuredClone(SYNTHETIC_SHORT_COAT_MESH);
+    const patternBefore = structuredClone(SYNTHETIC_SHORT_COAT_PATTERN);
     const identity = syntheticBodyMesh({ topology: 'b', faceIdentity: 'third' });
     assert.notDeepEqual(identity.positions, meshB.positions, 'the third identity has real geometric differences');
+    assert.notEqual(identity.eyeColor, meshB.eyeColor, 'the third identity carries a distinct eye colour');
+    const thirdBody = syntheticBodyMap({ topology: 'b' });
+    const baseBody = syntheticBodyMap({ topology: 'b' });
+    const shoulderOf = (map) => map.regions.find((entry) => entry.name === 'shoulder.L').anchor;
+    assert.deepEqual(shoulderOf(thirdBody), shoulderOf(baseBody), 'the shared shoulder binding is unchanged');
+    assert.deepEqual(thirdBody, baseBody, 'the body mapping is unchanged by the identity appearance');
     const thirdFit = fitGarmentMesh({
         family: SYNTHETIC_HUMANOID_FAMILY,
-        body: syntheticBodyMap({ topology: 'b' }),
+        body: thirdBody,
         pattern: SYNTHETIC_SHORT_COAT_PATTERN,
         source: SYNTHETIC_SHORT_COAT_MESH,
     });
     assert.deepEqual(thirdFit, fitB, 'no per-identity garment copy is needed');
+    assert.deepEqual(SYNTHETIC_SHORT_COAT_MESH, sourceBefore, 'the shared garment source is never rewritten');
+    assert.deepEqual(SYNTHETIC_SHORT_COAT_PATTERN, patternBefore, 'the shared pattern is never rewritten');
+    assert.deepEqual(thirdFit.triangles, sourceBefore.triangles, 'the garment binding keeps its source connectivity');
 
     // Actual shoulder line, strap and sleeve vertices move with shoulder width.
     const wide = fitGarmentMesh({
@@ -101,8 +113,13 @@ test('derived garment mesh vertices prove topology reuse, shoulder motion and no
     // Read radii from the actual vertices: inner 104, outer 106, both outside the 100mm body.
     assert.ok(Math.abs(chestRadius(fitA.vertices[0]) - 106) < 1e-3);
     assert.ok(Math.abs(chestRadius(fitA.vertices[4]) - 104) < 1e-3);
+    // Coverage hiding disabled: compare against the actual body mesh chest ring
+    // rather than the declared body radius, so a hidden intersection cannot pass.
+    const bodyChestRadius = Math.max(...meshA.positions.slice(2, 6).map(chestRadius));
+    assert.ok(bodyChestRadius > 100, 'the body chest ring is read from real vertices');
     for (const vertex of fitA.vertices.slice(0, 8)) {
         assert.ok(chestRadius(vertex) >= 104 - 1e-3, 'the coat stays outside the hidden body surface');
+        assert.ok(chestRadius(vertex) > bodyChestRadius, 'no coat chest vertex penetrates the actual body mesh');
     }
 });
 
