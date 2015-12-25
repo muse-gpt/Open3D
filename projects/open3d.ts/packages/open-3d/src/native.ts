@@ -502,17 +502,25 @@ export interface WardrobeProjectVisibility {
     visible: boolean;
 }
 
+export interface WardrobeMigration {
+    record: string;
+    params: string[];
+}
+
 export interface WardrobeProjectPlan {
     target: string;
     accepted: boolean;
     status: WardrobeStatus;
     changed: boolean;
+    outcome: 'rejected' | 'unchanged' | 'params_only' | 'visibility_change';
+    candidates: string[];
     diagnostics: WardrobeDiagnostic[];
     previous: WardrobeOutfit;
     outfit: WardrobeOutfit;
     report: WardrobeReport;
     params: WardrobeProjectParam[];
     visibility: WardrobeProjectVisibility[];
+    migrations: WardrobeMigration[];
 }
 
 export interface WardrobeProjectRequest {

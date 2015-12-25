@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Project, WorkbenchSession, applyOutfit, defineModel, evaluateOutfit } from '../dist/index.js';
+import { Project, WorkbenchSession, applyOutfit, defineModel, evaluateOutfit, planProjectOutfit } from '../dist/index.js';
 
 const WardrobePart = defineModel({
     key: 'fixtures/wardrobe-part',
@@ -425,4 +425,103 @@ test('a confirmed outfit commit changes one character, survives undo and cold re
     assert.equal(failedConfirm.data.commit.undoSteps, 0);
     assert.equal(reopened.revision, beforeFailure, 'a failed wardrobe commit writes nothing');
     assert.ok(beforeBytes.equals(Buffer.from(reopened.save())), 'failed confirmation keeps saved bytes identical');
+});
+
+const openBackChange = () => emptyChange({ variants: [{ name: 'coat.sealed', value: 'coat.open-back' }] });
+
+function singleRootProject() {
+    const project = Project.create();
+    project.placeModel(WardrobeCharacter, { key: 'left' });
+    setPartVisible(project, 'left/coat.sealed', true);
+    for (const hidden of ['coat.open-back', 'wing', 'shirt', 'shirt.thick', 'strap']) {
+        setPartVisible(project, `left/${hidden}`, false);
+    }
+    return project;
+}
+
+function rejectsCode(error, code) {
+    assert.equal(error.code, code, `${error.code} !== ${code}: ${error.message}`);
+}
+
+test('C0 SDK: an omitted target is ambiguous when two qualified roots exist', () => {
+    const project = characterProject();
+    assert.throws(
+        () => planProjectOutfit(project.current().text, { target: '', catalog, change: openBackChange() }),
+        (error) => { rejectsCode(error, 'wardrobe_target_ambiguous'); return true; },
+    );
+});
+
+test('C0 SDK: a garment part path is rejected as a non-root target', () => {
+    const project = characterProject();
+    assert.throws(
+        () => planProjectOutfit(project.current().text, { target: 'left/coat.sealed', catalog, change: openBackChange() }),
+        (error) => { rejectsCode(error, 'wardrobe_target_is_part'); return true; },
+    );
+});
+
+test('C0 SDK: an explicit qualified root plans its own parts and lists both candidates', () => {
+    const project = characterProject();
+    const plan = planProjectOutfit(project.current().text, { target: 'left', catalog, change: openBackChange() });
+    assert.equal(plan.accepted, true);
+    assert.equal(plan.target, 'left');
+    assert.equal(plan.outcome, 'visibility_change');
+    assert.deepEqual(plan.candidates, ['left', 'right']);
+    assert.ok(plan.visibility.some((entry) => entry.object === 1 && entry.visible === false));
+    assert.ok(plan.visibility.some((entry) => entry.object === 2 && entry.visible === true));
+    assert.ok(!plan.visibility.some((entry) => entry.object >= 7), 'no right-instance object is touched');
+});
+
+test('C0 workbench: implicit target refuses ambiguity with zero writes; a part target refuses; explicit left commits once and one undo restores', () => {
+    const project = characterProject();
+    const session = new WorkbenchSession(project, { sessionId: 'wardrobe-c0' });
+    let id = 0;
+    const ask = (request) => session.handle({ id: ++id, sessionId: 'wardrobe-c0', ...request });
+    const revision = project.revision;
+
+    const implicit = ask({ type: 'wardrobe.preview', wardrobe: { catalog, change: openBackChange() } });
+    assert.equal(implicit.ok, false);
+    rejectsCode(implicit.error, 'wardrobe_target_ambiguous');
+    assert.equal(project.revision, revision, 'an ambiguous preview publishes nothing');
+    assert.equal(partVisible(project, 'left/coat.sealed'), true);
+    assert.equal(partVisible(project, 'right/coat.sealed'), true);
+
+    const part = ask({ type: 'wardrobe.preview', wardrobe: { target: 'left/coat.sealed', catalog, change: openBackChange() } });
+    assert.equal(part.ok, false);
+    rejectsCode(part.error, 'wardrobe_target_is_part');
+    assert.equal(project.revision, revision, 'a part-target preview publishes nothing');
+    assert.deepEqual(outfitParams(project, 'left/coat.sealed'), {}, 'no outfit parameter is written onto a part');
+
+    const preview = ask({ type: 'wardrobe.preview', baseRevision: revision, wardrobe: { target: 'left', catalog, change: openBackChange() } });
+    assert.equal(preview.ok, true, preview.error?.message);
+    assert.equal(preview.data.preview.target, 'left');
+    assert.deepEqual(preview.data.preview.candidates, ['left', 'right']);
+    const confirmed = ask({ type: 'wardrobe.confirm', token: preview.data.preview.token });
+    assert.equal(confirmed.ok, true, confirmed.error?.message);
+    assert.equal(project.revision, revision + 1);
+    assert.equal(partVisible(project, 'left/coat.sealed'), false);
+    assert.equal(partVisible(project, 'left/coat.open-back'), true);
+    assert.equal(partVisible(project, 'right/coat.sealed'), true);
+    assert.equal(partVisible(project, 'right/coat.open-back'), false);
+
+    project.undo();
+    assert.equal(project.revision, revision + 2);
+    assert.equal(partVisible(project, 'left/coat.sealed'), true);
+    assert.equal(partVisible(project, 'left/coat.open-back'), false);
+    assert.deepEqual(outfitParams(project, 'left'), {}, 'one undo restores the left instance');
+});
+
+test('C0 SDK: a single root resolves an implicit target; an explicit right root touches only the right instance', () => {
+    const single = singleRootProject();
+    const singlePlan = planProjectOutfit(single.current().text, { target: '', catalog, change: openBackChange() });
+    assert.equal(singlePlan.accepted, true);
+    assert.equal(singlePlan.target, 'left');
+    assert.deepEqual(singlePlan.candidates, ['left']);
+
+    const both = characterProject();
+    const rightPlan = planProjectOutfit(both.current().text, { target: 'right', catalog, change: openBackChange() });
+    assert.equal(rightPlan.accepted, true);
+    assert.equal(rightPlan.target, 'right');
+    assert.ok(rightPlan.visibility.some((entry) => entry.object === 8 && entry.visible === false));
+    assert.ok(rightPlan.visibility.some((entry) => entry.object === 9 && entry.visible === true));
+    assert.ok(!rightPlan.visibility.some((entry) => entry.object < 7), 'no left-instance object is touched');
 });

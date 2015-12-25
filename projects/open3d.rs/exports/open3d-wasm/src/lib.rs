@@ -884,6 +884,13 @@ struct WardrobeProjectVisibilityDto {
     visible: bool,
 }
 
+/// One preview-only cleanup hint for stray outfit parameters on a non-root record.
+#[wasm_object]
+struct WardrobeMigrationDto {
+    record: String,
+    params: Vec<String>,
+}
+
 /// One project-bound wardrobe plan answer.
 #[wasm_object]
 struct WardrobeProjectPlanDto {
@@ -891,12 +898,15 @@ struct WardrobeProjectPlanDto {
     accepted: bool,
     status: String,
     changed: bool,
+    outcome: String,
+    candidates: Vec<String>,
     diagnostics: Vec<WardrobeDiagnosticDto>,
     previous: WardrobeOutfitDto,
     outfit: WardrobeOutfitDto,
     report: WardrobeReportDto,
     params: Vec<WardrobeProjectParamDto>,
     visibility: Vec<WardrobeProjectVisibilityDto>,
+    migrations: Vec<WardrobeMigrationDto>,
 }
 
 /// One authoring command in JavaScript spelling, converted to the typed core enum.
@@ -1848,6 +1858,8 @@ fn wardrobe_project_plan(document: String, request: WardrobeProjectRequestDto) -
         accepted: plan.accepted,
         status: wardrobe_status_name(plan.status),
         changed: plan.changed,
+        outcome: plan.outcome.name().to_owned(),
+        candidates: plan.candidates,
         diagnostics: plan.diagnostics.into_iter().map(wardrobe_diagnostic_dto).collect(),
         previous: wardrobe_outfit_dto(plan.previous),
         outfit: wardrobe_outfit_dto(plan.outfit),
@@ -1861,6 +1873,11 @@ fn wardrobe_project_plan(document: String, request: WardrobeProjectRequestDto) -
             .visibility
             .into_iter()
             .map(|entry| WardrobeProjectVisibilityDto { object: entry.object, visible: entry.visible })
+            .collect(),
+        migrations: plan
+            .migrations
+            .into_iter()
+            .map(|entry| WardrobeMigrationDto { record: entry.record, params: entry.params })
             .collect(),
     })
 }

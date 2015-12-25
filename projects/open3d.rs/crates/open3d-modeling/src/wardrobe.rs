@@ -579,6 +579,43 @@ pub struct ProjectOutfitParam {
     pub text: Option<String>,
 }
 
+/// How a project-bound wardrobe plan will change the committed scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanOutcome {
+    /// The evaluated target is refused whole; nothing is published.
+    Rejected,
+    /// The accepted target equals the current outfit; no history step is made.
+    Unchanged,
+    /// Accepted, but only reserved parameters change: a locked preset or an
+    /// unworn variant may legitimately leave every part object as it was.
+    ParamsOnly,
+    /// Accepted, and at least one garment part object shows or hides.
+    VisibilityChange,
+}
+
+impl PlanOutcome {
+    /// Canonical outcome name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rejected => "rejected",
+            Self::Unchanged => "unchanged",
+            Self::ParamsOnly => "params_only",
+            Self::VisibilityChange => "visibility_change",
+        }
+    }
+}
+
+/// A preview-only migration for outfit parameters written onto a non-root
+/// record by an older build. The planner never removes these automatically.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutfitMigration {
+    /// Record that carries the stray reserved parameters.
+    pub record: String,
+    /// Reserved `$o3d/outfit.*` parameter names found on that record.
+    pub params: Vec<String>,
+}
+
 /// One object visibility change produced by a wardrobe commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectVisibility {
@@ -599,6 +636,10 @@ pub struct ProjectOutfitPlan {
     pub status: WearStatus,
     /// Whether a project transaction would change any state.
     pub changed: bool,
+    /// How the accepted plan touches the scene.
+    pub outcome: PlanOutcome,
+    /// Qualified wardrobe roots present in the project, in stable path order.
+    pub candidates: Vec<String>,
     /// Diagnostics of the evaluated target state.
     pub diagnostics: Vec<WardrobeDiagnostic>,
     /// Outfit read from the project before this change.
@@ -611,9 +652,12 @@ pub struct ProjectOutfitPlan {
     pub params: Vec<ProjectOutfitParam>,
     /// Visibility changes for garment part objects.
     pub visibility: Vec<ProjectVisibility>,
+    /// Preview-only cleanup for stray outfit parameters on non-root records.
+    pub migrations: Vec<OutfitMigration>,
 }
 
 const OUTFIT_PREFIX: &str = "$o3d/outfit.";
+const HOST_KEY: &str = "$o3d/host";
 
 fn garment_part_path(target: &str, garment: &Garment) -> String {
     let raw = garment.part.as_deref().unwrap_or(&garment.id);
@@ -623,6 +667,152 @@ fn garment_part_path(target: &str, garment: &Garment) -> String {
     else {
         format!("{target}/{raw}")
     }
+}
+
+fn garment_part_name(garment: &Garment) -> &str {
+    garment.part.as_deref().unwrap_or(&garment.id)
+}
+
+fn wardrobe_error(code: &'static str, message: String, context: Vec<(&'static str, String)>) -> Error {
+    Error { code, message, context }
+}
+
+/// Attached host path persisted on a part record, when the record carries one.
+fn record_host(record: &ModelInstanceRecord) -> Option<&str> {
+    match record.params.get(HOST_KEY) {
+        Some(ModelParamValue::Text(host)) => Some(host.as_str()),
+        _ => None,
+    }
+}
+
+fn path_parent(path: &str) -> Option<&str> {
+    path.rfind('/').map(|index| &path[..index])
+}
+
+/// One qualified wardrobe root: a root placement that owns at least one
+/// resolvable garment part declared by the catalog.
+struct RootCandidate {
+    path: String,
+}
+
+/// Lists qualified wardrobe roots from instance attachment and resolved part
+/// ownership. Identity comes from the persisted host relation and the catalog
+/// declarations; record order, names, path depth and stored outfit state are
+/// never used to recognize a root.
+fn qualified_roots(document: &MeshDocument, catalog: &Catalog) -> Vec<RootCandidate> {
+    let records: BTreeMap<&str, &ModelInstanceRecord> =
+        document.models().iter().map(|record| (record.path.as_str(), record)).collect();
+    let mut candidates = Vec::new();
+    for record in document.models() {
+        let attached = record_host(record).is_some() || path_parent(record.path.as_str()).is_some_and(|parent| records.contains_key(parent));
+        if attached {
+            continue;
+        }
+        let mut owns_part = false;
+        for garment in catalog.garments.values() {
+            let part_name = garment_part_name(garment);
+            let child_path = format!("{}/{}", record.path, part_name);
+            let Some(child) = records.get(child_path.as_str()) else {
+                continue;
+            };
+            let owned = match record_host(child) {
+                Some(host) => host == record.path,
+                None => path_parent(child.path.as_str()) == Some(record.path.as_str()),
+            };
+            if owned {
+                owns_part = true;
+            }
+        }
+        if owns_part {
+            candidates.push(RootCandidate { path: record.path.clone() });
+        }
+    }
+    candidates.sort_by(|left, right| left.path.cmp(&right.path));
+    candidates
+}
+
+/// Resolves the explicit or implicit wardrobe target to a qualified root path.
+///
+/// An empty target resolves to the sole qualified root. Missing, ambiguous,
+/// part and non-root targets are refused with a stable code and the candidate
+/// paths or owning record as context.
+fn resolve_target(document: &MeshDocument, target: &str, catalog: &Catalog) -> Result<String, Error> {
+    let roots = qualified_roots(document, catalog);
+    let candidates: Vec<String> = roots.iter().map(|root| root.path.clone()).collect();
+    let records: BTreeMap<&str, &ModelInstanceRecord> =
+        document.models().iter().map(|record| (record.path.as_str(), record)).collect();
+
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        match candidates.len() {
+            0 => Err(wardrobe_error(
+                "wardrobe_no_target",
+                "the project has no wardrobe character to dress".to_owned(),
+                Vec::new(),
+            )),
+            1 => Ok(candidates[0].clone()),
+            _ => Err(wardrobe_error(
+                "wardrobe_target_ambiguous",
+                "the wardrobe target is ambiguous; choose one candidate root".to_owned(),
+                vec![("candidates", candidates.join(", "))],
+            )),
+        }
+    }
+    else {
+        let Some(record) = records.get(trimmed) else {
+            return Err(wardrobe_error(
+                "wardrobe_target_missing",
+                format!("wardrobe target `{trimmed}` is not a model instance"),
+                vec![("model", trimmed.to_owned()), ("candidates", candidates.join(", "))],
+            ));
+        };
+        let owned = record_host(record).map_or_else(
+            || path_parent(record.path.as_str()).is_some_and(|parent| records.contains_key(parent)),
+            |host| candidates.iter().any(|root| root == host),
+        );
+        if owned {
+            let owner = record_host(record).map(|host| host.to_owned()).or_else(|| {
+                path_parent(record.path.as_str()).map(|parent| parent.to_owned())
+            });
+            return Err(wardrobe_error(
+                "wardrobe_target_is_part",
+                format!("`{trimmed}` is a garment part, not a wardrobe root"),
+                vec![("model", trimmed.to_owned()), ("owner", owner.unwrap_or_default())],
+            ));
+        }
+        if !candidates.iter().any(|root| root == trimmed) {
+            return Err(wardrobe_error(
+                "wardrobe_target_not_root",
+                format!("`{trimmed}` is not a qualified wardrobe root"),
+                vec![("model", trimmed.to_owned()), ("candidates", candidates.join(", "))],
+            ));
+        }
+        Ok(trimmed.to_owned())
+    }
+}
+
+/// Lists non-root records that still carry reserved outfit parameters written
+/// by an older build. The list is a preview-only migration hint.
+fn stray_outfit_migrations(document: &MeshDocument, catalog: &Catalog) -> Vec<OutfitMigration> {
+    let roots = qualified_roots(document, catalog);
+    let root_paths: BTreeSet<&str> = roots.iter().map(|root| root.path.as_str()).collect();
+    let mut migrations = Vec::new();
+    for record in document.models() {
+        if root_paths.contains(record.path.as_str()) {
+            continue;
+        }
+        let params: Vec<String> = record
+            .params
+            .keys()
+            .filter(|name| name.starts_with(OUTFIT_PREFIX))
+            .cloned()
+            .collect();
+        if !params.is_empty() {
+            migrations.push(OutfitMigration { record: record.path.clone(), params });
+        }
+    }
+    migrations.sort_by(|left, right| left.record.cmp(&right.record));
+    migrations
 }
 
 fn outfit_part_visible(document: &MeshDocument, record: &ModelInstanceRecord) -> bool {
@@ -722,35 +912,86 @@ fn write_outfit_params(outfit: &Outfit, report: &OutfitReport, catalog: &Catalog
     params
 }
 
+fn object_exists(document: &MeshDocument, object: u32) -> bool {
+    document.objects().iter().any(|entry| entry.id.0 == object)
+}
+
+/// Checks that every garment the change asks to wear or select as a variant
+/// resolves to a part instance with a valid object under the target root.
+/// Unworn, unrelated and unselected optional parts are not intercepted.
+fn check_requested_parts(
+    document: &MeshDocument,
+    root: &str,
+    catalog: &Catalog,
+    change: &OutfitChange,
+) -> Result<(), Error> {
+    let records: BTreeMap<&str, &ModelInstanceRecord> =
+        document.models().iter().map(|record| (record.path.as_str(), record)).collect();
+    let mut requested: Vec<&str> = change.wear.iter().map(String::as_str).collect();
+    requested.extend(change.variants.iter().map(|(_, variant)| variant.as_str()));
+    for garment_id in requested {
+        let Some(garment) = catalog.garments.get(garment_id) else {
+            continue;
+        };
+        let part_name = garment_part_name(garment);
+        let part_path = format!("{root}/{part_name}");
+        let Some(part) = records.get(part_path.as_str()) else {
+            return Err(wardrobe_error(
+                "wardrobe_part_missing",
+                format!("wardrobe garment `{garment_id}` has no part instance under `{root}`"),
+                vec![("garment", garment_id.to_owned()), ("part", part_name.to_owned()), ("model", part_path)],
+            ));
+        };
+        if part.objects.is_empty() || !part.objects.iter().all(|object| object_exists(document, *object)) {
+            return Err(wardrobe_error(
+                "wardrobe_part_empty",
+                format!("wardrobe part `{part_path}` has no valid object"),
+                vec![("garment", garment_id.to_owned()), ("model", part_path)],
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Plans one wardrobe change bound to a character model instance in the project.
 ///
-/// The current outfit is read from the target record's reserved outfit state,
-/// or inferred from the visible garment parts when the character has no saved
-/// wardrobe state yet. Refused, unchanged and pending states are classified by
-/// the same capability rules as the pure evaluator.
+/// The target root is resolved from the persisted attachment relation and the
+/// catalog declarations; an empty target resolves only when a single qualified
+/// root exists. The current outfit is read from the target record's reserved
+/// outfit state, or inferred from the visible garment parts when the character
+/// has no saved wardrobe state yet. Refused, unchanged and pending states are
+/// classified by the same capability rules as the pure evaluator.
 ///
 /// # Errors
-/// A missing target, missing catalog source or malformed state is refused whole.
+/// A missing, ambiguous, part-shaped or non-root target, or a requested garment
+/// without a resolvable part instance, is refused whole with a stable code.
 pub fn plan_project_outfit(
     document: &MeshDocument,
     target: &str,
     catalog: &Catalog,
     change: &OutfitChange,
 ) -> Result<ProjectOutfitPlan, Error> {
+    let root = resolve_target(document, target, catalog)?;
+    let candidates: Vec<String> = qualified_roots(document, catalog).iter().map(|root| root.path.clone()).collect();
+    let migrations = stray_outfit_migrations(document, catalog);
     let record = document
         .models()
         .iter()
-        .find(|record| record.path == target)
+        .find(|record| record.path == root)
         .ok_or_else(|| {
-            Error::invalid_input(format!("wardrobe target `{target}` is not a model instance"))
-                .with_context("model", target.to_owned())
+            wardrobe_error(
+                "wardrobe_target_missing",
+                format!("wardrobe target `{root}` is not a model instance"),
+                vec![("model", root.clone())],
+            )
         })?;
+    check_requested_parts(document, &root, catalog, change)?;
     let stored = record.params.keys().any(|name| name.starts_with(OUTFIT_PREFIX));
     let current = if stored {
         decode_outfit_record(record)
     }
     else {
-        infer_visible_outfit(document, target, catalog)
+        infer_visible_outfit(document, &root, catalog)
     };
     let commit = apply_outfit(&current, catalog, |outfit| {
         for item in &change.unwear {
@@ -773,6 +1014,15 @@ pub fn plan_project_outfit(
         }
     })?;
     let changed = commit.accepted && commit.undo_steps > 0;
+    let outcome = if !commit.accepted {
+        PlanOutcome::Rejected
+    }
+    else if !changed {
+        PlanOutcome::Unchanged
+    }
+    else {
+        PlanOutcome::ParamsOnly
+    };
     let mut params = Vec::new();
     let mut visibility = Vec::new();
     if changed {
@@ -782,7 +1032,7 @@ pub fn plan_project_outfit(
             document.models().iter().map(|record| (record.path.as_str(), record)).collect();
         let mut desired: BTreeMap<u32, bool> = BTreeMap::new();
         for garment in catalog.garments.values() {
-            let path = garment_part_path(target, garment);
+            let path = garment_part_path(&root, garment);
             let Some(part) = records.get(path.as_str()) else {
                 continue;
             };
@@ -802,16 +1052,199 @@ pub fn plan_project_outfit(
             }
         }
     }
+    let outcome = if outcome == PlanOutcome::ParamsOnly && !visibility.is_empty() {
+        PlanOutcome::VisibilityChange
+    }
+    else {
+        outcome
+    };
     Ok(ProjectOutfitPlan {
-        target: target.to_owned(),
+        target: root,
         accepted: commit.accepted,
         status: commit.status,
         changed,
+        outcome,
+        candidates,
         diagnostics: commit.diagnostics,
         previous: current,
         outfit: commit.outfit,
         report: commit.report,
         params,
         visibility,
+        migrations,
     })
+}
+
+#[cfg(test)]
+mod project_target_tests {
+    use super::*;
+    use geometry::Affine3;
+    use media_mesh::{Mesh, ModelInstanceRecord, ObjectId};
+
+    fn part_record(path: &str, host: &str, object: u32) -> ModelInstanceRecord {
+        let mut params = BTreeMap::new();
+        params.insert("$o3d/host".to_owned(), ModelParamValue::Text(host.to_owned()));
+        params.insert("$o3d/port".to_owned(), ModelParamValue::Text(format!("$o3d/anchor.{path}")));
+        ModelInstanceRecord {
+            key: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            path: path.to_owned(),
+            definition_key: "fixtures/part".to_owned(),
+            params,
+            ports: BTreeMap::new(),
+            objects: vec![object],
+            definitions: Vec::new(),
+        }
+    }
+
+    fn root_record(path: &str, object: u32) -> ModelInstanceRecord {
+        ModelInstanceRecord {
+            key: path.to_owned(),
+            path: path.to_owned(),
+            definition_key: "fixtures/body".to_owned(),
+            params: BTreeMap::new(),
+            ports: BTreeMap::new(),
+            objects: vec![object],
+            definitions: Vec::new(),
+        }
+    }
+
+    /// Builds a document with the given roots, each owning the three catalog parts.
+    fn fixture(roots: &[&str]) -> MeshDocument {
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("body", Mesh::boxy([10.0, 10.0, 10.0])).unwrap();
+        for root in roots {
+            let ObjectId(body) = document.add_object(&format!("{root}/body"), definition, Affine3::IDENTITY).unwrap();
+            for part in ["coat.sealed", "coat.open-back", "wing"] {
+                let ObjectId(part_object) = document
+                    .add_object(&format!("{root}/{part}/part"), definition, Affine3::IDENTITY)
+                    .unwrap();
+                document
+                    .upsert_model(part_record(&format!("{root}/{part}"), root, part_object))
+                    .unwrap();
+            }
+            document.upsert_model(root_record(root, body)).unwrap();
+        }
+        document
+    }
+
+    fn catalog() -> Catalog {
+        let mut garments = BTreeMap::new();
+        let mut sealed = Garment::new("coat.sealed", "1");
+        sealed.occupies = vec!["torso.upper".to_owned()];
+        garments.insert("coat.sealed".to_owned(), sealed);
+        let mut open_back = Garment::new("coat.open-back", "1");
+        open_back.variant_of = Some("coat.sealed".to_owned());
+        garments.insert("coat.open-back".to_owned(), open_back);
+        garments.insert("wing".to_owned(), Garment::new("wing", "1"));
+        Catalog {
+            body_capabilities: Vec::new(),
+            body_radius_mm: BTreeMap::new(),
+            garments,
+            evidence: Vec::new(),
+            interactions: Vec::new(),
+        }
+    }
+
+    fn variant_change() -> OutfitChange {
+        OutfitChange {
+            variants: vec![("coat.sealed".to_owned(), "coat.open-back".to_owned())],
+            ..OutfitChange::default()
+        }
+    }
+
+    #[test]
+    fn two_roots_are_candidates_parts_are_rejected() {
+        let document = fixture(&["left", "right"]);
+
+        let ambiguous = plan_project_outfit(&document, "", &catalog(), &variant_change()).unwrap_err();
+        assert_eq!(ambiguous.code(), "wardrobe_target_ambiguous");
+
+        let part = plan_project_outfit(&document, "left/coat.sealed", &catalog(), &variant_change()).unwrap_err();
+        assert_eq!(part.code(), "wardrobe_target_is_part");
+
+        let left = plan_project_outfit(&document, "left", &catalog(), &variant_change()).unwrap();
+        assert_eq!(left.target, "left");
+        assert_eq!(left.candidates, vec!["left".to_owned(), "right".to_owned()]);
+
+        let right = plan_project_outfit(&document, "right", &catalog(), &variant_change()).unwrap();
+        assert_eq!(right.target, "right");
+    }
+
+    #[test]
+    fn candidates_are_independent_of_record_order() {
+        // Register the right root before the left root; candidate order is still structural.
+        let document = fixture(&["right", "left"]);
+        let plan = plan_project_outfit(&document, "", &catalog(), &variant_change());
+        assert!(plan.is_err());
+        let roots: Vec<String> = document.models().iter().filter(|record| record_host(record).is_none()).map(|record| record.path.clone()).collect();
+        assert_eq!(roots, vec!["right".to_owned(), "left".to_owned()]);
+        let resolved = plan_project_outfit(&document, "left", &catalog(), &variant_change()).unwrap();
+        assert_eq!(resolved.candidates, vec!["left".to_owned(), "right".to_owned()]);
+    }
+
+    #[test]
+    fn same_name_parts_resolve_to_their_own_root() {
+        let document = fixture(&["left", "right"]);
+        let plan = plan_project_outfit(&document, "left", &catalog(), &variant_change()).unwrap();
+        let left_objects: BTreeSet<u32> = document
+            .models()
+            .iter()
+            .filter(|record| record.path == "left" || record.path.starts_with("left/"))
+            .flat_map(|record| record.objects.iter().copied())
+            .collect();
+        for entry in &plan.visibility {
+            assert!(left_objects.contains(&entry.object), "right instance object {} must not be touched", entry.object);
+        }
+    }
+
+    #[test]
+    fn unbound_old_file_has_no_qualified_root() {
+        let mut document = MeshDocument::new();
+        let definition = document.add_definition("body", Mesh::boxy([10.0, 10.0, 10.0])).unwrap();
+        let ObjectId(body) = document.add_object("man/body", definition, Affine3::IDENTITY).unwrap();
+        document.upsert_model(root_record("man", body)).unwrap();
+
+        let none = plan_project_outfit(&document, "", &catalog(), &variant_change()).unwrap_err();
+        assert_eq!(none.code(), "wardrobe_no_target");
+
+        let not_root = plan_project_outfit(&document, "man", &catalog(), &variant_change()).unwrap_err();
+        assert_eq!(not_root.code(), "wardrobe_target_not_root");
+    }
+
+    #[test]
+    fn missing_requested_part_is_refused_without_touching_optional_parts() {
+        let document = fixture(&["left", "right"]);
+        let mut catalog = catalog();
+        catalog.garments.insert("strap".to_owned(), Garment::new("strap", "1"));
+        let change = OutfitChange { wear: vec!["strap".to_owned()], ..OutfitChange::default() };
+
+        let missing = plan_project_outfit(&document, "left", &catalog, &change).unwrap_err();
+        assert_eq!(missing.code(), "wardrobe_part_missing");
+
+        // An absent garment that the change does not request is not intercepted.
+        let plan = plan_project_outfit(&document, "left", &catalog, &variant_change()).unwrap();
+        assert!(plan.accepted);
+    }
+
+    #[test]
+    fn stray_outfit_parameters_on_parts_are_preview_only_migrations() {
+        let mut document = fixture(&["left", "right"]);
+        let stray = document
+            .models()
+            .iter()
+            .find(|record| record.path == "left/wing")
+            .unwrap()
+            .clone();
+        let mut stray_params = stray.params.clone();
+        stray_params.insert("$o3d/outfit.worn.ghost".to_owned(), ModelParamValue::Number(1.0));
+        let mut stray_record = stray;
+        stray_record.params = stray_params;
+        document.upsert_model(stray_record).unwrap();
+
+        let plan = plan_project_outfit(&document, "left", &catalog(), &variant_change()).unwrap();
+        let migration = plan.migrations.iter().find(|entry| entry.record == "left/wing");
+        assert!(migration.is_some(), "the stray part is listed as a preview migration");
+        assert!(migration.unwrap().params.contains(&"$o3d/outfit.worn.ghost".to_owned()));
+        assert!(!plan.migrations.iter().any(|entry| entry.record == "left"), "the root record is never a stray migration");
+    }
 }
