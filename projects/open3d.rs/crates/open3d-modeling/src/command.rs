@@ -10,6 +10,10 @@ use geometry::Vec3;
 use open3d_types::{Bounds, Trs};
 
 use crate::doc::MeshSummary;
+pub use open3d_document::style::{
+    CornerRef, FilterMode, MaterialStyle, MaterialStylePatch, OutlinePatch, OutlineStyle, OutlineSeams, ShadingClass, TextureBinding,
+    TextureBindingPatch, TextureUsageStyle, WrapMode,
+};
 pub use media_mesh::{
     AutoWeightOptions, Axis, BoneSegment, FaceSelection, FieldBasis, FieldMask, FieldReport, GaussianField, Influence, Modifier, Morph,
     Symmetry, TextureUsage, VertexId, VertexOffset, WeightedVertex,
@@ -671,6 +675,109 @@ pub enum ModelingCommand {
         /// Interface version of the capability.
         version: u32,
     },
+    /// Applies a partial cel-shading style to a material slot.
+    SetMaterialStyle {
+        /// Material slot index.
+        slot: u16,
+        /// Partial parameters merged over the current style.
+        patch: MaterialStylePatch,
+    },
+    /// Assigns or clears a styling texture binding and its sampler settings.
+    SetTextureBinding {
+        /// Material slot index.
+        slot: u16,
+        /// Which map the binding fills.
+        usage: TextureUsageStyle,
+        /// Texture index, or `None` to clear the binding.
+        texture: Option<u16>,
+        /// Sampler fields to apply.
+        patch: TextureBindingPatch,
+    },
+    /// Applies a partial update to the global outline settings.
+    SetOutline {
+        /// Partial outline update.
+        patch: OutlinePatch,
+    },
+    /// Sets or clears one material slot's outline override.
+    SetMaterialOutline {
+        /// Material slot index.
+        slot: u16,
+        /// Partial override, or `None` to clear it.
+        patch: Option<OutlinePatch>,
+    },
+    /// Sets or clears one named face group's outline override.
+    SetGroupOutline {
+        /// Definition the group belongs to.
+        definition: u32,
+        /// Existing face group name.
+        group: String,
+        /// Partial override, or `None` to clear it.
+        patch: Option<OutlinePatch>,
+    },
+    /// Writes absolute custom normals on face corners.
+    SetCornerNormals {
+        /// Target definition.
+        definition: u32,
+        /// Corner normals to store.
+        normals: Vec<CornerNormalSample>,
+    },
+    /// Writes absolute custom normals on vertices.
+    SetVertexNormals {
+        /// Target definition.
+        definition: u32,
+        /// Vertex normals to store.
+        normals: Vec<VertexNormalSample>,
+    },
+    /// Adds a local delta to selected corner normals and normalises them.
+    OffsetNormals {
+        /// Target definition.
+        definition: u32,
+        /// Corners to adjust.
+        corners: Vec<CornerRef>,
+        /// Offset added before normalisation.
+        delta: Vec3,
+    },
+    /// Relaxes selected corner normals towards their shared-vertex neighbours.
+    RelaxNormals {
+        /// Target definition.
+        definition: u32,
+        /// Corners to relax; absent relaxes every corner.
+        corners: Option<Vec<CornerRef>>,
+        /// Smoothing iterations; defaults to one.
+        iterations: Option<u32>,
+        /// Blend towards the neighbour average; defaults to 0.5.
+        strength: Option<f32>,
+    },
+    /// Clears all custom normals of one definition.
+    ClearNormals {
+        /// Target definition.
+        definition: u32,
+    },
+    /// Validates custom normals and reports alignment with the geometry.
+    ValidateNormals {
+        /// Optional definition filter; absent checks every definition.
+        definition: Option<u32>,
+    },
+}
+
+/// One absolute corner normal in a style write.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CornerNormalSample {
+    /// Face id.
+    pub face: u32,
+    /// Corner index inside the face loop.
+    pub corner: u32,
+    /// Desired normal direction; normalised before storing.
+    pub normal: [f32; 3],
+}
+
+/// One absolute vertex normal in a style write.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VertexNormalSample {
+    /// Live vertex id.
+    pub vertex: u32,
+    /// Desired normal direction; normalised before storing.
+    pub normal: [f32; 3],
 }
 
 /// A model instance was attached to a host port.
@@ -1150,6 +1257,84 @@ pub struct AutoWeightsResult {
     /// Counts and bounds after the edit.
     pub preview: MeshSummary,
 }
+
+/// A material slot's style after a style write.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialStyleResult {
+    /// Material slot index.
+    pub slot: u16,
+    /// Effective style after the write.
+    pub style: MaterialStyle,
+}
+
+/// A texture binding after an assignment or clear.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureBindingResult {
+    /// Material slot index.
+    pub slot: u16,
+    /// Usage that changed.
+    pub usage: TextureUsageStyle,
+    /// Stored binding, or `None` when the binding was cleared.
+    pub binding: Option<TextureBinding>,
+}
+
+/// Global outline settings after an update.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineStyleResult {
+    /// Effective global outline.
+    pub style: OutlineStyle,
+}
+
+/// One material slot's unresolved outline override state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialOutlineResult {
+    /// Material slot index.
+    pub slot: u16,
+    /// Resolved outline when an override is stored, `None` when cleared.
+    pub style: Option<OutlineStyle>,
+}
+
+/// One face group's unresolved outline override state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupOutlineResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Face group name.
+    pub group: String,
+    /// Resolved outline when an override is stored, `None` when cleared.
+    pub style: Option<OutlineStyle>,
+}
+
+/// How many custom normals a write left or touched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NormalsWriteResult {
+    /// Definition id.
+    pub definition: u32,
+    /// Corners touched or stored by this command.
+    pub corners: usize,
+    /// Vertices touched or stored by this command.
+    pub vertices: usize,
+}
+
+/// Validation summary of one or every definition's custom normals.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NormalsReport {
+    /// Definition filter, or `None` when every definition was checked.
+    pub definition: Option<u32>,
+    /// Stored corner normals checked.
+    pub corners: usize,
+    /// Stored vertex normals checked.
+    pub vertices: usize,
+    /// Normals pointing against their geometric face normal.
+    pub flipped: usize,
+    /// Normals that are non-finite, degenerate or not unit length.
+    pub invalid: usize,
+    /// Entries naming a missing face, corner or vertex.
+    pub unreferenced: usize,
+    /// Mean dot product between custom and geometric normals.
+    pub mean_alignment: f32,
+}
+
 /// The typed answer of one modelling command, mirroring the command directory.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModelingResult {
@@ -1275,6 +1460,28 @@ pub enum ModelingResult {
     SetModelRoot(ModelPathResult),
     /// A model instance port capability was declared.
     SetModelPort(ModelPathResult),
+    /// A material slot's shading style changed.
+    SetMaterialStyle(MaterialStyleResult),
+    /// A styling texture binding changed.
+    SetTextureBinding(TextureBindingResult),
+    /// The global outline changed.
+    SetOutline(OutlineStyleResult),
+    /// A material outline override changed.
+    SetMaterialOutline(MaterialOutlineResult),
+    /// A face group outline override changed.
+    SetGroupOutline(GroupOutlineResult),
+    /// Corner normals were written.
+    SetCornerNormals(NormalsWriteResult),
+    /// Vertex normals were written.
+    SetVertexNormals(NormalsWriteResult),
+    /// Corner normals were offset locally.
+    OffsetNormals(NormalsWriteResult),
+    /// Corner normals were relaxed.
+    RelaxNormals(NormalsWriteResult),
+    /// Custom normals of one definition were cleared.
+    ClearNormals(NormalsWriteResult),
+    /// Custom normals were validated.
+    ValidateNormals(NormalsReport),
 }
 
 /// Canonical name of one texture map usage.

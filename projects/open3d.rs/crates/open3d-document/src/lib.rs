@@ -9,6 +9,7 @@
 pub mod change;
 pub mod doc;
 pub mod session;
+pub mod style;
 
-pub use doc::{decode_document, diff_typed, new_document, stamp_typed};
+pub use doc::{decode_document, decode_styled, diff_typed, encode_styled, new_document, stamp_typed, StyledDocument};
 pub use session::{DocumentSession, SessionCommit, Snapshot};

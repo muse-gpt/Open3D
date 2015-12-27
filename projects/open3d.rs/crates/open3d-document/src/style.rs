@@ -1,0 +1,1493 @@
+//! Open3D styling extension: shader classes, texture samplers, outlines and authored normals.
+//!
+//! The neutral mesh document owns geometry, material slots and embedded PNG
+//! bytes. This module owns the product-level styling that the Open3D renderer
+//! honours: per-material cel-shading classes and parameters, extra texture
+//! usages (mask, emission, separate roughness and metallic) with explicit
+//! sampler settings, controllable outlines and custom vertex or corner normals.
+//!
+//! Styling is persisted as one additive top-level `styling` member beside the
+//! neutral document fields, so documents without styling keep their canonical
+//! bytes and every existing reader of the neutral fields is unaffected.
+
+use std::collections::BTreeMap;
+
+use media_types::Error;
+use serde_json::{Map, Value, json};
+
+/// Canonical texture usage names understood by styling bindings.
+pub const TEXTURE_USAGES: [&str; 7] = ["base", "normal", "metallic-roughness", "mask", "emission", "roughness", "metallic"];
+
+/// How a material shades in the stylised toon pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShadingClass {
+    /// The historical neutral cel ramp (three cool bands with a small rim).
+    Classic,
+    /// Soft warm skin shading with gentle rim and light transmission.
+    Skin,
+    /// High-contrast strands with a tight highlight and stronger rim.
+    Hair,
+    /// Muted cloth shading with low specular and a hint of backlight.
+    Cloth,
+    /// Hard metallic ramp with a broad coloured highlight and strong rim.
+    Metal,
+    /// Crisp, glossy eye shading with a very tight highlight.
+    Eye,
+}
+
+impl ShadingClass {
+    /// Canonical spelling used by commands, JSON and the host API.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Skin => "skin",
+            Self::Hair => "hair",
+            Self::Cloth => "cloth",
+            Self::Metal => "metal",
+            Self::Eye => "eye",
+        }
+    }
+
+    /// Parses a canonical shading class spelling.
+    pub fn parse(name: &str) -> Result<Self, Error> {
+        Ok(match name {
+            "classic" => Self::Classic,
+            "skin" => Self::Skin,
+            "hair" => Self::Hair,
+            "cloth" => Self::Cloth,
+            "metal" => Self::Metal,
+            "eye" => Self::Eye,
+            other => {
+                return Err(Error::invalid_input(format!(
+                    "styling: unknown shading class `{other}`, expected one of classic, skin, hair, cloth, metal, eye"
+                )));
+            }
+        })
+    }
+}
+
+/// One material slot's cel-shading parameters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialStyle {
+    /// Shading class whose defaults seeded this style.
+    pub class: ShadingClass,
+    /// Ascending facing thresholds in `0..=1`; `bands.len() + 1` bands exist.
+    pub bands: Vec<f32>,
+    /// Brightness gain per band, from the shadow side to the lit side.
+    pub band_gains: Vec<f32>,
+    /// Multiplicative tint applied to every band except the brightest one.
+    pub shadow_tint: [f32; 3],
+    /// Additive rim colour.
+    pub rim_color: [f32; 3],
+    /// Rim strength, zero turns the rim off.
+    pub rim_strength: f32,
+    /// Rim falloff exponent.
+    pub rim_power: f32,
+    /// Additive specular colour.
+    pub specular_color: [f32; 3],
+    /// Specular strength, zero turns the highlight off.
+    pub specular_strength: f32,
+    /// Specular exponent, at least one.
+    pub specular_power: f32,
+    /// Additive emission colour; black adds nothing.
+    pub emission: [f32; 3],
+    /// Emission multiplier; also scales an emission map.
+    pub emission_strength: f32,
+    /// Transmitted backlight strength.
+    pub backlight: f32,
+    /// Additive backlight colour.
+    pub backlight_color: [f32; 3],
+    /// Alpha below this cutoff is discarded; zero keeps every pixel.
+    pub transparency_cutoff: f32,
+    /// Value multiplier floor for a mask texture: `floor..1` maps mask `0..1`.
+    pub mask_floor: f32,
+    /// Whether back faces stay visible with a flipped normal.
+    pub double_sided: bool,
+}
+
+impl Default for MaterialStyle {
+    fn default() -> Self {
+        Self::of(ShadingClass::Classic)
+    }
+}
+
+impl MaterialStyle {
+    /// Builds the default parameters of one shading class.
+    #[must_use]
+    pub fn of(class: ShadingClass) -> Self {
+        let mut style = Self {
+            class,
+            bands: vec![0.24, 0.6],
+            band_gains: vec![0.66, 0.84, 1.0],
+            shadow_tint: [1.0, 1.0, 1.0],
+            rim_color: [1.0, 1.0, 1.0],
+            rim_strength: 0.18,
+            rim_power: 3.0,
+            specular_color: [1.0, 1.0, 1.0],
+            specular_strength: 0.0,
+            specular_power: 16.0,
+            emission: [0.0, 0.0, 0.0],
+            emission_strength: 1.0,
+            backlight: 0.0,
+            backlight_color: [1.0, 1.0, 1.0],
+            transparency_cutoff: 0.0,
+            mask_floor: 0.25,
+            double_sided: false,
+        };
+        match class {
+            ShadingClass::Classic => {}
+            ShadingClass::Skin => {
+                style.bands = vec![0.16, 0.52];
+                style.band_gains = vec![0.74, 0.9, 1.0];
+                style.shadow_tint = [1.0, 0.86, 0.82];
+                style.rim_color = [1.0, 0.94, 0.9];
+                style.rim_strength = 0.12;
+                style.rim_power = 2.5;
+                style.specular_color = [1.0, 0.95, 0.9];
+                style.specular_strength = 0.08;
+                style.specular_power = 24.0;
+                style.backlight = 0.08;
+                style.backlight_color = [1.0, 0.55, 0.45];
+            }
+            ShadingClass::Hair => {
+                style.bands = vec![0.2, 0.58];
+                style.band_gains = vec![0.58, 0.82, 1.0];
+                style.shadow_tint = [0.84, 0.88, 1.0];
+                style.rim_color = [0.85, 0.92, 1.0];
+                style.rim_strength = 0.28;
+                style.rim_power = 2.0;
+                style.specular_strength = 0.5;
+                style.specular_power = 48.0;
+                style.backlight = 0.16;
+                style.backlight_color = [0.9, 0.8, 1.0];
+            }
+            ShadingClass::Cloth => {
+                style.bands = vec![0.24, 0.6];
+                style.band_gains = vec![0.7, 0.86, 1.0];
+                style.shadow_tint = [0.9, 0.9, 1.0];
+                style.rim_strength = 0.1;
+                style.rim_power = 2.0;
+                style.specular_strength = 0.05;
+                style.specular_power = 12.0;
+                style.backlight = 0.05;
+            }
+            ShadingClass::Metal => {
+                style.bands = vec![0.3, 0.7];
+                style.band_gains = vec![0.38, 0.62, 1.0];
+                style.shadow_tint = [0.8, 0.86, 0.96];
+                style.rim_strength = 0.42;
+                style.rim_power = 4.0;
+                style.specular_strength = 1.1;
+                style.specular_power = 64.0;
+                style.backlight = 0.0;
+            }
+            ShadingClass::Eye => {
+                style.bands = vec![0.1, 0.45];
+                style.band_gains = vec![0.55, 0.8, 1.0];
+                style.shadow_tint = [0.85, 0.9, 1.0];
+                style.rim_strength = 0.05;
+                style.rim_power = 3.0;
+                style.specular_strength = 1.4;
+                style.specular_power = 96.0;
+                style.backlight = 0.0;
+            }
+        }
+        style
+    }
+
+    /// Evaluates the ramp gain at one facing value.
+    #[must_use]
+    pub fn ramp_gain(&self, facing: f32) -> (usize, f32) {
+        for (index, threshold) in self.bands.iter().enumerate() {
+            if facing <= *threshold {
+                return (index, self.band_gains.get(index).copied().unwrap_or(1.0));
+            }
+        }
+        (self.bands.len(), self.band_gains.last().copied().unwrap_or(1.0))
+    }
+
+    /// Rejects a style that cannot shade deterministically.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.bands.len() != self.band_gains.len().saturating_sub(1) {
+            return Err(Error::invalid_input(format!(
+                "styling: {} bands need {} gains, got {}",
+                self.bands.len(),
+                self.bands.len() + 1,
+                self.band_gains.len()
+            )));
+        }
+        if self.band_gains.is_empty() {
+            return Err(Error::invalid_input("styling: a ramp needs at least one band gain"));
+        }
+        let mut previous = 0.0f32;
+        for threshold in &self.bands {
+            if !threshold.is_finite() || !(0.0..=1.0).contains(threshold) || *threshold <= previous {
+                return Err(Error::invalid_input(format!(
+                    "styling: band thresholds must be finite and strictly ascending inside 0..=1, got {threshold}"
+                )));
+            }
+            previous = *threshold;
+        }
+        if self.band_gains.iter().any(|gain| !gain.is_finite() || *gain < 0.0) {
+            return Err(Error::invalid_input("styling: band gains must be finite and non-negative"));
+        }
+        let non_negative = |values: &[f32; 3], name: &str| -> Result<(), Error> {
+            if values.iter().all(|value| value.is_finite() && *value >= 0.0) {
+                Ok(())
+            }
+            else {
+                Err(Error::invalid_input(format!("styling: {name} must be finite and non-negative")))
+            }
+        };
+        non_negative(&self.shadow_tint, "shadowTint")?;
+        non_negative(&self.rim_color, "rimColor")?;
+        non_negative(&self.specular_color, "specularColor")?;
+        non_negative(&self.emission, "emission")?;
+        non_negative(&self.backlight_color, "backlightColor")?;
+        let scalar = |value: f32, name: &str, low: f32, high: f32| -> Result<(), Error> {
+            if value.is_finite() && value >= low && (high.is_infinite() || value <= high) {
+                Ok(())
+            }
+            else {
+                Err(Error::invalid_input(format!("styling: {name} must be inside {low}..={high}, got {value}")))
+            }
+        };
+        scalar(self.rim_strength, "rimStrength", 0.0, f32::INFINITY)?;
+        scalar(self.rim_power, "rimPower", 0.0, f32::INFINITY)?;
+        scalar(self.specular_strength, "specularStrength", 0.0, f32::INFINITY)?;
+        scalar(self.specular_power, "specularPower", 1.0, 2048.0)?;
+        scalar(self.emission_strength, "emissionStrength", 0.0, f32::INFINITY)?;
+        scalar(self.backlight, "backlight", 0.0, f32::INFINITY)?;
+        scalar(self.transparency_cutoff, "transparencyCutoff", 0.0, 1.0)?;
+        scalar(self.mask_floor, "maskFloor", 0.0, 1.0)?;
+        Ok(())
+    }
+}
+
+/// Partial material style update; absent members keep the current value.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MaterialStylePatch {
+    /// Replacement shading class; present resets other absent members to the class defaults.
+    pub class: Option<ShadingClass>,
+    /// Replacement ramp thresholds.
+    pub bands: Option<Vec<f32>>,
+    /// Replacement ramp gains.
+    pub band_gains: Option<Vec<f32>>,
+    /// Replacement shadow tint.
+    pub shadow_tint: Option<[f32; 3]>,
+    /// Replacement rim colour.
+    pub rim_color: Option<[f32; 3]>,
+    /// Replacement rim strength.
+    pub rim_strength: Option<f32>,
+    /// Replacement rim exponent.
+    pub rim_power: Option<f32>,
+    /// Replacement specular colour.
+    pub specular_color: Option<[f32; 3]>,
+    /// Replacement specular strength.
+    pub specular_strength: Option<f32>,
+    /// Replacement specular exponent.
+    pub specular_power: Option<f32>,
+    /// Replacement emission colour.
+    pub emission: Option<[f32; 3]>,
+    /// Replacement emission multiplier.
+    pub emission_strength: Option<f32>,
+    /// Replacement backlight strength.
+    pub backlight: Option<f32>,
+    /// Replacement backlight colour.
+    pub backlight_color: Option<[f32; 3]>,
+    /// Replacement alpha cutoff.
+    pub transparency_cutoff: Option<f32>,
+    /// Replacement mask value floor.
+    pub mask_floor: Option<f32>,
+    /// Replacement double-sided flag.
+    pub double_sided: Option<bool>,
+}
+
+impl MaterialStylePatch {
+    /// Applies this patch over an existing style and validates the result.
+    pub fn apply(&self, existing: Option<&MaterialStyle>) -> Result<MaterialStyle, Error> {
+        let mut style = match (self.class, existing) {
+            (Some(class), _) => MaterialStyle::of(class),
+            (None, Some(current)) => current.clone(),
+            (None, None) => MaterialStyle::of(ShadingClass::Classic),
+        };
+        if let Some(bands) = &self.bands {
+            if self.band_gains.is_none() && style.band_gains.len() != bands.len() + 1 {
+                // Resample the previous ramp so changing only the thresholds
+                // keeps a monotone set of gains.
+                let old_bands = style.bands.clone();
+                let old_gains = style.band_gains.clone();
+                let mut gains = Vec::with_capacity(bands.len() + 1);
+                let mut lower = 0.0f32;
+                for threshold in bands {
+                    let mid = (lower + threshold) * 0.5;
+                    gains.push(evaluate_ramp(&old_bands, &old_gains, mid));
+                    lower = *threshold;
+                }
+                gains.push(evaluate_ramp(&old_bands, &old_gains, (lower + 1.0) * 0.5));
+                style.band_gains = gains;
+            }
+            style.bands = bands.clone();
+        }
+        if let Some(gains) = &self.band_gains {
+            style.band_gains = gains.clone();
+        }
+        if let Some(value) = self.shadow_tint {
+            style.shadow_tint = value;
+        }
+        if let Some(value) = self.rim_color {
+            style.rim_color = value;
+        }
+        if let Some(value) = self.rim_strength {
+            style.rim_strength = value;
+        }
+        if let Some(value) = self.rim_power {
+            style.rim_power = value;
+        }
+        if let Some(value) = self.specular_color {
+            style.specular_color = value;
+        }
+        if let Some(value) = self.specular_strength {
+            style.specular_strength = value;
+        }
+        if let Some(value) = self.specular_power {
+            style.specular_power = value;
+        }
+        if let Some(value) = self.emission {
+            style.emission = value;
+        }
+        if let Some(value) = self.emission_strength {
+            style.emission_strength = value;
+        }
+        if let Some(value) = self.backlight {
+            style.backlight = value;
+        }
+        if let Some(value) = self.backlight_color {
+            style.backlight_color = value;
+        }
+        if let Some(value) = self.transparency_cutoff {
+            style.transparency_cutoff = value;
+        }
+        if let Some(value) = self.mask_floor {
+            style.mask_floor = value;
+        }
+        if let Some(value) = self.double_sided {
+            style.double_sided = value;
+        }
+        style.validate()?;
+        Ok(style)
+    }
+}
+
+fn evaluate_ramp(bands: &[f32], gains: &[f32], facing: f32) -> f32 {
+    for (index, threshold) in bands.iter().enumerate() {
+        if facing <= *threshold {
+            return gains.get(index).copied().unwrap_or(1.0);
+        }
+    }
+    gains.last().copied().unwrap_or(1.0)
+}
+
+/// Texture usage a styling binding names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TextureUsageStyle {
+    /// Base colour map; mirrors the neutral slot's base texture.
+    Base,
+    /// Tangent-space normal map; mirrors the neutral normal texture.
+    Normal,
+    /// Packed metallic-roughness map; mirrors the neutral slot texture.
+    MetallicRoughness,
+    /// Local value control mask.
+    Mask,
+    /// Additive emission map.
+    Emission,
+    /// Scalar roughness map.
+    Roughness,
+    /// Scalar metallic map.
+    Metallic,
+}
+
+impl TextureUsageStyle {
+    /// Canonical spelling used by commands, JSON and the host API.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Base => "base",
+            Self::Normal => "normal",
+            Self::MetallicRoughness => "metallic-roughness",
+            Self::Mask => "mask",
+            Self::Emission => "emission",
+            Self::Roughness => "roughness",
+            Self::Metallic => "metallic",
+        }
+    }
+
+    /// Parses a canonical usage name.
+    pub fn parse(name: &str) -> Result<Self, Error> {
+        Ok(match name {
+            "base" => Self::Base,
+            "normal" => Self::Normal,
+            "metallic-roughness" => Self::MetallicRoughness,
+            "mask" => Self::Mask,
+            "emission" => Self::Emission,
+            "roughness" => Self::Roughness,
+            "metallic" => Self::Metallic,
+            other => {
+                return Err(Error::invalid_input(format!(
+                    "styling: unknown texture usage `{other}`, expected one of {}",
+                    TEXTURE_USAGES.join(", ")
+                )));
+            }
+        })
+    }
+}
+
+/// How a sampler treats coordinates outside `0..=1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrapMode {
+    /// Repeat the image every unit.
+    Repeat,
+    /// Clamp to the edge texel.
+    Clamp,
+    /// Mirror across every integer boundary.
+    Mirror,
+}
+
+impl WrapMode {
+    /// Canonical spelling.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Repeat => "repeat",
+            Self::Clamp => "clamp",
+            Self::Mirror => "mirror",
+        }
+    }
+
+    /// Parses a canonical wrap name.
+    pub fn parse(name: &str) -> Result<Self, Error> {
+        Ok(match name {
+            "repeat" => Self::Repeat,
+            "clamp" => Self::Clamp,
+            "mirror" => Self::Mirror,
+            other => return Err(Error::invalid_input(format!("styling: unknown wrap mode `{other}`, expected repeat, clamp or mirror"))),
+        })
+    }
+}
+
+/// How a sampler filters between texels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterMode {
+    /// Take the nearest texel.
+    Nearest,
+    /// Blend the four nearest texels.
+    Linear,
+}
+
+impl FilterMode {
+    /// Canonical spelling.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nearest => "nearest",
+            Self::Linear => "linear",
+        }
+    }
+
+    /// Parses a canonical filter name.
+    pub fn parse(name: &str) -> Result<Self, Error> {
+        Ok(match name {
+            "nearest" => Self::Nearest,
+            "linear" => Self::Linear,
+            other => return Err(Error::invalid_input(format!("styling: unknown filter `{other}`, expected nearest or linear"))),
+        })
+    }
+}
+
+/// One texture slot's assignment plus sampler settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureBinding {
+    /// Index into the neutral document's embedded textures.
+    pub texture: u16,
+    /// Horizontal wrap.
+    pub wrap_u: WrapMode,
+    /// Vertical wrap.
+    pub wrap_v: WrapMode,
+    /// Magnification filter.
+    pub filter: FilterMode,
+    /// Channel a scalar usage reads; absent uses the usage default.
+    pub channel: Option<char>,
+}
+
+/// Partial sampler update accompanying a texture binding assignment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextureBindingPatch {
+    /// Replacement horizontal wrap.
+    pub wrap_u: Option<WrapMode>,
+    /// Replacement vertical wrap.
+    pub wrap_v: Option<WrapMode>,
+    /// Replacement filter.
+    pub filter: Option<FilterMode>,
+    /// Replacement scalar channel.
+    pub channel: Option<char>,
+}
+
+impl TextureBindingPatch {
+    /// Merges this patch into an existing binding or fresh defaults.
+    pub fn apply(&self, texture: u16, existing: Option<&TextureBinding>) -> Result<TextureBinding, Error> {
+        let mut binding = existing
+            .filter(|binding| binding.texture == texture)
+            .cloned()
+            .unwrap_or(TextureBinding { texture, wrap_u: WrapMode::Repeat, wrap_v: WrapMode::Repeat, filter: FilterMode::Linear, channel: None });
+        binding.texture = texture;
+        if let Some(value) = self.wrap_u {
+            binding.wrap_u = value;
+        }
+        if let Some(value) = self.wrap_v {
+            binding.wrap_v = value;
+        }
+        if let Some(value) = self.filter {
+            binding.filter = value;
+        }
+        if let Some(value) = self.channel {
+            if !matches!(value, 'r' | 'g' | 'b' | 'a') {
+                return Err(Error::invalid_input(format!("styling: channel must be r, g, b or a, got `{value}`")));
+            }
+            binding.channel = Some(value);
+        }
+        Ok(binding)
+    }
+}
+
+/// Which boundaries the outline pass inks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutlineSeams {
+    /// Only the outer silhouette and depth discontinuities.
+    Silhouette,
+    /// Object boundaries (the historical toon outline) and silhouettes.
+    Objects,
+    /// Object and material-slot boundaries.
+    Materials,
+    /// Object, material and named face-group boundaries.
+    Groups,
+}
+
+impl OutlineSeams {
+    /// Canonical spelling.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Silhouette => "silhouette",
+            Self::Objects => "objects",
+            Self::Materials => "materials",
+            Self::Groups => "groups",
+        }
+    }
+
+    /// Parses a canonical seams name.
+    pub fn parse(name: &str) -> Result<Self, Error> {
+        Ok(match name {
+            "silhouette" => Self::Silhouette,
+            "objects" => Self::Objects,
+            "materials" => Self::Materials,
+            "groups" => Self::Groups,
+            other => {
+                return Err(Error::invalid_input(format!(
+                    "styling: unknown outline seams `{other}`, expected silhouette, objects, materials or groups"
+                )));
+            }
+        })
+    }
+}
+
+/// Global outline settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineStyle {
+    /// Whether outlines are drawn at all.
+    pub enabled: bool,
+    /// Ink colour as display bytes.
+    pub color: [u8; 3],
+    /// Stroke width in pixels at the reference distance.
+    pub width: f32,
+    /// Exponential distance scaling; zero keeps the width constant.
+    pub distance_scale: f32,
+    /// View distance where the stroke keeps its authored width, in millimetres.
+    pub reference_distance: f32,
+    /// Which boundaries produce ink.
+    pub seams: OutlineSeams,
+    /// Nearest view distance that draws ink, in millimetres.
+    pub min_depth: Option<f32>,
+    /// Farthest view distance that draws ink, in millimetres.
+    pub max_depth: Option<f32>,
+}
+
+impl Default for OutlineStyle {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            color: [26, 28, 34],
+            width: 1.0,
+            distance_scale: 0.0,
+            reference_distance: 1000.0,
+            seams: OutlineSeams::Objects,
+            min_depth: None,
+            max_depth: None,
+        }
+    }
+}
+
+impl OutlineStyle {
+    /// Rejects settings that cannot draw deterministically.
+    pub fn validate(&self) -> Result<(), Error> {
+        if !self.width.is_finite() || self.width < 0.0 || self.width > 16.0 {
+            return Err(Error::invalid_input(format!("styling: outline width must be inside 0..=16 pixels, got {}", self.width)));
+        }
+        if !self.distance_scale.is_finite() || self.distance_scale < 0.0 || self.distance_scale > 4.0 {
+            return Err(Error::invalid_input(format!("styling: outline distanceScale must be inside 0..=4, got {}", self.distance_scale)));
+        }
+        if !self.reference_distance.is_finite() || self.reference_distance <= 0.0 {
+            return Err(Error::invalid_input(format!(
+                "styling: outline referenceDistance must be positive, got {}",
+                self.reference_distance
+            )));
+        }
+        for (name, value) in [("minDepth", self.min_depth), ("maxDepth", self.max_depth)] {
+            if let Some(depth) = value
+                && (!depth.is_finite() || depth < 0.0)
+            {
+                return Err(Error::invalid_input(format!("styling: outline {name} must be finite and non-negative, got {depth}")));
+            }
+        }
+        if let (Some(min), Some(max)) = (self.min_depth, self.max_depth)
+            && max < min
+        {
+            return Err(Error::invalid_input(format!("styling: outline maxDepth {max} is below minDepth {min}")));
+        }
+        Ok(())
+    }
+}
+
+/// Partial outline update; absent members keep the current value.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutlinePatch {
+    /// Replacement enabled flag.
+    pub enabled: Option<bool>,
+    /// Replacement ink colour.
+    pub color: Option<[u8; 3]>,
+    /// Replacement stroke width.
+    pub width: Option<f32>,
+    /// Replacement distance scaling.
+    pub distance_scale: Option<f32>,
+    /// Replacement reference distance.
+    pub reference_distance: Option<f32>,
+    /// Replacement boundary mode.
+    pub seams: Option<OutlineSeams>,
+    /// Replacement nearest visible distance; present clears a previous range end.
+    pub min_depth: Option<Option<f32>>,
+    /// Replacement farthest visible distance.
+    pub max_depth: Option<Option<f32>>,
+}
+
+impl OutlinePatch {
+    /// Applies this patch over a base outline style and validates the result.
+    pub fn apply(&self, base: &OutlineStyle) -> Result<OutlineStyle, Error> {
+        let mut style = base.clone();
+        if let Some(value) = self.enabled {
+            style.enabled = value;
+        }
+        if let Some(value) = self.color {
+            style.color = value;
+        }
+        if let Some(value) = self.width {
+            style.width = value;
+        }
+        if let Some(value) = self.distance_scale {
+            style.distance_scale = value;
+        }
+        if let Some(value) = self.reference_distance {
+            style.reference_distance = value;
+        }
+        if let Some(value) = self.seams {
+            style.seams = value;
+        }
+        if let Some(value) = self.min_depth {
+            style.min_depth = value;
+        }
+        if let Some(value) = self.max_depth {
+            style.max_depth = value;
+        }
+        style.validate()?;
+        Ok(style)
+    }
+}
+
+/// One named face group's outline override.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupOutline {
+    /// Definition the face group belongs to.
+    pub definition: u32,
+    /// Face group name.
+    pub group: String,
+    /// Partial override applied over the material and global outline.
+    pub style: OutlinePatch,
+}
+
+/// One face corner reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CornerRef {
+    /// Face id.
+    pub face: u32,
+    /// Corner index inside the face loop.
+    pub corner: u32,
+}
+
+/// Authored normals of one definition, in local space.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DefinitionNormals {
+    /// Per-corner normals keyed by `(face id, corner index)`.
+    pub corners: BTreeMap<(u32, u32), [f32; 3]>,
+    /// Per-vertex normals keyed by vertex id; corners without their own override use these.
+    pub vertices: BTreeMap<u32, [f32; 3]>,
+}
+
+/// All Open3D styling extension data of one document.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Styling {
+    /// Per-material styles keyed by slot index.
+    pub materials: BTreeMap<u16, MaterialStyle>,
+    /// Per-material texture bindings keyed by slot, then canonical usage name.
+    pub bindings: BTreeMap<u16, BTreeMap<String, TextureBinding>>,
+    /// Global outline settings; absent means the default outline.
+    pub outline: Option<OutlineStyle>,
+    /// Per-material outline overrides.
+    pub material_outlines: BTreeMap<u16, OutlinePatch>,
+    /// Per-face-group outline overrides, in assignment order.
+    pub group_outlines: Vec<GroupOutline>,
+    /// Authored normals keyed by definition id.
+    pub normals: BTreeMap<u32, DefinitionNormals>,
+}
+
+impl Styling {
+    /// Whether this document carries no styling at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.materials.is_empty()
+            && self.bindings.is_empty()
+            && self.outline.is_none()
+            && self.material_outlines.is_empty()
+            && self.group_outlines.is_empty()
+            && self.normals.is_empty()
+    }
+
+    /// Whether any definition carries authored normals.
+    #[must_use]
+    pub fn has_custom_normals(&self) -> bool {
+        self.normals.values().any(|normals| !normals.corners.is_empty() || !normals.vertices.is_empty())
+    }
+
+    /// The style of one slot, falling back to the neutral classic ramp.
+    #[must_use]
+    pub fn style_for(&self, slot: u16) -> MaterialStyle {
+        self.materials.get(&slot).cloned().unwrap_or_default()
+    }
+
+    /// The global outline, falling back to the default.
+    #[must_use]
+    pub fn outline_style(&self) -> OutlineStyle {
+        self.outline.clone().unwrap_or_default()
+    }
+
+    /// Resolves the effective outline of one material slot.
+    pub fn resolved_material_outline(&self, slot: u16) -> Result<Option<OutlineStyle>, Error> {
+        let Some(patch) = self.material_outlines.get(&slot)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(patch.apply(&self.outline_style())?))
+    }
+
+    /// Resolves the effective outline of one face group.
+    pub fn resolved_group_outline(&self, definition: u32, group: &str) -> Result<Option<OutlineStyle>, Error> {
+        let Some(entry) = self.group_outlines.iter().find(|entry| entry.definition == definition && entry.group == group)
+        else {
+            return Ok(None);
+        };
+        // A group override layers over whichever material it lands on at render
+        // time; here it layers over the global outline as its standalone view.
+        Ok(Some(entry.style.apply(&self.outline_style())?))
+    }
+
+    /// Applies a material style patch to one slot.
+    pub fn apply_material_style(&mut self, slot: u16, patch: &MaterialStylePatch) -> Result<MaterialStyle, Error> {
+        let style = patch.apply(self.materials.get(&slot))?;
+        self.materials.insert(slot, style.clone());
+        Ok(style)
+    }
+
+    /// Assigns or clears a texture binding and its sampler settings.
+    pub fn apply_texture_binding(
+        &mut self,
+        slot: u16,
+        usage: TextureUsageStyle,
+        texture: Option<u16>,
+        patch: &TextureBindingPatch,
+    ) -> Result<Option<TextureBinding>, Error> {
+        let usage_name = usage.name();
+        match texture {
+            None => {
+                if let Some(entry) = self.bindings.get_mut(&slot) {
+                    entry.remove(usage_name);
+                    if entry.is_empty() {
+                        self.bindings.remove(&slot);
+                    }
+                }
+                Ok(None)
+            }
+            Some(index) => {
+                let existing = self.bindings.get(&slot).and_then(|entry| entry.get(usage_name));
+                let binding = patch.apply(index, existing)?;
+                self.bindings.entry(slot).or_default().insert(usage_name.to_owned(), binding.clone());
+                Ok(Some(binding))
+            }
+        }
+    }
+
+    /// Looks up one stored texture binding.
+    #[must_use]
+    pub fn binding(&self, slot: u16, usage: TextureUsageStyle) -> Option<&TextureBinding> {
+        self.bindings.get(&slot)?.get(usage.name())
+    }
+
+    /// Applies a global outline patch.
+    pub fn apply_outline(&mut self, patch: &OutlinePatch) -> Result<OutlineStyle, Error> {
+        let style = patch.apply(&self.outline_style())?;
+        self.outline = Some(style.clone());
+        Ok(style)
+    }
+
+    /// Sets or clears a material outline override.
+    pub fn apply_material_outline(&mut self, slot: u16, patch: Option<&OutlinePatch>) -> Result<Option<OutlineStyle>, Error> {
+        match patch {
+            None => {
+                self.material_outlines.remove(&slot);
+                Ok(None)
+            }
+            Some(patch) => {
+                let resolved = patch.apply(&self.outline_style())?;
+                self.material_outlines.insert(slot, patch.clone());
+                Ok(Some(resolved))
+            }
+        }
+    }
+
+    /// Sets or clears a face-group outline override.
+    pub fn apply_group_outline(
+        &mut self,
+        definition: u32,
+        group: &str,
+        patch: Option<&OutlinePatch>,
+    ) -> Result<Option<OutlineStyle>, Error> {
+        self.group_outlines.retain(|entry| !(entry.definition == definition && entry.group == group));
+        match patch {
+            None => Ok(None),
+            Some(patch) => {
+                let resolved = patch.apply(&self.outline_style())?;
+                self.group_outlines.push(GroupOutline { definition, group: group.to_owned(), style: patch.clone() });
+                Ok(Some(resolved))
+            }
+        }
+    }
+
+    /// Encodes styling as a JSON value.
+    #[must_use]
+    pub fn to_json_value(&self) -> Value {
+        let mut root = Map::new();
+        if !self.materials.is_empty() {
+            let mut materials = Map::new();
+            for (slot, style) in &self.materials {
+                materials.insert(slot.to_string(), material_style_to_json(style));
+            }
+            root.insert("materials".into(), Value::Object(materials));
+        }
+        if !self.bindings.is_empty() {
+            let mut bindings = Map::new();
+            for (slot, usages) in &self.bindings {
+                let mut entry = Map::new();
+                for (usage, binding) in usages {
+                    entry.insert(usage.clone(), texture_binding_to_json(binding));
+                }
+                bindings.insert(slot.to_string(), Value::Object(entry));
+            }
+            root.insert("bindings".into(), Value::Object(bindings));
+        }
+        if let Some(outline) = &self.outline {
+            root.insert("outline".into(), outline_style_to_json(outline));
+        }
+        if !self.material_outlines.is_empty() {
+            let mut overrides = Map::new();
+            for (slot, patch) in &self.material_outlines {
+                overrides.insert(slot.to_string(), outline_patch_to_json(patch));
+            }
+            root.insert("materialOutlines".into(), Value::Object(overrides));
+        }
+        if !self.group_outlines.is_empty() {
+            let entries = self
+                .group_outlines
+                .iter()
+                .map(|entry| {
+                    let mut object = Map::new();
+                    object.insert("definition".into(), Value::from(entry.definition));
+                    object.insert("group".into(), Value::String(entry.group.clone()));
+                    object.insert("style".into(), outline_patch_to_json(&entry.style));
+                    Value::Object(object)
+                })
+                .collect();
+            root.insert("groupOutlines".into(), Value::Array(entries));
+        }
+        if !self.normals.is_empty() {
+            let mut definitions = Map::new();
+            for (definition, normals) in &self.normals {
+                definitions.insert(definition.to_string(), definition_normals_to_json(normals));
+            }
+            root.insert("normals".into(), Value::Object(definitions));
+        }
+        Value::Object(root)
+    }
+
+    /// Encodes styling as compact canonical JSON text.
+    pub fn to_json_text(&self) -> Result<String, Error> {
+        serde_json::to_string(&self.to_json_value()).map_err(|error| Error::invalid_input(format!("styling json: {error}")))
+    }
+
+    /// Decodes styling from the persisted `styling` member.
+    pub fn from_json_value(value: &Value) -> Result<Self, Error> {
+        let object = value.as_object().ok_or_else(|| Error::invalid_input("styling: expected an object"))?;
+        let mut styling = Self::default();
+        if let Some(materials) = object.get("materials") {
+            for (slot, entry) in expect_object(materials, "styling.materials")? {
+                let slot = parse_slot(slot)?;
+                let style = material_style_from_json(entry)?;
+                style.validate()?;
+                styling.materials.insert(slot, style);
+            }
+        }
+        if let Some(bindings) = object.get("bindings") {
+            for (slot, entry) in expect_object(bindings, "styling.bindings")? {
+                let slot = parse_slot(slot)?;
+                let mut usages = BTreeMap::new();
+                for (usage, binding) in expect_object(entry, "styling.bindings.slot")? {
+                    TextureUsageStyle::parse(usage)?;
+                    usages.insert(usage.clone(), texture_binding_from_json(binding)?);
+                }
+                if !usages.is_empty() {
+                    styling.bindings.insert(slot, usages);
+                }
+            }
+        }
+        if let Some(outline) = object.get("outline") {
+            let style = outline_style_from_json(outline)?;
+            style.validate()?;
+            styling.outline = Some(style);
+        }
+        if let Some(overrides) = object.get("materialOutlines") {
+            for (slot, entry) in expect_object(overrides, "styling.materialOutlines")? {
+                let slot = parse_slot(slot)?;
+                let patch = outline_patch_from_json(entry)?;
+                patch.apply(&styling.outline_style())?;
+                styling.material_outlines.insert(slot, patch);
+            }
+        }
+        if let Some(entries) = object.get("groupOutlines") {
+            let array = entries.as_array().ok_or_else(|| Error::invalid_input("styling.groupOutlines: expected an array"))?;
+            for entry in array {
+                let fields = entry.as_object().ok_or_else(|| Error::invalid_input("styling.groupOutlines: expected objects"))?;
+                let definition = fields
+                    .get("definition")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or_else(|| Error::invalid_input("styling.groupOutlines: missing definition"))?;
+                let group = fields
+                    .get("group")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::invalid_input("styling.groupOutlines: missing group"))?
+                    .to_owned();
+                let patch = outline_patch_from_json(fields.get("style").unwrap_or(&Value::Null))?;
+                patch.apply(&styling.outline_style())?;
+                styling.group_outlines.push(GroupOutline { definition, group, style: patch });
+            }
+        }
+        if let Some(normals) = object.get("normals") {
+            for (definition, entry) in expect_object(normals, "styling.normals")? {
+                let definition = parse_definition(definition)?;
+                styling.normals.insert(definition, definition_normals_from_json(entry)?);
+            }
+        }
+        Ok(styling)
+    }
+}
+
+fn expect_object<'a>(value: &'a Value, what: &str) -> Result<&'a Map<String, Value>, Error> {
+    value.as_object().ok_or_else(|| Error::invalid_input(format!("{what}: expected an object")))
+}
+
+fn parse_slot(text: &str) -> Result<u16, Error> {
+    text.parse::<u16>().map_err(|_| Error::invalid_input(format!("styling: invalid material slot `{text}`")))
+}
+
+fn parse_definition(text: &str) -> Result<u32, Error> {
+    text.parse::<u32>().map_err(|_| Error::invalid_input(format!("styling: invalid definition id `{text}`")))
+}
+
+fn number(value: &Value, what: &str) -> Result<f32, Error> {
+    let number = value.as_f64().ok_or_else(|| Error::invalid_input(format!("styling: {what} must be a number")))?;
+    let float = number as f32;
+    if !float.is_finite() {
+        return Err(Error::invalid_input(format!("styling: {what} must be finite")));
+    }
+    Ok(float)
+}
+
+fn optional_number(object: &Map<String, Value>, key: &str, default: f32, what: &str) -> Result<f32, Error> {
+    match object.get(key) {
+        Some(value) if !value.is_null() => number(value, what),
+        _ => Ok(default),
+    }
+}
+
+fn numbers<const N: usize>(value: &Value, what: &str) -> Result<[f32; N], Error> {
+    let array = value.as_array().ok_or_else(|| Error::invalid_input(format!("styling: {what} must be an array of {N} numbers")))?;
+    if array.len() != N {
+        return Err(Error::invalid_input(format!("styling: {what} must have {N} entries, got {}", array.len())));
+    }
+    let mut out = [0.0f32; N];
+    for (index, entry) in array.iter().enumerate() {
+        out[index] = number(entry, what)?;
+    }
+    Ok(out)
+}
+
+fn float_numbers(value: &Value, what: &str) -> Result<Vec<f32>, Error> {
+    let array = value.as_array().ok_or_else(|| Error::invalid_input(format!("styling: {what} must be an array of numbers")))?;
+    array.iter().map(|entry| number(entry, what)).collect()
+}
+
+fn optional_numbers<const N: usize>(object: &Map<String, Value>, key: &str, what: &str) -> Result<Option<[f32; N]>, Error> {
+    match object.get(key) {
+        Some(value) if !value.is_null() => numbers::<N>(value, what).map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn optional_floats(object: &Map<String, Value>, key: &str, what: &str) -> Result<Option<Vec<f32>>, Error> {
+    match object.get(key) {
+        Some(value) if !value.is_null() => float_numbers(value, what).map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn color_bytes(value: &Value, what: &str) -> Result<[u8; 3], Error> {
+    let array = value.as_array().ok_or_else(|| Error::invalid_input(format!("styling: {what} must be three bytes")))?;
+    if array.len() != 3 {
+        return Err(Error::invalid_input(format!("styling: {what} must have three entries")));
+    }
+    let mut out = [0u8; 3];
+    for (index, entry) in array.iter().enumerate() {
+        let byte = entry.as_u64().and_then(|value| u8::try_from(value).ok()).ok_or_else(|| {
+            Error::invalid_input(format!("styling: {what} must be bytes inside 0..=255"))
+        })?;
+        out[index] = byte;
+    }
+    Ok(out)
+}
+
+fn float_array<const N: usize>(values: [f32; N]) -> Value {
+    Value::Array(values.iter().map(|value| json!(*value)).collect())
+}
+
+fn float_vec(values: &[f32]) -> Value {
+    Value::Array(values.iter().map(|value| json!(*value)).collect())
+}
+
+fn bytes_array(values: [u8; 3]) -> Value {
+    Value::Array(values.iter().map(|value| json!(*value)).collect())
+}
+
+fn material_style_to_json(style: &MaterialStyle) -> Value {
+    let mut object = Map::new();
+    object.insert("class".into(), Value::String(style.class.name().to_owned()));
+    object.insert("bands".into(), float_vec(&style.bands));
+    object.insert("bandGains".into(), float_vec(&style.band_gains));
+    object.insert("shadowTint".into(), float_array(style.shadow_tint));
+    object.insert("rimColor".into(), float_array(style.rim_color));
+    object.insert("rimStrength".into(), json!(style.rim_strength));
+    object.insert("rimPower".into(), json!(style.rim_power));
+    object.insert("specularColor".into(), float_array(style.specular_color));
+    object.insert("specularStrength".into(), json!(style.specular_strength));
+    object.insert("specularPower".into(), json!(style.specular_power));
+    object.insert("emission".into(), float_array(style.emission));
+    object.insert("emissionStrength".into(), json!(style.emission_strength));
+    object.insert("backlight".into(), json!(style.backlight));
+    object.insert("backlightColor".into(), float_array(style.backlight_color));
+    object.insert("transparencyCutoff".into(), json!(style.transparency_cutoff));
+    object.insert("maskFloor".into(), json!(style.mask_floor));
+    object.insert("doubleSided".into(), Value::Bool(style.double_sided));
+    Value::Object(object)
+}
+
+fn material_style_from_json(value: &Value) -> Result<MaterialStyle, Error> {
+    let object = expect_object(value, "styling.materials.slot")?;
+    let class = match object.get("class") {
+        Some(Value::String(name)) => ShadingClass::parse(name)?,
+        Some(_) => return Err(Error::invalid_input("styling: shading class must be a string")),
+        None => ShadingClass::Classic,
+    };
+    let defaults = MaterialStyle::of(class);
+    let style = MaterialStyle {
+        class,
+        bands: optional_floats(object, "bands", "bands")?.unwrap_or(defaults.bands),
+        band_gains: optional_floats(object, "bandGains", "bandGains")?.unwrap_or(defaults.band_gains),
+        shadow_tint: optional_numbers::<3>(object, "shadowTint", "shadowTint")?.unwrap_or(defaults.shadow_tint),
+        rim_color: optional_numbers::<3>(object, "rimColor", "rimColor")?.unwrap_or(defaults.rim_color),
+        rim_strength: optional_number(object, "rimStrength", defaults.rim_strength, "rimStrength")?,
+        rim_power: optional_number(object, "rimPower", defaults.rim_power, "rimPower")?,
+        specular_color: optional_numbers::<3>(object, "specularColor", "specularColor")?.unwrap_or(defaults.specular_color),
+        specular_strength: optional_number(object, "specularStrength", defaults.specular_strength, "specularStrength")?,
+        specular_power: optional_number(object, "specularPower", defaults.specular_power, "specularPower")?,
+        emission: optional_numbers::<3>(object, "emission", "emission")?.unwrap_or(defaults.emission),
+        emission_strength: optional_number(object, "emissionStrength", defaults.emission_strength, "emissionStrength")?,
+        backlight: optional_number(object, "backlight", defaults.backlight, "backlight")?,
+        backlight_color: optional_numbers::<3>(object, "backlightColor", "backlightColor")?.unwrap_or(defaults.backlight_color),
+        transparency_cutoff: optional_number(object, "transparencyCutoff", defaults.transparency_cutoff, "transparencyCutoff")?,
+        mask_floor: optional_number(object, "maskFloor", defaults.mask_floor, "maskFloor")?,
+        double_sided: match object.get("doubleSided") {
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(Error::invalid_input("styling: doubleSided must be a boolean")),
+            None => defaults.double_sided,
+        },
+    };
+    Ok(style)
+}
+
+fn texture_binding_to_json(binding: &TextureBinding) -> Value {
+    let mut object = Map::new();
+    object.insert("texture".into(), Value::from(binding.texture));
+    object.insert("wrapU".into(), Value::String(binding.wrap_u.name().to_owned()));
+    object.insert("wrapV".into(), Value::String(binding.wrap_v.name().to_owned()));
+    object.insert("filter".into(), Value::String(binding.filter.name().to_owned()));
+    if let Some(channel) = binding.channel {
+        object.insert("channel".into(), Value::String(channel.to_string()));
+    }
+    Value::Object(object)
+}
+
+fn texture_binding_from_json(value: &Value) -> Result<TextureBinding, Error> {
+    let object = expect_object(value, "styling.bindings.entry")?;
+    let texture = object
+        .get("texture")
+        .and_then(Value::as_u64)
+        .and_then(|value| u16::try_from(value).ok())
+        .ok_or_else(|| Error::invalid_input("styling: a texture binding needs a texture index"))?;
+    let wrap_u = match object.get("wrapU") {
+        Some(Value::String(name)) => WrapMode::parse(name)?,
+        Some(_) => return Err(Error::invalid_input("styling: wrapU must be a string")),
+        None => WrapMode::Repeat,
+    };
+    let wrap_v = match object.get("wrapV") {
+        Some(Value::String(name)) => WrapMode::parse(name)?,
+        Some(_) => return Err(Error::invalid_input("styling: wrapV must be a string")),
+        None => WrapMode::Repeat,
+    };
+    let filter = match object.get("filter") {
+        Some(Value::String(name)) => FilterMode::parse(name)?,
+        Some(_) => return Err(Error::invalid_input("styling: filter must be a string")),
+        None => FilterMode::Linear,
+    };
+    let channel = match object.get("channel") {
+        Some(Value::String(name)) => {
+            let mut chars = name.chars();
+            let channel = chars.next();
+            match (channel, chars.next()) {
+                (Some(value @ ('r' | 'g' | 'b' | 'a')), None) => Some(value),
+                _ => return Err(Error::invalid_input(format!("styling: channel must be r, g, b or a, got `{name}`"))),
+            }
+        }
+        Some(_) => return Err(Error::invalid_input("styling: channel must be a string")),
+        None => None,
+    };
+    Ok(TextureBinding { texture, wrap_u, wrap_v, filter, channel })
+}
+
+fn outline_style_to_json(style: &OutlineStyle) -> Value {
+    let mut object = Map::new();
+    object.insert("enabled".into(), Value::Bool(style.enabled));
+    object.insert("color".into(), bytes_array(style.color));
+    object.insert("width".into(), json!(style.width));
+    object.insert("distanceScale".into(), json!(style.distance_scale));
+    object.insert("referenceDistance".into(), json!(style.reference_distance));
+    object.insert("seams".into(), Value::String(style.seams.name().to_owned()));
+    if let Some(min_depth) = style.min_depth {
+        object.insert("minDepth".into(), json!(min_depth));
+    }
+    if let Some(max_depth) = style.max_depth {
+        object.insert("maxDepth".into(), json!(max_depth));
+    }
+    Value::Object(object)
+}
+
+fn outline_style_from_json(value: &Value) -> Result<OutlineStyle, Error> {
+    let object = expect_object(value, "styling.outline")?;
+    let defaults = OutlineStyle::default();
+    Ok(OutlineStyle {
+        enabled: match object.get("enabled") {
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(Error::invalid_input("styling: outline enabled must be a boolean")),
+            None => defaults.enabled,
+        },
+        color: match object.get("color") {
+            Some(value) if !value.is_null() => color_bytes(value, "outline color")?,
+            _ => defaults.color,
+        },
+        width: optional_number(object, "width", defaults.width, "outline width")?,
+        distance_scale: optional_number(object, "distanceScale", defaults.distance_scale, "outline distanceScale")?,
+        reference_distance: optional_number(object, "referenceDistance", defaults.reference_distance, "outline referenceDistance")?,
+        seams: match object.get("seams") {
+            Some(Value::String(name)) => OutlineSeams::parse(name)?,
+            Some(_) => return Err(Error::invalid_input("styling: outline seams must be a string")),
+            None => defaults.seams,
+        },
+        min_depth: match object.get("minDepth") {
+            Some(value) if !value.is_null() => Some(number(value, "outline minDepth")?),
+            _ => None,
+        },
+        max_depth: match object.get("maxDepth") {
+            Some(value) if !value.is_null() => Some(number(value, "outline maxDepth")?),
+            _ => None,
+        },
+    })
+}
+
+fn outline_patch_to_json(patch: &OutlinePatch) -> Value {
+    let mut object = Map::new();
+    if let Some(value) = patch.enabled {
+        object.insert("enabled".into(), Value::Bool(value));
+    }
+    if let Some(value) = patch.color {
+        object.insert("color".into(), bytes_array(value));
+    }
+    if let Some(value) = patch.width {
+        object.insert("width".into(), json!(value));
+    }
+    if let Some(value) = patch.distance_scale {
+        object.insert("distanceScale".into(), json!(value));
+    }
+    if let Some(value) = patch.reference_distance {
+        object.insert("referenceDistance".into(), json!(value));
+    }
+    if let Some(value) = patch.seams {
+        object.insert("seams".into(), Value::String(value.name().to_owned()));
+    }
+    if let Some(value) = patch.min_depth {
+        match value {
+            Some(depth) => object.insert("minDepth".into(), json!(depth)),
+            None => object.insert("minDepth".into(), Value::Null),
+        };
+    }
+    if let Some(value) = patch.max_depth {
+        match value {
+            Some(depth) => object.insert("maxDepth".into(), json!(depth)),
+            None => object.insert("maxDepth".into(), Value::Null),
+        };
+    }
+    Value::Object(object)
+}
+
+fn outline_patch_from_json(value: &Value) -> Result<OutlinePatch, Error> {
+    if value.is_null() {
+        return Ok(OutlinePatch::default());
+    }
+    let object = expect_object(value, "styling outline override")?;
+    let optional_opt_number = |key: &str, what: &str| -> Result<Option<Option<f32>>, Error> {
+        Ok(match object.get(key) {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(value) => Some(Some(number(value, what)?)),
+        })
+    };
+    Ok(OutlinePatch {
+        enabled: match object.get("enabled") {
+            Some(Value::Bool(value)) => Some(*value),
+            Some(_) => return Err(Error::invalid_input("styling: outline enabled must be a boolean")),
+            None => None,
+        },
+        color: match object.get("color") {
+            Some(value) if !value.is_null() => Some(color_bytes(value, "outline color")?),
+            _ => None,
+        },
+        width: match object.get("width") {
+            Some(value) if !value.is_null() => Some(number(value, "outline width")?),
+            _ => None,
+        },
+        distance_scale: match object.get("distanceScale") {
+            Some(value) if !value.is_null() => Some(number(value, "outline distanceScale")?),
+            _ => None,
+        },
+        reference_distance: match object.get("referenceDistance") {
+            Some(value) if !value.is_null() => Some(number(value, "outline referenceDistance")?),
+            _ => None,
+        },
+        seams: match object.get("seams") {
+            Some(Value::String(name)) => Some(OutlineSeams::parse(name)?),
+            Some(Value::Null) | None => None,
+            Some(_) => return Err(Error::invalid_input("styling: outline seams must be a string")),
+        },
+        min_depth: optional_opt_number("minDepth", "outline minDepth")?,
+        max_depth: optional_opt_number("maxDepth", "outline maxDepth")?,
+    })
+}
+
+fn definition_normals_to_json(normals: &DefinitionNormals) -> Value {
+    let mut object = Map::new();
+    if !normals.corners.is_empty() {
+        let corners = normals
+            .corners
+            .iter()
+            .map(|((face, corner), normal)| {
+                let mut entry = Map::new();
+                entry.insert("face".into(), Value::from(*face));
+                entry.insert("corner".into(), Value::from(*corner));
+                entry.insert("normal".into(), float_array(*normal));
+                Value::Object(entry)
+            })
+            .collect();
+        object.insert("corners".into(), Value::Array(corners));
+    }
+    if !normals.vertices.is_empty() {
+        let vertices = normals
+            .vertices
+            .iter()
+            .map(|(vertex, normal)| {
+                let mut entry = Map::new();
+                entry.insert("vertex".into(), Value::from(*vertex));
+                entry.insert("normal".into(), float_array(*normal));
+                Value::Object(entry)
+            })
+            .collect();
+        object.insert("vertices".into(), Value::Array(vertices));
+    }
+    Value::Object(object)
+}
+
+fn definition_normals_from_json(value: &Value) -> Result<DefinitionNormals, Error> {
+    let object = expect_object(value, "styling.normals.definition")?;
+    let mut normals = DefinitionNormals::default();
+    if let Some(corners) = object.get("corners") {
+        let array = corners.as_array().ok_or_else(|| Error::invalid_input("styling: normals.corners must be an array"))?;
+        for entry in array {
+            let fields = expect_object(entry, "styling.normals.corner")?;
+            let face = fields.get("face").and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok()).ok_or_else(|| {
+                Error::invalid_input("styling: a corner normal needs a face id")
+            })?;
+            let corner = fields.get("corner").and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok()).ok_or_else(|| {
+                Error::invalid_input("styling: a corner normal needs a corner index")
+            })?;
+            let normal = normalize_normal(numbers::<3>(fields.get("normal").unwrap_or(&Value::Null), "corner normal")?)?;
+            normals.corners.insert((face, corner), normal);
+        }
+    }
+    if let Some(vertices) = object.get("vertices") {
+        let array = vertices.as_array().ok_or_else(|| Error::invalid_input("styling: normals.vertices must be an array"))?;
+        for entry in array {
+            let fields = expect_object(entry, "styling.normals.vertex")?;
+            let vertex = fields.get("vertex").and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok()).ok_or_else(|| {
+                Error::invalid_input("styling: a vertex normal needs a vertex id")
+            })?;
+            let normal = normalize_normal(numbers::<3>(fields.get("normal").unwrap_or(&Value::Null), "vertex normal")?)?;
+            normals.vertices.insert(vertex, normal);
+        }
+    }
+    Ok(normals)
+}
+
+/// Normalises a finite non-zero normal, refusing degenerate input.
+pub fn normalize_normal(normal: [f32; 3]) -> Result<[f32; 3], Error> {
+    if !normal.iter().all(|value| value.is_finite()) {
+        return Err(Error::invalid_input("styling: a normal must be finite"));
+    }
+    let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+    if length <= 1e-6 {
+        return Err(Error::invalid_input("styling: a normal must not be the zero vector"));
+    }
+    Ok([normal[0] / length, normal[1] / length, normal[2] / length])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shade_classes_have_distinct_ramps_and_validate() {
+        let classes = [ShadingClass::Classic, ShadingClass::Skin, ShadingClass::Hair, ShadingClass::Cloth, ShadingClass::Metal, ShadingClass::Eye];
+        for left in classes {
+            let style = MaterialStyle::of(left);
+            style.validate().expect("class defaults validate");
+            assert_eq!(ShadingClass::parse(left.name()).expect("parse"), left);
+            for right in classes {
+                if left != right {
+                    assert_ne!(MaterialStyle::of(right), style, "{} and {} differ", left.name(), right.name());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_material_patch_merges_and_rejects_invalid_values() {
+        let mut patch = MaterialStylePatch { class: Some(ShadingClass::Skin), ..MaterialStylePatch::default() };
+        let style = patch.apply(None).expect("skin");
+        assert_eq!(style.class, ShadingClass::Skin);
+        patch.rim_strength = Some(0.75);
+        let updated = patch.apply(Some(&style)).expect("merged");
+        assert_eq!(updated.rim_strength, 0.75);
+        assert_eq!(updated.shadow_tint, style.shadow_tint, "absent members keep their value");
+        let bad = MaterialStylePatch { bands: Some(vec![0.5, 0.4]), ..MaterialStylePatch::default() };
+        assert!(bad.apply(None).is_err(), "thresholds must ascend");
+        let zero = MaterialStylePatch { specular_power: Some(0.0), ..MaterialStylePatch::default() };
+        assert!(zero.apply(None).is_err());
+    }
+
+    #[test]
+    fn styling_round_trips_through_json() {
+        let mut styling = Styling::default();
+        styling.apply_material_style(1, &MaterialStylePatch { class: Some(ShadingClass::Metal), rim_strength: Some(0.6), ..MaterialStylePatch::default() }).expect("style");
+        styling
+            .apply_texture_binding(1, TextureUsageStyle::Mask, Some(2), &TextureBindingPatch { wrap_u: Some(WrapMode::Clamp), filter: Some(FilterMode::Nearest), channel: Some('g'), ..TextureBindingPatch::default() })
+            .expect("binding");
+        styling
+            .apply_outline(&OutlinePatch { width: Some(2.5), color: Some([1, 2, 3]), seams: Some(OutlineSeams::Groups), ..OutlinePatch::default() })
+            .expect("outline");
+        styling.apply_material_outline(1, Some(&OutlinePatch { enabled: Some(false), ..OutlinePatch::default() })).expect("material outline");
+        styling
+            .apply_group_outline(0, "hair", Some(&OutlinePatch { color: Some([9, 8, 7]), ..OutlinePatch::default() }))
+            .expect("group outline");
+        styling.normals.insert(
+            0,
+            DefinitionNormals {
+                corners: BTreeMap::from([((0, 1), normalize_normal([0.0, 0.0, 2.0]).expect("unit"))]),
+                vertices: BTreeMap::from([(3, normalize_normal([1.0, 0.0, 0.0]).expect("unit"))]),
+            },
+        );
+        assert!(!styling.is_empty());
+        let value = styling.to_json_value();
+        let decoded = Styling::from_json_value(&value).expect("decode");
+        assert_eq!(decoded, styling);
+        let text = styling.to_json_text().expect("text");
+        let again = Styling::from_json_value(&serde_json::from_str::<Value>(&text).expect("parse")).expect("decode text");
+        assert_eq!(again, styling);
+    }
+
+    #[test]
+    fn an_empty_styling_encodes_an_empty_object() {
+        assert!(Styling::default().is_empty());
+        assert_eq!(Styling::default().to_json_value(), Value::Object(Map::new()));
+    }
+}

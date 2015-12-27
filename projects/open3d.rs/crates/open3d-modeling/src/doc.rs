@@ -375,6 +375,30 @@ pub fn stage_mesh(document: &MeshDocument, id: DefinitionId, stage: Option<&str>
 /// # Errors
 /// Domain refusals pass through with the command's own code and context.
 pub fn run_modeling(document: &mut MeshDocument, command: &ModelingCommand) -> Result<ModelingResult, Error> {
+    let mut styling = open3d_document::style::Styling::default();
+    run_modeling_styled(document, &mut styling, command)
+}
+
+/// Runs one modelling command against a document and its persistent styling extension.
+///
+/// Styling commands update `styling` in place; neutral geometry, material and
+/// texture commands run unchanged. The caller decides when the pair is saved
+/// and whether the batch is committed.
+///
+/// # Errors
+/// Domain refusals pass through with the command's own code and context.
+pub fn run_modeling_styled(
+    document: &mut MeshDocument,
+    styling: &mut open3d_document::style::Styling,
+    command: &ModelingCommand,
+) -> Result<ModelingResult, Error> {
+    if let Some(result) = crate::styling::try_run_style_command(document, styling, command)? {
+        return Ok(result);
+    }
+    run_modeling_neutral(document, command)
+}
+
+fn run_modeling_neutral(document: &mut MeshDocument, command: &ModelingCommand) -> Result<ModelingResult, Error> {
     match command {
         ModelingCommand::AddBoxy { name, size } => {
             let id = document.add_definition(name, Mesh::boxy(*size))?;
@@ -1008,6 +1032,7 @@ pub fn run_modeling(document: &mut MeshDocument, command: &ModelingCommand) -> R
             let index = document.add_morph(id, morph)?;
             Ok(ModelingResult::MorphRotateAdd(MorphBakeResult { definition: id.0, index, offsets, preview: preview(document, id)? }))
         }
+        _ => Err(Error::invalid_input("styling command requires a styled document context")),
     }
 }
 

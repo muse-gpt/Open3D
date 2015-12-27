@@ -7,12 +7,13 @@
 
 use media_mesh::MeshDocument;
 use media_types::Error;
-use open3d_document::decode_document;
+use open3d_document::style::Styling;
+use open3d_document::{decode_styled, encode_styled};
 
-/// Runs one typed command against the caller's working document copy.
-pub(crate) fn execute(document: &mut MeshDocument, command: &Command) -> Result<CommandResult, Error> {
+/// Runs one typed command against the caller's working document copy and styling.
+pub(crate) fn execute(document: &mut MeshDocument, styling: &mut Styling, command: &Command) -> Result<CommandResult, Error> {
     match command {
-        Command::Modeling(inner) => open3d_modeling::doc::run_modeling(document, inner).map(CommandResult::Modeling),
+        Command::Modeling(inner) => open3d_modeling::doc::run_modeling_styled(document, styling, inner).map(CommandResult::Modeling),
         Command::Animation(inner) => open3d_animation::doc::run_animation(document, inner).map(CommandResult::Animation),
         Command::Audio(inner) => open3d_audio::run_audio(document, inner).map(CommandResult::Audio),
     }
@@ -71,18 +72,21 @@ pub struct ApplyResult {
 /// A decode failure, a stale base revision, a refused command or a failed
 /// validation aborts the whole batch with the command index in the context.
 pub fn apply_commands(document: &str, commands: &[Command], base: Option<u32>) -> Result<ApplyResult, Error> {
-    let mut document = decode_document(document)?;
+    let decoded = decode_styled(document)?;
+    let mut document = decoded.document;
+    let mut styling = decoded.styling;
     let before = document.clone();
     document.begin_edit(base)?;
     let mut results = Vec::with_capacity(commands.len());
     for (index, command) in commands.iter().enumerate() {
-        let result = execute(&mut document, command).map_err(|error| error.with_context("command", index.to_string()))?;
+        let result =
+            execute(&mut document, &mut styling, command).map_err(|error| error.with_context("command", index.to_string()))?;
         results.push(result);
     }
     open3d_modeling::model::validate_models(&document)?;
     document.validate()?;
     let changes = document.changes_since(&before);
     let revision = document.revision;
-    let text = document.to_json()?;
+    let text = encode_styled(&document, &styling)?;
     Ok(ApplyResult { document: text, results, revision, changes })
 }
