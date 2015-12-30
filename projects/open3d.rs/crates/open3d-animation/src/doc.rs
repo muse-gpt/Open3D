@@ -16,7 +16,7 @@ use crate::command::{AnimationCommand, AnimationResult, ClipAddResult, ClipRemov
 use crate::skeletal::SkeletonDeclaration;
 
 /// A pose applied to skinned definitions for one picture.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RenderPose {
     /// Declared joints and the turns or translations to apply.
     pub skeleton: SkeletonDeclaration,
@@ -32,7 +32,7 @@ impl RenderPose {
     }
 }
 /// One stored clip sampled at a project frame.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RenderClip {
     /// Clip name stored in the document.
     pub name: String,

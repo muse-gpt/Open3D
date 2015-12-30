@@ -36,14 +36,14 @@ wae-wasm = { git = "https://github.com/doki-land/wae-framework.git", rev = "ddaf
 # Three-dimensional math, the mesh domain, the neutral viewport and the shared
 # error contract live in the neutral media tree; this product keeps the
 # authoring surface.
-geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
-media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
-media-mesh = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
-media-viewport = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
-media-motion = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
-media-skeletal-animation = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
-media-audio = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
-media-image = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
+geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "8f9877a77ead972b2fcd23eb37a31b6efe9fe58d" }
+media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "8f9877a77ead972b2fcd23eb37a31b6efe9fe58d" }
+media-mesh = { git = "https://github.com/oovm/boost.rs.git", rev = "8f9877a77ead972b2fcd23eb37a31b6efe9fe58d" }
+media-viewport = { git = "https://github.com/oovm/boost.rs.git", rev = "8f9877a77ead972b2fcd23eb37a31b6efe9fe58d" }
+media-motion = { git = "https://github.com/oovm/boost.rs.git", rev = "8f9877a77ead972b2fcd23eb37a31b6efe9fe58d" }
+media-skeletal-animation = { git = "https://github.com/oovm/boost.rs.git", rev = "8f9877a77ead972b2fcd23eb37a31b6efe9fe58d" }
+media-audio = { git = "https://github.com/oovm/boost.rs.git", rev = "8f9877a77ead972b2fcd23eb37a31b6efe9fe58d" }
+media-image = { git = "https://github.com/oovm/boost.rs.git", rev = "8f9877a77ead972b2fcd23eb37a31b6efe9fe58d" }
 
 [profile.release]
 lto = true
