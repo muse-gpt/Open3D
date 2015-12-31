@@ -4,6 +4,10 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { deflateSync, inflateSync } from 'node:zlib';
 
 import { Project, importAsset } from '../dist/index.js';
 
@@ -194,4 +198,244 @@ test('an unsupported import request is refused with a stable code', async () => 
     const controller = new AbortController();
     controller.abort();
     await assert.rejects(() => importAsset({ format: 'obj', source: new TextEncoder().encode(obj), signal: controller.signal }), /cancelled/);
+});
+
+// ---------- PMX fixture writer (tiny numeric bytes, no reference asset) ----------
+
+function encodePmx({ texture = 'tex/a.png', flags = 0, mainTexture = 0, faces = [[0, 1, 2]] } = {}) {
+    const parts = [];
+    const u8 = (value) => parts.push(Buffer.from([value]));
+    const i32 = (value) => { const slot = Buffer.alloc(4); slot.writeInt32LE(value); parts.push(slot); };
+    const u32 = (value) => { const slot = Buffer.alloc(4); slot.writeUInt32LE(value); parts.push(slot); };
+    const f32 = (value) => { const slot = Buffer.alloc(4); slot.writeFloatLE(value); parts.push(slot); };
+    const str = (text) => { const bytes = Buffer.from(text, 'utf8'); const length = Buffer.alloc(4); length.writeInt32LE(bytes.length); parts.push(length, bytes); };
+
+    parts.push(Buffer.from('PMX ', 'ascii'));
+    f32(2.0);
+    u8(1); // UTF-8
+    u8(0); // additional UV channels
+    [4, 4, 4, 4, 4, 4].forEach(u8);
+    ['name', 'universal', 'comment-l', 'comment-u'].forEach(str);
+
+    i32(3);
+    const positions = [[0, 0, 0], [1, 0, 0], [0, 1, 0]];
+    const uvs = [[0, 0], [1, 0], [0, 1]];
+    positions.forEach((position, index) => {
+        position.forEach(f32);
+        [0, 0, 1].forEach(f32);
+        uvs[index].forEach(f32);
+        u8(0); // deform BDEF1
+        i32(-1); // bone index
+        f32(0.5); // edge weight
+    });
+
+    i32(faces.length);
+    faces.forEach((face) => face.forEach(u32));
+
+    i32(1);
+    str(texture);
+
+    i32(1);
+    str('mat-l');
+    str('mat-u');
+    [0.2, 0.3, 0.4, 1.0].forEach(f32);
+    [0.1, 0.1, 0.1].forEach(f32);
+    f32(1.0); // specular power
+    [0.05, 0.05, 0.05].forEach(f32);
+    u8(flags);
+    [0, 0, 0, 1].forEach(f32);
+    f32(0.02); // edge size
+    i32(mainTexture);
+    i32(-1); // sphere texture
+    u8(0); // sphere mode none
+    u8(0); // independent toon
+    i32(-1); // toon texture
+    str('mat-comment');
+    i32(faces.length);
+
+    i32(0); // bones
+    i32(0); // morphs
+    i32(0); // rigid bodies
+    return Buffer.concat(parts);
+}
+
+function crc32(bytes) {
+    let value = 0xffffffff;
+    for (const byte of bytes) {
+        value ^= byte;
+        for (let bit = 0; bit < 8; bit += 1) value = (value >>> 1) ^ (0xedb88320 & -(value & 1));
+    }
+    return (value ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+    const head = Buffer.alloc(4);
+    head.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const tail = Buffer.alloc(4);
+    tail.writeUInt32BE(crc32(body));
+    return Buffer.concat([head, body, tail]);
+}
+
+// 2×2 checker: red/green on the top row, blue/white on the bottom row.
+function checkerPng() {
+    const rows = [
+        [[255, 0, 0, 255], [0, 255, 0, 255]],
+        [[0, 0, 255, 255], [255, 255, 255, 255]],
+    ];
+    const raw = [];
+    for (const row of rows) {
+        raw.push(0);
+        for (const pixel of row) raw.push(...pixel);
+    }
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(2, 0);
+    ihdr.writeUInt32BE(2, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    return Buffer.concat([
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        pngChunk('IHDR', ihdr),
+        pngChunk('IDAT', deflateSync(Buffer.from(raw))),
+        pngChunk('IEND', Buffer.alloc(0)),
+    ]);
+}
+
+function decodePng(bytes) {
+    const buffer = Buffer.from(bytes);
+    let at = 8;
+    let width = 0;
+    let height = 0;
+    const idat = [];
+    while (at + 12 <= buffer.length) {
+        const length = buffer.readUInt32BE(at);
+        const type = buffer.subarray(at + 4, at + 8).toString('latin1');
+        const data = buffer.subarray(at + 8, at + 8 + length);
+        if (type === 'IHDR') {
+            width = data.readUInt32BE(0);
+            height = data.readUInt32BE(4);
+        }
+        else if (type === 'IDAT') {
+            idat.push(data);
+        }
+        at += 12 + length;
+    }
+    const raw = inflateSync(Buffer.concat(idat));
+    const stride = width * 4;
+    const out = Buffer.alloc(height * stride);
+    for (let y = 0; y < height; y += 1) {
+        const filter = raw[y * (stride + 1)];
+        const row = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+        for (let x = 0; x < stride; x += 1) {
+            const left = x >= 4 ? out[y * stride + x - 4] : 0;
+            const up = y > 0 ? out[(y - 1) * stride + x] : 0;
+            const upperLeft = x >= 4 && y > 0 ? out[(y - 1) * stride + x - 4] : 0;
+            let value = row[x];
+            if (filter === 1) value += left;
+            else if (filter === 2) value += up;
+            else if (filter === 3) value += Math.floor((left + up) / 2);
+            else if (filter === 4) {
+                const estimate = left + up - upperLeft;
+                const pa = Math.abs(estimate - left);
+                const pb = Math.abs(estimate - up);
+                const pc = Math.abs(estimate - upperLeft);
+                value += pa <= pb && pa <= pc ? left : pb <= pc ? up : upperLeft;
+            }
+            out[y * stride + x] = value & 0xff;
+        }
+    }
+    return {
+        width,
+        height,
+        pixel(x, y) {
+            const index = (y * width + x) * 4;
+            return [out[index], out[index + 1], out[index + 2], out[index + 3]];
+        },
+    };
+}
+
+function readPngFromGlb(glb) {
+    const buffer = Buffer.from(glb);
+    const jsonLength = buffer.readUInt32LE(12);
+    const json = JSON.parse(buffer.subarray(20, 20 + jsonLength).toString('utf8'));
+    const binaryStart = 20 + jsonLength + 8;
+    const binaryLength = buffer.readUInt32LE(20 + jsonLength);
+    const bin = buffer.subarray(binaryStart, binaryStart + binaryLength);
+    const image = json.images[0];
+    const view = json.bufferViews[image.bufferView];
+    const offset = view.byteOffset ?? 0;
+    return decodePng(bin.subarray(offset, offset + view.byteLength));
+}
+
+test('importing a PMX through a dependency table keeps the mesh, material and 2×2 texture', async () => {
+    const bytes = encodePmx();
+    const png = checkerPng();
+    const { project, report, pmx } = await importAsset({ format: 'pmx', source: bytes, resources: { 'tex/a.png': png } });
+
+    assert.equal(project.revision, 1);
+    assert.deepEqual(
+        { definitions: report.definitions, objects: report.objects, vertices: report.vertices, faces: report.faces, uvCorners: report.uvCorners },
+        { definitions: 1, objects: 1, vertices: 3, faces: 1, uvCorners: 3 },
+    );
+
+    assert.ok(pmx, 'the PMX report stays attached');
+    assert.ok(pmx.complete);
+    assert.equal(pmx.version, 2.0);
+    assert.equal(pmx.versionPartial, false);
+    assert.deepEqual(pmx.mapping.vertices, [0, 1, 2]);
+    assert.deepEqual(pmx.mapping.materials, [0]);
+    assert.deepEqual(pmx.mapping.faces, [0]);
+    assert.deepEqual(pmx.mapping.textures, [0]);
+    assert.ok(Math.abs(pmx.materials[0].diffuse[0] - 0.2) < 1e-6);
+    assert.equal(pmx.materials[0].doubleSided, false);
+    assert.equal(pmx.materials[0].mainTexture, 0);
+    assert.equal(pmx.textures[0].resolved, true);
+    assert.equal(pmx.textures[0].storedPath, 'tex/a.png');
+    assert.deepEqual(pmx.unevaluated.map((section) => section.name), ['bone', 'morph', 'rigid_body']);
+
+    // The checkerboard survives the document; read it back through a GLB round trip.
+    const decoded = readPngFromGlb(project.current().exportGlb());
+    assert.deepEqual(decoded.pixel(0, 0), [255, 0, 0, 255]);
+    assert.deepEqual(decoded.pixel(1, 0), [0, 255, 0, 255]);
+    assert.deepEqual(decoded.pixel(0, 1), [0, 0, 255, 255]);
+    assert.deepEqual(decoded.pixel(1, 1), [255, 255, 255, 255]);
+
+    const reopened = Project.open(project.current().text);
+    assert.equal(reopened.current().summary().counts.vertices, 3);
+    assert.equal(reopened.current().summary().counts.faces, 1);
+});
+
+test('importing a PMX resolves sibling files from the asset directory', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'open3d-pmx-'));
+    try {
+        const bytes = encodePmx();
+        fs.writeFileSync(path.join(root, 'model.pmx'), bytes);
+        fs.mkdirSync(path.join(root, 'tex'));
+        fs.writeFileSync(path.join(root, 'tex', 'a.png'), checkerPng());
+
+        const { project, pmx } = await importAsset({ format: 'pmx', source: bytes, sourcePath: path.join(root, 'model.pmx') });
+        assert.equal(pmx.textures[0].resolved, true, 'the sibling texture resolves through the asset directory');
+        const decoded = readPngFromGlb(project.current().exportGlb());
+        assert.deepEqual(decoded.pixel(1, 1), [255, 255, 255, 255]);
+    }
+    finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('PMX strict mode rejects the missing texture while the soft preview stays incomplete', async () => {
+    const bytes = encodePmx();
+    await assert.rejects(() => importAsset({ format: 'pmx', source: bytes, strict: true }), /invalid_input/);
+
+    const preview = await importAsset({ format: 'pmx', source: bytes });
+    assert.ok(preview.pmx);
+    assert.equal(preview.pmx.complete, false);
+    assert.ok(preview.pmx.softEntries.some((entry) => entry.code === 'pmx.resource.unavailable'));
+});
+
+test('PMX rejects foreign magic and truncated input', async () => {
+    const bytes = encodePmx();
+    await assert.rejects(() => importAsset({ format: 'pmx', source: Buffer.from('NOTPMX bytes', 'ascii') }), /invalid_input/);
+    await assert.rejects(() => importAsset({ format: 'pmx', source: bytes.subarray(0, 4) }), /invalid_input/);
+    await assert.rejects(() => importAsset({ format: 'pmx', source: bytes.subarray(0, Math.floor(bytes.length / 2)) }), /invalid_input/);
 });

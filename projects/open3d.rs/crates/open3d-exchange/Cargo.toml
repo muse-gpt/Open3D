@@ -16,6 +16,8 @@ open3d-animation = { path = "../open3d-animation" }
 geometry = { workspace = true }
 media-mesh = { workspace = true }
 media-types = { workspace = true }
+data-binary-pmx = { workspace = true }
+serde = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
