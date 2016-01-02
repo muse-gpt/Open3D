@@ -507,19 +507,12 @@ pub fn pick_evaluation(evaluation: &StyledEvaluation, request: &PickRequest) -> 
     }
     let index = request.y as usize * request.width as usize + request.x as usize;
     let frame = &evaluation.evaluated.frame;
-    let mut object_id = frame.object_at(index);
+    let object_id = frame.object_at(index);
     let material = frame.material_at(index);
-    // A frontmost blend fragment with zero alpha composites nothing; per the R2
-    // contract it must not own a hit. This reads the frame's own blend record
-    // (far-to-nearest), it does not re-rasterise a second visibility pass.
-    let invisible = object_id != NO_OBJECT
-        && frame
-            .surface_binding(material)
-            .is_some_and(|binding| binding.alpha_mode == media_mesh::MaterialAlphaMode::Blend)
-        && frame.blend_fragments_at(index).last().is_some_and(|fragment| fragment.alpha <= f32::EPSILON);
-    if invisible {
-        object_id = NO_OBJECT;
-    }
+    // Zero-alpha BLEND fragments are already dropped by the Boost shared
+    // evaluator: they are neither a pixel surface nor a fragment-table entry,
+    // so the frame's NO_OBJECT / NO_MATERIAL / infinite depth already mean
+    // "no valid surface". The product side does not re-judge alpha here.
     let depth_mm = frame.depth_at(index);
     let normal = frame.normal_at(index);
     let uv = frame.uv_at(index);
