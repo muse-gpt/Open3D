@@ -108,7 +108,7 @@ fn encode(fixture: &PmxFixture) -> Vec<u8> {
 }
 
 fn png_stub() -> Vec<u8> {
-    vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]
+    data_binary_png::encode_png(1, 1, &[10, 20, 30, 255]).expect("a 1x1 PNG")
 }
 
 #[test]
