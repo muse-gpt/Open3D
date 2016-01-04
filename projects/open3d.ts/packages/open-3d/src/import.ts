@@ -10,11 +10,11 @@ import { Project } from './project.js';
 import { native, type NativeImportAssetAnswer, type NativePmxImportReport } from './native.js';
 
 /** Exchange formats accepted by {@link importAsset}. */
-export type ImportFormat = 'obj' | 'glb' | 'pmx';
+export type ImportFormat = 'obj' | 'glb' | 'pmx' | 'gltf' | 'stl' | 'mqo' | 'pmd' | 'fbx';
 
 /** One import request. */
 export interface ImportAssetRequest {
-    /** File format; `obj` reads UTF-8 text, `glb` reads a binary container and `pmx` reads a static mesh container. */
+    /** File format; `obj`/`gltf`/`mqo` read UTF-8 text, `glb`/`stl`/`pmd`/`fbx` read bytes and `pmx` reads a static mesh container. */
     readonly format: ImportFormat;
     /** File bytes. An `ArrayBuffer` is read without copying. */
     readonly source: ArrayBuffer | Uint8Array;
@@ -141,8 +141,9 @@ export async function importAsset(request: ImportAssetRequest): Promise<Imported
         throw new Error('cancelled: the import was aborted before it started');
     }
     const format = request.format.toLowerCase();
-    if (format !== 'obj' && format !== 'glb' && format !== 'pmx') {
-        throw new Error(`invalid_input: import format \`${request.format}\` is not \`obj\`, \`glb\` or \`pmx\``);
+    const allowed: readonly ImportFormat[] = ['obj', 'glb', 'pmx', 'gltf', 'stl', 'mqo', 'pmd', 'fbx'];
+    if (!(allowed as readonly string[]).includes(format)) {
+        throw new Error(`invalid_input: import format \`${request.format}\` is not \`obj\`, \`glb\`, \`pmx\`, \`gltf\`, \`stl\`, \`mqo\`, \`pmd\` or \`fbx\``);
     }
     const bytes = request.source instanceof Uint8Array ? request.source : new Uint8Array(request.source);
     const resources = Object.entries(request.resources ?? {}).map(([path, data]) => ({
