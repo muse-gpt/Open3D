@@ -192,6 +192,17 @@ struct MaterialStylePatchDto {
     transparency_cutoff: Option<f32>,
     mask_floor: Option<f32>,
     double_sided: Option<bool>,
+    face_shadow: Option<f32>,
+    face_softness: Option<f32>,
+    face_protect: Option<f32>,
+    bang_strength: Option<f32>,
+    hair_aniso: Option<f32>,
+    hair_secondary: Option<f32>,
+    hair_offset: Option<f32>,
+    hair_root: Option<f32>,
+    hair_tip: Option<f32>,
+    hair_transmission: Option<f32>,
+    eye_secondary: Option<bool>,
 }
 
 #[wasm_object(deny_unknown_fields)]
@@ -204,6 +215,12 @@ struct OutlinePatchDto {
     seams: Option<String>,
     min_depth: Option<f32>,
     max_depth: Option<f32>,
+    show_silhouette: Option<bool>,
+    show_object: Option<bool>,
+    show_material: Option<bool>,
+    show_group: Option<bool>,
+    show_occluder: Option<bool>,
+    aa: Option<bool>,
 }
 
 #[wasm_object(deny_unknown_fields)]
@@ -244,6 +261,17 @@ struct MaterialStyleDto {
     transparency_cutoff: f32,
     mask_floor: f32,
     double_sided: bool,
+    face_shadow: f32,
+    face_softness: f32,
+    face_protect: f32,
+    bang_strength: f32,
+    hair_aniso: f32,
+    hair_secondary: f32,
+    hair_offset: f32,
+    hair_root: f32,
+    hair_tip: f32,
+    hair_transmission: f32,
+    eye_secondary: bool,
 }
 
 #[wasm_object]
@@ -263,6 +291,12 @@ struct OutlineStyleDto {
     distance_scale: f32,
     reference_distance: f32,
     seams: String,
+    show_silhouette: bool,
+    show_object: bool,
+    show_material: bool,
+    show_group: bool,
+    show_occluder: bool,
+    aa: bool,
     min_depth: Option<f32>,
     max_depth: Option<f32>,
 }
@@ -1266,6 +1300,12 @@ enum CommandDto {
         seams: Option<String>,
         min_depth: Option<f32>,
         max_depth: Option<f32>,
+        show_silhouette: Option<bool>,
+        show_object: Option<bool>,
+        show_material: Option<bool>,
+        show_group: Option<bool>,
+        show_occluder: Option<bool>,
+        aa: Option<bool>,
     },
     SetMaterialOutline { slot: u16, outline: Option<OutlinePatchDto> },
     SetGroupOutline { definition: u32, group: String, outline: Option<OutlinePatchDto> },
@@ -1316,6 +1356,17 @@ fn style_patch_into_core(dto: MaterialStylePatchDto) -> Result<MaterialStylePatc
         transparency_cutoff: dto.transparency_cutoff,
         mask_floor: dto.mask_floor,
         double_sided: dto.double_sided,
+        face_shadow: dto.face_shadow,
+        face_softness: dto.face_softness,
+        face_protect: dto.face_protect,
+        bang_strength: dto.bang_strength,
+        hair_aniso: dto.hair_aniso,
+        hair_secondary: dto.hair_secondary,
+        hair_offset: dto.hair_offset,
+        hair_root: dto.hair_root,
+        hair_tip: dto.hair_tip,
+        hair_transmission: dto.hair_transmission,
+        eye_secondary: dto.eye_secondary,
     })
 }
 
@@ -1329,6 +1380,12 @@ fn outline_patch_into_core(dto: OutlinePatchDto) -> Result<OutlinePatch, String>
         seams: dto.seams.map(|name| OutlineSeams::parse(&name)).transpose().map_err(failure)?,
         min_depth: dto.min_depth.map(Some),
         max_depth: dto.max_depth.map(Some),
+        show_silhouette: dto.show_silhouette,
+        show_object: dto.show_object,
+        show_material: dto.show_material,
+        show_group: dto.show_group,
+        show_occluder: dto.show_occluder,
+        aa: dto.aa,
     })
 }
 
@@ -1883,7 +1940,7 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand, String> {
             };
             CoreCommand::Modeling(ModelingCommand::SetTextureBinding { slot, usage, texture: texture.0, patch })
         }
-        CommandDto::SetOutline { enabled, color, width, distance_scale, reference_distance, seams, min_depth, max_depth } => {
+        CommandDto::SetOutline { enabled, color, width, distance_scale, reference_distance, seams, min_depth, max_depth, show_silhouette, show_object, show_material, show_group, show_occluder, aa } => {
             let patch = outline_patch_into_core(OutlinePatchDto {
                 enabled,
                 color,
@@ -1893,6 +1950,12 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand, String> {
                 seams,
                 min_depth,
                 max_depth,
+                show_silhouette,
+                show_object,
+                show_material,
+                show_group,
+                show_occluder,
+                aa,
             })?;
             CoreCommand::Modeling(ModelingCommand::SetOutline { patch })
         }
@@ -3651,6 +3714,17 @@ fn material_style_dto(style: MaterialStyle) -> MaterialStyleDto {
         transparency_cutoff: style.transparency_cutoff,
         mask_floor: style.mask_floor,
         double_sided: style.double_sided,
+        face_shadow: style.face_shadow,
+        face_softness: style.face_softness,
+        face_protect: style.face_protect,
+        bang_strength: style.bang_strength,
+        hair_aniso: style.hair_aniso,
+        hair_secondary: style.hair_secondary,
+        hair_offset: style.hair_offset,
+        hair_root: style.hair_root,
+        hair_tip: style.hair_tip,
+        hair_transmission: style.hair_transmission,
+        eye_secondary: style.eye_secondary,
     }
 }
 
@@ -3672,6 +3746,12 @@ fn outline_style_dto(style: OutlineStyle) -> OutlineStyleDto {
         distance_scale: style.distance_scale,
         reference_distance: style.reference_distance,
         seams: style.seams.name().to_owned(),
+        show_silhouette: style.show_silhouette,
+        show_object: style.show_object,
+        show_material: style.show_material,
+        show_group: style.show_group,
+        show_occluder: style.show_occluder,
+        aa: style.aa,
         min_depth: style.min_depth,
         max_depth: style.max_depth,
     }
