@@ -298,6 +298,8 @@ pub fn styling_export_losses(styling: &open3d_document::style::Styling) -> Vec<G
     let mut character = false;
     for style in styling.materials.values() {
         if style.face_shadow.abs() > 1e-6
+            || style.face_softness.abs() > 1e-6
+            || style.face_protect.abs() > 1e-6
             || style.bang_strength.abs() > 1e-6
             || style.hair_aniso.abs() > 1e-6
             || style.hair_secondary.abs() > 1e-6
