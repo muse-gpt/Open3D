@@ -255,7 +255,10 @@ function encodePmx({ texture = 'tex/a.png', flags = 0, mainTexture = 0, faces = 
 
     i32(0); // bones
     i32(0); // morphs
+    i32(0); // display frames
     i32(0); // rigid bodies
+    i32(0); // joints
+    i32(0); // soft bodies
     return Buffer.concat(parts);
 }
 
@@ -391,7 +394,7 @@ test('importing a PMX through a dependency table keeps the mesh, material and 2Ã
     assert.equal(pmx.materials[0].mainTexture, 0);
     assert.equal(pmx.textures[0].resolved, true);
     assert.equal(pmx.textures[0].storedPath, 'tex/a.png');
-    assert.deepEqual(pmx.unevaluated.map((section) => section.name), ['bone', 'morph', 'rigid_body']);
+    assert.deepEqual(pmx.unevaluated.map((section) => section.name), ['bone', 'morph', 'rigid_body', 'joint', 'soft_body']);
 
     // The checkerboard survives the document; read it back through a GLB round trip.
     const decoded = readPngFromGlb(project.current().exportGlb());

@@ -13,7 +13,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use data_binary_pmx::{BuildMode, ImageFormat, MaterialRecord, MemoryResolver, ResourceResolver, normalize_uri};
+use data_binary_pmx::{
+    BoneRecord, BuildMode, DisplayFrameRecord, ImageFormat, JointRecord, MaterialRecord, MemoryResolver,
+    MorphRecord, ResourceResolver, RigidBodyRecord, normalize_uri,
+};
 use media_types::Error;
 use media_mesh::{CornerNormal, CornerUv, MaterialAlphaMode, Mesh, MeshDocument, TextureUsage};
 
@@ -167,6 +170,86 @@ pub struct PmxTextureSummary {
     pub resolved: bool,
 }
 
+/// Retained source facts for one PMX bone. The skeleton is projected onto the
+/// editable document as unevaluated; this summary audits the retained record
+/// only and does not imply a bound skeleton, wardrobe or morph controller.
+#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PmxBoneSummary {
+    /// Original PMX bone index.
+    pub source_index: u32,
+    /// Local-language bone name.
+    pub name_local: String,
+    /// Universal-language bone name.
+    pub name_universal: String,
+    /// Parent bone index, `-1` for a root.
+    pub parent: i64,
+    /// Bone display layer.
+    pub layer: i32,
+    /// Whether the record carries an IK chain.
+    pub has_ik: bool,
+    /// Whether the record inherits rotation/translation from another bone.
+    pub has_inherit: bool,
+}
+
+/// Retained source facts for one PMX morph entry list.
+#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PmxMorphSummary {
+    /// Original PMX morph index.
+    pub source_index: u32,
+    /// Local-language morph name.
+    pub name_local: String,
+    /// Morph kind label (group/vertex/bone/uv/material/flip/impulse).
+    pub kind: String,
+    /// Number of retained entries in the morph.
+    pub entry_count: usize,
+}
+
+/// Retained source facts for one PMX rigid body.
+#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PmxRigidSummary {
+    /// Original PMX rigid body index.
+    pub source_index: u32,
+    /// Local-language rigid name.
+    pub name_local: String,
+    /// Collision shape label.
+    pub shape: String,
+    /// Mass; non-negative.
+    pub mass: f32,
+    /// Follow mode label.
+    pub follow: String,
+}
+
+/// Retained source facts for one PMX joint.
+#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PmxJointSummary {
+    /// Original PMX joint index.
+    pub source_index: u32,
+    /// Local-language joint name.
+    pub name_local: String,
+    /// Rigid body the joint attaches on the A side.
+    pub rigid_a: i64,
+    /// Rigid body the joint attaches on the B side.
+    pub rigid_b: i64,
+    /// Joint type label.
+    pub joint_type: String,
+}
+
+/// Retained source facts for one PMX display frame.
+#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PmxFrameSummary {
+    /// Original PMX display frame index.
+    pub source_index: u32,
+    /// Local-language frame name.
+    pub name_local: String,
+    /// Number of bone/morph references in the frame.
+    pub entry_count: usize,
+}
+
 /// Structured PMX import report, attached to a document imported from PMX.
 #[derive(Clone, Debug, PartialEq)]
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -189,6 +272,20 @@ pub struct PmxImportReport {
     pub materials: Vec<PmxMaterialSummary>,
     /// Per-texture resolution status.
     pub textures: Vec<PmxTextureSummary>,
+    /// Retained bone records (unevaluated skeleton).
+    pub bones: Vec<PmxBoneSummary>,
+    /// Retained morph records (unevaluated shape keys).
+    pub morphs: Vec<PmxMorphSummary>,
+    /// Retained rigid body records (unevaluated physics).
+    pub rigid_bodies: Vec<PmxRigidSummary>,
+    /// Retained joint records (unevaluated physics).
+    pub joints: Vec<PmxJointSummary>,
+    /// Retained display frame records.
+    pub display_frames: Vec<PmxFrameSummary>,
+    /// Declared PMX 2.1 soft-body record count.
+    pub soft_body_count: i32,
+    /// Whether the soft-body table was absent or retained but unevaluated.
+    pub soft_body_state: String,
     /// Stable source-index mapping.
     pub mapping: PmxSourceMapping,
 }
@@ -412,6 +509,13 @@ pub fn import_pmx_asset(
                 resolved: texture.resolved,
             })
             .collect(),
+        bones: imported.bones.iter().map(bone_summary).collect(),
+        morphs: imported.morphs.iter().map(morph_summary).collect(),
+        rigid_bodies: imported.rigid_bodies.iter().map(rigid_summary).collect(),
+        joints: imported.joints.iter().map(joint_summary).collect(),
+        display_frames: imported.display_frames.iter().map(frame_summary).collect(),
+        soft_body_count: imported.soft_body_count,
+        soft_body_state: format!("{:?}", imported.soft_body_state),
         mapping: PmxSourceMapping {
             vertices: imported.mapping.vertices.clone(),
             materials: imported.mapping.materials.clone(),
@@ -444,6 +548,55 @@ fn material_summary(material: &MaterialRecord) -> PmxMaterialSummary {
         shared_toon: material.shared_toon,
         comment: material.comment.clone(),
         face_count: material.face_count,
+    }
+}
+
+fn bone_summary(bone: &BoneRecord) -> PmxBoneSummary {
+    PmxBoneSummary {
+        source_index: bone.source_index,
+        name_local: bone.name_local.clone(),
+        name_universal: bone.name_universal.clone(),
+        parent: bone.parent,
+        layer: bone.layer,
+        has_ik: bone.ik.is_some(),
+        has_inherit: bone.inherit.is_some(),
+    }
+}
+
+fn morph_summary(morph: &MorphRecord) -> PmxMorphSummary {
+    PmxMorphSummary {
+        source_index: morph.source_index,
+        name_local: morph.name_local.clone(),
+        kind: format!("{:?}", morph.kind),
+        entry_count: morph.entries.len(),
+    }
+}
+
+fn rigid_summary(rigid: &RigidBodyRecord) -> PmxRigidSummary {
+    PmxRigidSummary {
+        source_index: rigid.source_index,
+        name_local: rigid.name_local.clone(),
+        shape: format!("{:?}", rigid.shape),
+        mass: rigid.mass,
+        follow: format!("{:?}", rigid.follow),
+    }
+}
+
+fn joint_summary(joint: &JointRecord) -> PmxJointSummary {
+    PmxJointSummary {
+        source_index: joint.source_index,
+        name_local: joint.name_local.clone(),
+        rigid_a: joint.rigid_a,
+        rigid_b: joint.rigid_b,
+        joint_type: format!("{:?}", joint.joint_type),
+    }
+}
+
+fn frame_summary(frame: &DisplayFrameRecord) -> PmxFrameSummary {
+    PmxFrameSummary {
+        source_index: frame.source_index,
+        name_local: frame.name_local.clone(),
+        entry_count: frame.entries.len(),
     }
 }
 

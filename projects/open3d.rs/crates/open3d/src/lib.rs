@@ -55,8 +55,9 @@ pub mod doc {
     pub use open3d_document::{DocumentSession, Snapshot};
     pub use open3d_exchange::{
         import_asset, import_asset_with_resources, import_asset_with_strictness, AssetFormat, export_glb_document,
-        export_glb_typed, GlbExport, GlbLoss, GlbLossDisposition, GlbOptions, ImportedAsset, PmxImportReport, PmxLossEntry,
-        PmxMaterialSummary, PmxSourceMapping, PmxTextureSummary, PmxUnevaluated, styling_export_losses,
+export_glb_typed, GlbExport, GlbLoss, GlbLossDisposition, GlbOptions, ImportedAsset, PmxBoneSummary,
+        PmxFrameSummary, PmxImportReport, PmxJointSummary, PmxLossEntry, PmxMaterialSummary, PmxMorphSummary,
+        PmxRigidSummary, PmxSourceMapping, PmxTextureSummary, PmxUnevaluated, styling_export_losses,
     };
     pub use open3d_modeling::doc::{
         diagnose_document, diagnose_typed, export_obj_document, export_obj_typed, summary_document, summary_typed, vertices_document,

@@ -101,6 +101,10 @@ fn encode(fixture: &PmxFixture) -> Vec<u8> {
     put_string(&mut buf, "mat-comment");
     put_i32(&mut buf, fixture.faces.len() as i64);
 
+    // Bone, morph, display frame, rigid body, joint, soft body counts.
+    put_i32(&mut buf, 0);
+    put_i32(&mut buf, 0);
+    put_i32(&mut buf, 0);
     put_i32(&mut buf, 0);
     put_i32(&mut buf, 0);
     put_i32(&mut buf, 0);
@@ -147,7 +151,7 @@ fn a_pmx_static_mesh_reads_back_vertices_material_and_source_mapping() {
     assert!(pmx.textures[0].resolved);
     assert_eq!(
         pmx.unevaluated.iter().map(|section| section.name.as_str()).collect::<Vec<_>>(),
-        vec!["bone", "morph", "rigid_body"]
+        vec!["bone", "morph", "rigid_body", "joint", "soft_body"]
     );
 
     // Saving and reopening keeps the imported mesh intact.
