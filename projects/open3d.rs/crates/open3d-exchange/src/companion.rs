@@ -1,0 +1,188 @@
+//! Companion and sidecar import wiring: VRM avatar metadata, VMD motion and
+//! VPD pose documents, plus texture decoding dispatch.
+//!
+//! This module only orchestrates Boost's neutral readers. It does not evaluate
+//! a motion against a skeleton, apply a pose, render an avatar or invent a
+//! missing geometry; parsed facts are surfaced in a structured report, and every
+//! unevaluated or unsupported feature is recorded rather than dropped.
+
+use std::collections::BTreeMap;
+
+use media_types::Error;
+use media_mesh::ImportReport;
+
+use data_binary_pmx::BuildMode;
+use data_binary_vmd::VmdDocument;
+use data_binary_vpd::VpdDocument;
+use data_text_vrm::VrmDocument;
+
+/// One summarized loss carried from a Boost companion or VRM reader.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompanionLoss {
+    /// Stable source code.
+    pub code: String,
+    /// Human-readable detail.
+    pub message: String,
+    /// Whether the loss is recoverable (soft) or fatal.
+    pub soft: bool,
+}
+
+/// Which companion document the report describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompanionKind {
+    /// VMD motion data.
+    Vmd,
+    /// VPD pose data.
+    Vpd,
+}
+
+/// Structured report for an imported VMD or VPD companion document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompanionReport {
+    /// Which companion format was parsed.
+    pub kind: CompanionKind,
+    /// Whether the companion parsed completely under the active build mode.
+    pub complete: bool,
+    /// Bone records retained (bone keyframes for VMD, bone poses for VPD).
+    pub bone_records: usize,
+    /// Expression records retained.
+    pub expression_records: usize,
+    /// Camera keyframes retained (VMD only; zero for VPD).
+    pub camera_records: usize,
+    /// Reused names, in first-seen order.
+    pub duplicates: Vec<String>,
+    /// Soft and fatal losses the reader recorded.
+    pub losses: Vec<CompanionLoss>,
+}
+
+fn collect_losses(soft: &[data_binary_pmx::LossEntry], fatal: &[data_binary_pmx::LossEntry]) -> Vec<CompanionLoss> {
+    let mut losses: Vec<CompanionLoss> = soft
+        .iter()
+        .map(|entry| CompanionLoss { code: entry.code.clone(), message: entry.message.clone(), soft: true })
+        .collect();
+    losses.extend(
+        fatal
+            .iter()
+            .map(|entry| CompanionLoss { code: entry.code.clone(), message: entry.message.clone(), soft: false }),
+    );
+    losses
+}
+
+/// Imports a VMD motion companion into a structured report.
+pub fn import_vmd(bytes: &[u8], strict: bool) -> Result<CompanionReport, Error> {
+    let mode = if strict { BuildMode::Strict } else { BuildMode::SoftPreview };
+    let document: VmdDocument = data_binary_vmd::import_vmd(bytes, mode)
+        .map_err(|source| Error::invalid_input(source.message).with_context("vmd_code", source.code.as_str()))?;
+    let losses = collect_losses(&document.losses.soft_entries, &document.losses.fatal_entries);
+    Ok(CompanionReport {
+        kind: CompanionKind::Vmd,
+        complete: document.complete,
+        bone_records: document.bone_keyframes.len(),
+        expression_records: document.expression_keyframes.len(),
+        camera_records: document.camera_keyframes.len(),
+        duplicates: document.duplicate_expression_names,
+        losses,
+    })
+}
+
+/// Imports a VPD pose companion into a structured report.
+pub fn import_vpd(bytes: &[u8], strict: bool) -> Result<CompanionReport, Error> {
+    let mode = if strict { BuildMode::Strict } else { BuildMode::SoftPreview };
+    let document: VpdDocument = data_binary_vpd::import_vpd(bytes, mode)
+        .map_err(|source| Error::invalid_input(source.message).with_context("vpd_code", source.code.as_str()))?;
+    let losses = collect_losses(&document.losses.soft_entries, &document.losses.fatal_entries);
+    Ok(CompanionReport {
+        kind: CompanionKind::Vpd,
+        complete: document.complete,
+        bone_records: document.bone_poses.len(),
+        expression_records: document.expression_poses.len(),
+        camera_records: 0,
+        duplicates: document.duplicate_bone_names,
+        losses,
+    })
+}
+
+/// Summarized VRM sidecar metadata carried beside the neutral glTF geometry.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct VrmReport {
+    /// Detected schema label: `1.0` or `0.x`.
+    pub schema: String,
+    /// Avatar display name.
+    pub name: Option<String>,
+    /// Author or author list.
+    pub authors: Vec<String>,
+    /// Humanoid bone mappings retained.
+    pub humanoid_bones: usize,
+    /// Expression / blendshape clips retained.
+    pub expressions: usize,
+    /// Whether a gaze (look-at) block is present.
+    pub has_look_at: bool,
+    /// Spring-bone groups retained.
+    pub spring_bone_groups: usize,
+    /// MToon material hints retained.
+    pub mtoon_materials: usize,
+    /// Extension names the source carries but this reader does not represent.
+    pub unknown_extensions: Vec<String>,
+    /// Per-feature losses recorded for the read-only preview.
+    pub losses: Vec<String>,
+}
+
+/// Parses a VRM sidecar from the carrier glTF JSON.
+pub fn import_vrm_sidecar(json: &str) -> Result<VrmReport, Error> {
+    let document: VrmDocument = data_text_vrm::import_vrm(json)?;
+    let schema = match document.kind {
+        Some(data_text_vrm::VrmKind::Vrm10) => "1.0",
+        Some(data_text_vrm::VrmKind::Vrm0x) => "0.x",
+        None => "unknown",
+    };
+    Ok(VrmReport {
+        schema: schema.to_owned(),
+        name: document.meta.name,
+        authors: document.meta.authors,
+        humanoid_bones: document.humanoid.len(),
+        expressions: document.expressions.len(),
+        has_look_at: document.look_at.is_some(),
+        spring_bone_groups: document.spring_bones.len(),
+        mtoon_materials: document.mtoon.len(),
+        unknown_extensions: document.unknown_extensions.into_iter().collect(),
+        losses: document.losses,
+    })
+}
+
+/// Decodes a companion texture through the shared image decoders.
+///
+/// The dispatch keys off the URI extension; a format the decoders do not cover
+/// returns an explicit unsupported error rather than a silent empty bitmap.
+pub fn decode_texture(uri: &str, bytes: &[u8]) -> Result<media_image::Bitmap, Error> {
+    let limits = media_image::DecodeLimits::pixel_budget(1 << 20);
+    let extension = std::path::Path::new(uri)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let decoded = match extension.as_str() {
+        "png" => media_image::decode_png(bytes, limits),
+        "jpg" | "jpeg" => media_image::decode_jpeg(bytes, limits),
+        "tga" => media_image::decode_tga(bytes, limits),
+        "bmp" => media_image::decode_bmp(bytes, limits),
+        "dds" => media_image::decode_dds(bytes, limits),
+        "psd" => media_image::decode_psd(bytes, limits),
+        "exr" => media_image::decode_exr(bytes, limits),
+        other => {
+            return Err(Error::unsupported(format!("texture format `{other}` (`{uri}`) is not decoded")));
+        }
+    };
+    decoded.map(|image| image.bitmap).map_err(|source| {
+        Error::media(source.to_string()).with_context("texture_uri", uri.to_owned())
+    })
+}
+
+/// Decodes every texture entry for the import report; an undecodable URI is
+/// recorded as a warning instead of being silently dropped.
+pub fn decode_textures(resources: &BTreeMap<String, Vec<u8>>, report: &mut ImportReport) {
+    for (uri, bytes) in resources {
+        if decode_texture(uri, bytes).is_err() {
+            report.warnings.push(format!("texture `{uri}` was not decoded by a shared image decoder"));
+        }
+    }
+}
