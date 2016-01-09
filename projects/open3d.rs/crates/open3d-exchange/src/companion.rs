@@ -154,7 +154,11 @@ pub fn import_vrm_sidecar(json: &str) -> Result<VrmReport, Error> {
 /// The dispatch keys off the URI extension; a format the decoders do not cover
 /// returns an explicit unsupported error rather than a silent empty bitmap.
 pub fn decode_texture(uri: &str, bytes: &[u8]) -> Result<media_image::Bitmap, Error> {
-    let limits = media_image::DecodeLimits::pixel_budget(1 << 20);
+    // The exchange host does not impose its own pixel cap: the shared decoders
+    // default to an unbounded budget, and a texture that exceeds the host's
+    // actual memory shows up as an allocation failure rather than a 1 MP
+    // rejection. Streaming / on-demand decode remains a future host concern.
+    let limits = media_image::DecodeLimits::unbounded();
     let extension = std::path::Path::new(uri)
         .extension()
         .and_then(|value| value.to_str())
