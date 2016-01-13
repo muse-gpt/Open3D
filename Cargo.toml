@@ -52,6 +52,10 @@ data-binary-glb = { git = "https://github.com/oovm/boost.rs.git", rev = "canonic
 data-binary-vmd = { git = "https://github.com/oovm/boost.rs.git", rev = "canonical595726f012fda9a841f00662080c944e7" }
 data-binary-vpd = { git = "https://github.com/oovm/boost.rs.git", rev = "canonical595726f012fda9a841f00662080c944e7" }
 data-text-vrm = { git = "https://github.com/oovm/boost.rs.git", rev = "canonical595726f012fda9a841f00662080c944e7" }
+data-binary-stl = { git = "https://github.com/oovm/boost.rs.git", rev = "canonical595726f012fda9a841f00662080c944e7" }
+data-text-gltf = { git = "https://github.com/oovm/boost.rs.git", rev = "canonical595726f012fda9a841f00662080c944e7" }
+data-text-mqo = { git = "https://github.com/oovm/boost.rs.git", rev = "canonical595726f012fda9a841f00662080c944e7" }
+data-text-obj = { git = "https://github.com/oovm/boost.rs.git", rev = "canonical595726f012fda9a841f00662080c944e7" }
 
 [profile.release]
 lto = true
