@@ -11,13 +11,14 @@ use std::collections::BTreeMap;
 use media_types::Error;
 use media_mesh::ImportReport;
 
-use data_binary_pmx::BuildMode;
+use data_binary_pmx::{BuildMode, CompanionBinding, MotionRole};
 use data_binary_vmd::VmdDocument;
 use data_binary_vpd::VpdDocument;
 use data_text_vrm::VrmDocument;
 
 /// One summarized loss carried from a Boost companion or VRM reader.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CompanionLoss {
     /// Stable source code.
     pub code: String,
@@ -27,8 +28,76 @@ pub struct CompanionLoss {
     pub soft: bool,
 }
 
+/// Conventional MMD VMD timebase. A VMD container does not carry its own frame
+/// rate; this is the fixed playback timebase the companion binds against.
+pub const VMD_DEFAULT_FRAMES_PER_SECOND: f32 = 30.0;
+
+/// One reported binding conflict, projected from the neutral motion binding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct BindingConflictSummary {
+    /// Stable machine code: `motion.duplicate-name` or `motion.missing-target`.
+    pub code: String,
+    /// Which role the unbound source was for (`Bone` / `Morph` / `Camera`).
+    pub role: String,
+    /// The source name from the accompanying file.
+    pub source_name: String,
+    /// The target name that did not resolve, when it is a missing target.
+    pub target_name: Option<String>,
+    /// Human-readable explanation.
+    pub message: String,
+}
+
+/// Matched source/target pairs and unresolved conflicts for one role.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct BindingSummary {
+    /// Source index matched to its target index, in source order.
+    pub matched: Vec<(usize, usize)>,
+    /// Conflicts the caller must resolve before applying the motion.
+    pub conflicts: Vec<BindingConflictSummary>,
+}
+
+/// Combined target binding for one companion document: bone tracks and morph
+/// tracks matched independently against the target model's names.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct CompanionBindingSummary {
+    /// Bone track binding against target bone names.
+    pub bones: BindingSummary,
+    /// Morph / expression track binding against target morph names.
+    pub morphs: BindingSummary,
+}
+
+fn role_label(role: MotionRole) -> &'static str {
+    match role {
+        MotionRole::Bone => "Bone",
+        MotionRole::Morph => "Morph",
+        MotionRole::Camera => "Camera",
+    }
+}
+
+fn binding_summary(binding: &CompanionBinding) -> CompanionBindingSummary {
+    let project = |report: &data_binary_pmx::BindingReport| BindingSummary {
+        matched: report.matched.clone(),
+        conflicts: report
+            .conflicts
+            .iter()
+            .map(|conflict| BindingConflictSummary {
+                code: conflict.code.to_owned(),
+                role: role_label(conflict.role).to_owned(),
+                source_name: conflict.source_name.clone(),
+                target_name: conflict.target_name.clone(),
+                message: conflict.message.clone(),
+            })
+            .collect(),
+    };
+    CompanionBindingSummary { bones: project(&binding.bones), morphs: project(&binding.morphs) }
+}
+
 /// Which companion document the report describes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum CompanionKind {
     /// VMD motion data.
     Vmd,
@@ -37,7 +106,8 @@ pub enum CompanionKind {
 }
 
 /// Structured report for an imported VMD or VPD companion document.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CompanionReport {
     /// Which companion format was parsed.
     pub kind: CompanionKind,
@@ -53,6 +123,11 @@ pub struct CompanionReport {
     pub duplicates: Vec<String>,
     /// Soft and fatal losses the reader recorded.
     pub losses: Vec<CompanionLoss>,
+    /// Declared frame rate of the source. VMD uses the fixed MMD 30fps timebase;
+    /// a VPD pose has no frame timeline, so this is zero.
+    pub frames_per_second: f32,
+    /// Result of matching retained bone/morph names against the target model.
+    pub binding: CompanionBindingSummary,
 }
 
 fn collect_losses(soft: &[data_binary_pmx::LossEntry], fatal: &[data_binary_pmx::LossEntry]) -> Vec<CompanionLoss> {
@@ -70,9 +145,21 @@ fn collect_losses(soft: &[data_binary_pmx::LossEntry], fatal: &[data_binary_pmx:
 
 /// Imports a VMD motion companion into a structured report.
 pub fn import_vmd(bytes: &[u8], strict: bool) -> Result<CompanionReport, Error> {
+    import_vmd_bound(bytes, strict, &[], &[])
+}
+
+/// Imports a VMD motion companion and binds its retained bone/morph track names
+/// against the target model's bone and morph names.
+pub fn import_vmd_bound(
+    bytes: &[u8],
+    strict: bool,
+    bone_names: &[String],
+    morph_names: &[String],
+) -> Result<CompanionReport, Error> {
     let mode = if strict { BuildMode::Strict } else { BuildMode::SoftPreview };
     let document: VmdDocument = data_binary_vmd::import_vmd(bytes, mode)
         .map_err(|source| Error::invalid_input(source.message).with_context("vmd_code", source.code.as_str()))?;
+    let binding = binding_summary(&document.bind_targets(bone_names, morph_names));
     let losses = collect_losses(&document.losses.soft_entries, &document.losses.fatal_entries);
     Ok(CompanionReport {
         kind: CompanionKind::Vmd,
@@ -82,14 +169,28 @@ pub fn import_vmd(bytes: &[u8], strict: bool) -> Result<CompanionReport, Error> 
         camera_records: document.camera_keyframes.len(),
         duplicates: document.duplicate_expression_names,
         losses,
+        frames_per_second: VMD_DEFAULT_FRAMES_PER_SECOND,
+        binding,
     })
 }
 
 /// Imports a VPD pose companion into a structured report.
 pub fn import_vpd(bytes: &[u8], strict: bool) -> Result<CompanionReport, Error> {
+    import_vpd_bound(bytes, strict, &[], &[])
+}
+
+/// Imports a VPD pose companion and binds its retained bone/expression pose
+/// names against the target model's bone and morph names.
+pub fn import_vpd_bound(
+    bytes: &[u8],
+    strict: bool,
+    bone_names: &[String],
+    morph_names: &[String],
+) -> Result<CompanionReport, Error> {
     let mode = if strict { BuildMode::Strict } else { BuildMode::SoftPreview };
     let document: VpdDocument = data_binary_vpd::import_vpd(bytes, mode)
         .map_err(|source| Error::invalid_input(source.message).with_context("vpd_code", source.code.as_str()))?;
+    let binding = binding_summary(&document.bind_targets(bone_names, morph_names));
     let losses = collect_losses(&document.losses.soft_entries, &document.losses.fatal_entries);
     Ok(CompanionReport {
         kind: CompanionKind::Vpd,
@@ -99,6 +200,8 @@ pub fn import_vpd(bytes: &[u8], strict: bool) -> Result<CompanionReport, Error> 
         camera_records: 0,
         duplicates: document.duplicate_bone_names,
         losses,
+        frames_per_second: 0.0,
+        binding,
     })
 }
 

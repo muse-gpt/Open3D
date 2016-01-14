@@ -19,7 +19,11 @@ use open3d_document::decode_document;
 
 use open3d_animation::clip::ClipDeclaration;
 
-pub use companion::{CompanionLoss, CompanionReport, CompanionKind, VrmReport, decode_texture, import_vmd, import_vpd, import_vrm_sidecar};
+pub use companion::{
+    BindingConflictSummary, BindingSummary, CompanionBindingSummary, CompanionLoss, CompanionReport,
+    CompanionKind, VrmReport, decode_texture, import_vmd, import_vmd_bound, import_vpd,
+    import_vpd_bound, import_vrm_sidecar, VMD_DEFAULT_FRAMES_PER_SECOND,
+};
 
 /// Exchange formats an asset import accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1405,6 +1409,134 @@ mod tests {
     #[test]
     fn vmd_rejects_a_foreign_signature() {
         assert!(import_asset(AssetFormat::Vmd, b"NOT A VMD FILE PADDING PADDING").is_err());
+    }
+
+    /// VMD fixture aligned to the PMX skeleton/morph names: bone `upper`,
+    /// expression `face`, with a hand-written 64-byte curve block.
+    fn vmd_aligned_fixture() -> Vec<u8> {
+        let mut buf = Vec::new();
+        let signature = "Vocaloid Motion Data 0002";
+        let mut sig = vec![0u8; 30];
+        sig[..signature.len()].copy_from_slice(signature.as_bytes());
+        buf.extend_from_slice(&sig);
+        let mut name = vec![0u8; 20];
+        name[..5].copy_from_slice(b"model");
+        buf.extend_from_slice(&name);
+
+        buf.extend_from_slice(&1i32.to_le_bytes());
+        let mut bone = vec![0u8; 15];
+        bone[..5].copy_from_slice(b"upper");
+        buf.extend_from_slice(&bone);
+        buf.extend_from_slice(&0i32.to_le_bytes());
+        for v in [1.0f32, 2.0, 3.0] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [0.0f32, 0.0, 0.0, 1.0] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        buf.extend_from_slice(&[7u8; 64]);
+
+        buf.extend_from_slice(&1i32.to_le_bytes());
+        let mut expr = vec![0u8; 15];
+        expr[..4].copy_from_slice(b"face");
+        buf.extend_from_slice(&expr);
+        buf.extend_from_slice(&10i32.to_le_bytes());
+        buf.extend_from_slice(&0.5f32.to_le_bytes());
+
+        buf.extend_from_slice(&0i32.to_le_bytes());
+        buf
+    }
+
+    #[test]
+    fn vmd_binds_pmx_names_and_reads_back_each_curve_byte() {
+        use data_binary_pmx::BuildMode;
+
+        let bytes = vmd_aligned_fixture();
+
+        // Direct Boost readback: the retained 64-byte interpolation block is
+        // carried through unchanged, byte for byte.
+        let document = data_binary_vmd::import_vmd(&bytes, BuildMode::SoftPreview).expect("vmd parses");
+        assert_eq!(document.bone_keyframes[0].interpolation, [7u8; 64]);
+        assert_eq!(document.bone_keyframes[0].frame, 0);
+        assert_eq!(document.expression_keyframes[0].weight, 0.5);
+
+        // PMX-derived target names drive the companion binding.
+        let report = import_vmd_bound(
+            &bytes,
+            false,
+            &["center".to_owned(), "upper".to_owned()],
+            &["face".to_owned()],
+        )
+        .expect("vmd bound");
+        assert_eq!(report.kind, CompanionKind::Vmd);
+        assert_eq!(report.frames_per_second, VMD_DEFAULT_FRAMES_PER_SECOND);
+        assert_eq!(report.binding.bones.matched, vec![(0, 1)]);
+        assert_eq!(report.binding.morphs.matched, vec![(0, 0)]);
+        assert!(report.binding.bones.conflicts.is_empty());
+        assert!(report.binding.morphs.conflicts.is_empty());
+
+        // A missing target stays a conflict on the bone role; morph still binds.
+        let partial = import_vmd_bound(&bytes, false, &["toe".to_owned()], &["face".to_owned()]).expect("partial");
+        assert!(partial.binding.bones.matched.is_empty());
+        assert_eq!(partial.binding.bones.conflicts[0].code, "motion.missing-target");
+        assert_eq!(partial.binding.morphs.matched, vec![(0, 0)]);
+
+        // Structured report serializes and deserializes without losing facts.
+        let json = serde_json::to_string(&report).expect("vmd report serializes");
+        let back: CompanionReport = serde_json::from_str(&json).expect("vmd report round trip");
+        assert_eq!(back, report);
+    }
+
+    #[test]
+    fn vpd_binds_pmx_bone_and_morph_poses_through_the_report() {
+        use data_binary_pmx::BuildMode;
+
+        let text = "Vocaloid Pose Data file\nmodel\nupper\n1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0\nface\n0.5\n";
+        let bytes = text.as_bytes();
+
+        let document = data_binary_vpd::import_vpd(bytes, BuildMode::SoftPreview).expect("vpd parses");
+        assert_eq!(document.bone_poses[0].name, "upper");
+        assert_eq!(document.bone_poses[0].position, [1.0, 2.0, 3.0]);
+        assert_eq!(document.expression_poses[0].weight, 0.5);
+
+        let report = import_vpd_bound(
+            bytes,
+            false,
+            &["center".to_owned(), "upper".to_owned()],
+            &["face".to_owned()],
+        )
+        .expect("vpd bound");
+        assert_eq!(report.kind, CompanionKind::Vpd);
+        assert_eq!(report.frames_per_second, 0.0, "a pose has no frame timeline");
+        assert_eq!(report.binding.bones.matched, vec![(0, 1)]);
+        assert_eq!(report.binding.morphs.matched, vec![(0, 0)]);
+        assert!(report.binding.bones.conflicts.is_empty());
+
+        let json = serde_json::to_string(&report).expect("vpd report serializes");
+        let back: CompanionReport = serde_json::from_str(&json).expect("vpd report round trip");
+        assert_eq!(back, report);
+    }
+
+    #[test]
+    fn pmx_report_six_summaries_and_soft_body_state_serialize() {
+        let bytes = pmx_encode_with_skeleton();
+        let imported = import_asset_with_strictness(AssetFormat::Pmx, &bytes, &BTreeMap::new(), false, None)
+            .expect("pmx with skeleton imports");
+        let pmx = imported.pmx.expect("pmx report attached");
+
+        // Every retained summary category survives a JSON round trip.
+        assert_eq!(pmx.bones.len(), 2);
+        assert_eq!(pmx.morphs.len(), 1);
+        assert_eq!(pmx.rigid_bodies.len(), 1);
+        assert_eq!(pmx.joints.len(), 1);
+        assert_eq!(pmx.display_frames.len(), 1);
+        assert_eq!(pmx.materials.len(), 1);
+        assert_eq!(pmx.soft_body_count, 0);
+        assert_eq!(pmx.soft_body_state, "NotPresent");
+
+        let json = serde_json::to_string(&pmx).expect("pmx report serializes");
+        let back: PmxImportReport = serde_json::from_str(&json).expect("pmx report round trip");
+        assert_eq!(back, pmx);
     }
 
     // ---------- shared texture dispatch ----------
