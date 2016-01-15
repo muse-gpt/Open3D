@@ -142,6 +142,50 @@ export interface NativePmxSourceMapping {
     textures: number[];
 }
 
+/** Retained source facts for one PMX bone. */
+export interface NativePmxBoneSummary {
+    sourceIndex: number;
+    nameLocal: string;
+    nameUniversal: string;
+    parent: number;
+    layer: number;
+    hasIk: boolean;
+    hasInherit: boolean;
+}
+
+/** Retained source facts for one PMX morph entry list. */
+export interface NativePmxMorphSummary {
+    sourceIndex: number;
+    nameLocal: string;
+    kind: string;
+    entryCount: number;
+}
+
+/** Retained source facts for one PMX rigid body. */
+export interface NativePmxRigidSummary {
+    sourceIndex: number;
+    nameLocal: string;
+    shape: string;
+    mass: number;
+    follow: string;
+}
+
+/** Retained source facts for one PMX joint. */
+export interface NativePmxJointSummary {
+    sourceIndex: number;
+    nameLocal: string;
+    rigidA: number;
+    rigidB: number;
+    jointType: string;
+}
+
+/** Retained source facts for one PMX display frame. */
+export interface NativePmxFrameSummary {
+    sourceIndex: number;
+    nameLocal: string;
+    entryCount: number;
+}
+
 /** Structured PMX import report attached to a PMX import. */
 export interface NativePmxImportReport {
     complete: boolean;
@@ -153,7 +197,44 @@ export interface NativePmxImportReport {
     undecodableFormats: string[];
     materials: NativePmxMaterialSummary[];
     textures: NativePmxTextureSummary[];
+    bones: NativePmxBoneSummary[];
+    morphs: NativePmxMorphSummary[];
+    rigidBodies: NativePmxRigidSummary[];
+    joints: NativePmxJointSummary[];
+    displayFrames: NativePmxFrameSummary[];
+    softBodyCount: number;
+    softBodyState: string;
     mapping: NativePmxSourceMapping;
+}
+
+/** One companion binding conflict projected to the host. */
+export interface NativeCompanionConflict {
+    code: string;
+    role: string;
+    sourceName: string;
+    targetName: string | null;
+    message: string;
+}
+
+/** Matched source/target pairs and conflicts for one role. */
+export interface NativeCompanionBindingSummary {
+    matchedSources: number[];
+    matchedTargets: number[];
+    conflicts: NativeCompanionConflict[];
+}
+
+/** Structured VMD/VPD companion report projected to the host. */
+export interface NativeCompanionReport {
+    kind: string;
+    complete: boolean;
+    boneRecords: number;
+    expressionRecords: number;
+    cameraRecords: number;
+    duplicates: string[];
+    losses: NativePmxLossEntry[];
+    framesPerSecond: number;
+    bones: NativeCompanionBindingSummary;
+    morphs: NativeCompanionBindingSummary;
 }
 
 /** Answer of one asset import: document, counts and the optional PMX report. */
@@ -161,6 +242,7 @@ export interface NativeImportAssetAnswer {
     document: string;
     report: NativeImportReport;
     pmx: NativePmxImportReport | null;
+    companion: NativeCompanionReport | null;
 }
 
 /** One audio clip on a timeline track as the native binding returns it. */

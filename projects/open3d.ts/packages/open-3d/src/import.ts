@@ -7,7 +7,7 @@
  * PMX report instead of being dropped silently.
  */
 import { Project } from './project.js';
-import { native, type NativeImportAssetAnswer, type NativePmxImportReport } from './native.js';
+import { native, type NativeImportAssetAnswer, type NativePmxImportReport, type NativeCompanionReport } from './native.js';
 
 /** Exchange formats accepted by {@link importAsset}. */
 export type ImportFormat = 'obj' | 'glb' | 'pmx' | 'gltf' | 'stl' | 'mqo' | 'pmd' | 'fbx' | 'vrm' | 'vmd' | 'vpd';
@@ -98,6 +98,50 @@ export interface PmxSourceMapping {
     readonly textures: readonly number[];
 }
 
+/** Retained source facts for one PMX bone. */
+export interface PmxBoneSummary {
+    readonly sourceIndex: number;
+    readonly nameLocal: string;
+    readonly nameUniversal: string;
+    readonly parent: number;
+    readonly layer: number;
+    readonly hasIk: boolean;
+    readonly hasInherit: boolean;
+}
+
+/** Retained source facts for one PMX morph entry list. */
+export interface PmxMorphSummary {
+    readonly sourceIndex: number;
+    readonly nameLocal: string;
+    readonly kind: string;
+    readonly entryCount: number;
+}
+
+/** Retained source facts for one PMX rigid body. */
+export interface PmxRigidSummary {
+    readonly sourceIndex: number;
+    readonly nameLocal: string;
+    readonly shape: string;
+    readonly mass: number;
+    readonly follow: string;
+}
+
+/** Retained source facts for one PMX joint. */
+export interface PmxJointSummary {
+    readonly sourceIndex: number;
+    readonly nameLocal: string;
+    readonly rigidA: number;
+    readonly rigidB: number;
+    readonly jointType: string;
+}
+
+/** Retained source facts for one PMX display frame. */
+export interface PmxFrameSummary {
+    readonly sourceIndex: number;
+    readonly nameLocal: string;
+    readonly entryCount: number;
+}
+
 /** Structured PMX import report, attached only to PMX imports. */
 export interface PmxImportReport {
     readonly complete: boolean;
@@ -109,7 +153,44 @@ export interface PmxImportReport {
     readonly undecodableFormats: readonly string[];
     readonly materials: readonly PmxMaterialSummary[];
     readonly textures: readonly PmxTextureSummary[];
+    readonly bones: readonly PmxBoneSummary[];
+    readonly morphs: readonly PmxMorphSummary[];
+    readonly rigidBodies: readonly PmxRigidSummary[];
+    readonly joints: readonly PmxJointSummary[];
+    readonly displayFrames: readonly PmxFrameSummary[];
+    readonly softBodyCount: number;
+    readonly softBodyState: string;
     readonly mapping: PmxSourceMapping;
+}
+
+/** One companion binding conflict projected to the host. */
+export interface CompanionConflict {
+    readonly code: string;
+    readonly role: string;
+    readonly sourceName: string;
+    readonly targetName: string | null;
+    readonly message: string;
+}
+
+/** Matched source/target pairs and conflicts for one role. */
+export interface CompanionBindingSummary {
+    readonly matchedSources: readonly number[];
+    readonly matchedTargets: readonly number[];
+    readonly conflicts: readonly CompanionConflict[];
+}
+
+/** Structured VMD/VPD companion report attached to a companion import. */
+export interface CompanionReport {
+    readonly kind: 'Vmd' | 'Vpd';
+    readonly complete: boolean;
+    readonly boneRecords: number;
+    readonly expressionRecords: number;
+    readonly cameraRecords: number;
+    readonly duplicates: readonly string[];
+    readonly losses: readonly PmxLossEntry[];
+    readonly framesPerSecond: number;
+    readonly bones: CompanionBindingSummary;
+    readonly morphs: CompanionBindingSummary;
 }
 
 function toPublicPmx(report: NativePmxImportReport): PmxImportReport {
@@ -123,7 +204,34 @@ function toPublicPmx(report: NativePmxImportReport): PmxImportReport {
         undecodableFormats: [...report.undecodableFormats],
         materials: report.materials.map((material) => ({ ...material })),
         textures: report.textures.map((texture) => ({ ...texture })),
+        bones: report.bones.map((bone) => ({ ...bone })),
+        morphs: report.morphs.map((morph) => ({ ...morph })),
+        rigidBodies: report.rigidBodies.map((rigid) => ({ ...rigid })),
+        joints: report.joints.map((joint) => ({ ...joint })),
+        displayFrames: report.displayFrames.map((frame) => ({ ...frame })),
+        softBodyCount: report.softBodyCount,
+        softBodyState: report.softBodyState,
         mapping: { ...report.mapping },
+    };
+}
+
+function toPublicCompanion(report: NativeCompanionReport): CompanionReport {
+    const projectBinding = (binding: NativeCompanionBindingSummary): CompanionBindingSummary => ({
+        matchedSources: [...binding.matchedSources],
+        matchedTargets: [...binding.matchedTargets],
+        conflicts: binding.conflicts.map((conflict) => ({ ...conflict })),
+    });
+    return {
+        kind: report.kind === 'Vpd' ? 'Vpd' : 'Vmd',
+        complete: report.complete,
+        boneRecords: report.boneRecords,
+        expressionRecords: report.expressionRecords,
+        cameraRecords: report.cameraRecords,
+        duplicates: [...report.duplicates],
+        losses: report.losses.map((loss) => ({ ...loss })),
+        framesPerSecond: report.framesPerSecond,
+        bones: projectBinding(report.bones),
+        morphs: projectBinding(report.morphs),
     };
 }
 
@@ -133,6 +241,8 @@ export interface ImportedAsset {
     readonly report: ImportReport;
     /** Structured PMX loss, material and texture report; absent for OBJ/GLB imports. */
     readonly pmx: PmxImportReport | null;
+    /** Structured VMD/VPD companion report; absent for mesh imports. */
+    readonly companion: CompanionReport | null;
 }
 
 /** Imports an OBJ, GLB or PMX asset as a fresh project. */
@@ -166,5 +276,6 @@ export async function importAsset(request: ImportAssetRequest): Promise<Imported
             warnings: answer.report.warnings,
         },
         pmx: answer.pmx ? toPublicPmx(answer.pmx) : null,
+        companion: answer.companion ? toPublicCompanion(answer.companion) : null,
     };
 }

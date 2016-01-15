@@ -3098,6 +3098,55 @@ struct PmxSourceMappingDto {
     textures: Vec<u32>,
 }
 
+/// Retained source facts for one PMX bone.
+#[wasm_object]
+struct PmxBoneSummaryDto {
+    source_index: u32,
+    name_local: String,
+    name_universal: String,
+    parent: i64,
+    layer: i32,
+    has_ik: bool,
+    has_inherit: bool,
+}
+
+/// Retained source facts for one PMX morph entry list.
+#[wasm_object]
+struct PmxMorphSummaryDto {
+    source_index: u32,
+    name_local: String,
+    kind: String,
+    entry_count: i32,
+}
+
+/// Retained source facts for one PMX rigid body.
+#[wasm_object]
+struct PmxRigidSummaryDto {
+    source_index: u32,
+    name_local: String,
+    shape: String,
+    mass: f32,
+    follow: String,
+}
+
+/// Retained source facts for one PMX joint.
+#[wasm_object]
+struct PmxJointSummaryDto {
+    source_index: u32,
+    name_local: String,
+    rigid_a: i64,
+    rigid_b: i64,
+    joint_type: String,
+}
+
+/// Retained source facts for one PMX display frame.
+#[wasm_object]
+struct PmxFrameSummaryDto {
+    source_index: u32,
+    name_local: String,
+    entry_count: i32,
+}
+
 /// Structured PMX import report attached to a PMX import.
 #[wasm_object]
 struct PmxImportReportDto {
@@ -3110,6 +3159,13 @@ struct PmxImportReportDto {
     undecodable_formats: Vec<String>,
     materials: Vec<PmxMaterialSummaryDto>,
     textures: Vec<PmxTextureSummaryDto>,
+    bones: Vec<PmxBoneSummaryDto>,
+    morphs: Vec<PmxMorphSummaryDto>,
+    rigid_bodies: Vec<PmxRigidSummaryDto>,
+    joints: Vec<PmxJointSummaryDto>,
+    display_frames: Vec<PmxFrameSummaryDto>,
+    soft_body_count: i32,
+    soft_body_state: String,
     mapping: PmxSourceMappingDto,
 }
 
@@ -3172,6 +3228,62 @@ fn pmx_report_dto(report: &doc::PmxImportReport) -> PmxImportReportDto {
                 resolved: texture.resolved,
             })
             .collect(),
+        bones: report
+            .bones
+            .iter()
+            .map(|bone| PmxBoneSummaryDto {
+                source_index: bone.source_index,
+                name_local: bone.name_local.clone(),
+                name_universal: bone.name_universal.clone(),
+                parent: bone.parent,
+                layer: bone.layer,
+                has_ik: bone.has_ik,
+                has_inherit: bone.has_inherit,
+            })
+            .collect(),
+        morphs: report
+            .morphs
+            .iter()
+            .map(|morph| PmxMorphSummaryDto {
+                source_index: morph.source_index,
+                name_local: morph.name_local.clone(),
+                kind: morph.kind.clone(),
+                entry_count: morph.entry_count as i32,
+            })
+            .collect(),
+        rigid_bodies: report
+            .rigid_bodies
+            .iter()
+            .map(|rigid| PmxRigidSummaryDto {
+                source_index: rigid.source_index,
+                name_local: rigid.name_local.clone(),
+                shape: rigid.shape.clone(),
+                mass: rigid.mass,
+                follow: rigid.follow.clone(),
+            })
+            .collect(),
+        joints: report
+            .joints
+            .iter()
+            .map(|joint| PmxJointSummaryDto {
+                source_index: joint.source_index,
+                name_local: joint.name_local.clone(),
+                rigid_a: joint.rigid_a,
+                rigid_b: joint.rigid_b,
+                joint_type: joint.joint_type.clone(),
+            })
+            .collect(),
+        display_frames: report
+            .display_frames
+            .iter()
+            .map(|frame| PmxFrameSummaryDto {
+                source_index: frame.source_index,
+                name_local: frame.name_local.clone(),
+                entry_count: frame.entry_count as i32,
+            })
+            .collect(),
+        soft_body_count: report.soft_body_count,
+        soft_body_state: report.soft_body_state.clone(),
         mapping: PmxSourceMappingDto {
             vertices: report.mapping.vertices.clone(),
             materials: report.mapping.materials.clone(),
@@ -3181,12 +3293,90 @@ fn pmx_report_dto(report: &doc::PmxImportReport) -> PmxImportReportDto {
     }
 }
 
+/// One companion binding conflict projected to the host.
+#[wasm_object]
+struct CompanionConflictDto {
+    code: String,
+    role: String,
+    source_name: String,
+    target_name: Option<String>,
+    message: String,
+}
+
+/// Matched source/target pairs and conflicts for one role.
+#[wasm_object]
+struct CompanionBindingSummaryDto {
+    matched_sources: Vec<u32>,
+    matched_targets: Vec<u32>,
+    conflicts: Vec<CompanionConflictDto>,
+}
+
+/// Structured VMD/VPD companion report projected to the host.
+#[wasm_object]
+struct CompanionReportDto {
+    kind: String,
+    complete: bool,
+    bone_records: i32,
+    expression_records: i32,
+    camera_records: i32,
+    duplicates: Vec<String>,
+    losses: Vec<PmxLossEntryDto>,
+    frames_per_second: f32,
+    bones: CompanionBindingSummaryDto,
+    morphs: CompanionBindingSummaryDto,
+}
+
+fn companion_binding_dto(binding: &doc::BindingSummary) -> CompanionBindingSummaryDto {
+    CompanionBindingSummaryDto {
+        matched_sources: binding.matched.iter().map(|(source, _)| *source as u32).collect(),
+        matched_targets: binding.matched.iter().map(|(_, target)| *target as u32).collect(),
+        conflicts: binding
+            .conflicts
+            .iter()
+            .map(|conflict| CompanionConflictDto {
+                code: conflict.code.clone(),
+                role: conflict.role.clone(),
+                source_name: conflict.source_name.clone(),
+                target_name: conflict.target_name.clone(),
+                message: conflict.message.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn companion_report_dto(report: &doc::CompanionReport) -> CompanionReportDto {
+    let bones = companion_binding_dto(&report.binding.bones);
+    let morphs = companion_binding_dto(&report.binding.morphs);
+    CompanionReportDto {
+        kind: match report.kind {
+            doc::CompanionKind::Vmd => "Vmd".to_owned(),
+            doc::CompanionKind::Vpd => "Vpd".to_owned(),
+        },
+        complete: report.complete,
+        bone_records: report.bone_records as i32,
+        expression_records: report.expression_records as i32,
+        camera_records: report.camera_records as i32,
+        duplicates: report.duplicates.clone(),
+        losses: report.losses.iter().map(|loss| PmxLossEntryDto {
+            code: loss.code.clone(),
+            message: loss.message.clone(),
+            segment: None,
+            resource_uri: None,
+            soft: loss.soft,
+        }).collect(),
+        frames_per_second: report.frames_per_second,
+        bones,
+        morphs,
+    }
+}
+
 /// Answer of one asset import: canonical document text and its report.
 #[wasm_object]
 struct ImportAssetAnswer {
     document: String,
     report: ImportReportDto,
     pmx: Option<PmxImportReportDto>,
+    companion: Option<CompanionReportDto>,
 }
 
 /// Imports an OBJ/GLB/PMX/glTF/STL/MQO/PMD/FBX asset as a fresh document with
@@ -3217,6 +3407,7 @@ fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportRe
             warnings: imported.report.warnings,
         },
         pmx: imported.pmx.as_ref().map(pmx_report_dto),
+        companion: imported.companion.as_ref().map(companion_report_dto),
     })
 }
 

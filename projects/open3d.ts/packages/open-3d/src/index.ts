@@ -148,6 +148,14 @@ export type {
     PmxSourceMapping,
     PmxTextureSummary,
     PmxUnevaluated,
+    PmxBoneSummary,
+    PmxMorphSummary,
+    PmxRigidSummary,
+    PmxJointSummary,
+    PmxFrameSummary,
+    CompanionReport,
+    CompanionBindingSummary,
+    CompanionConflict,
 } from './import.js';
 export { importAsset } from './import.js';
 export type {
