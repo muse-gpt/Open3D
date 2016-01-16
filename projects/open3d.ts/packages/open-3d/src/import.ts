@@ -7,10 +7,19 @@
  * PMX report instead of being dropped silently.
  */
 import { Project } from './project.js';
-import { native, type NativeImportAssetAnswer, type NativePmxImportReport, type NativeCompanionReport } from './native.js';
+import {
+    native,
+    type NativeImportAssetAnswer,
+    type NativePmxImportReport,
+    type NativeCompanionReport,
+    type NativeSceneReport,
+    type NativeVrmReport,
+} from './native.js';
 
 /** Exchange formats accepted by {@link importAsset}. */
-export type ImportFormat = 'obj' | 'glb' | 'pmx' | 'gltf' | 'stl' | 'mqo' | 'pmd' | 'fbx' | 'vrm' | 'vmd' | 'vpd';
+export type ImportFormat =
+    | 'obj' | 'glb' | 'pmx' | 'gltf' | 'stl' | 'mqo' | 'pmd' | 'fbx' | 'vrm' | 'vmd' | 'vpd'
+    | 'blend' | 'ma' | 'mb' | 'unitypackage' | 'max' | 'c4d';
 
 /** One import request. */
 export interface ImportAssetRequest {
@@ -235,14 +244,117 @@ function toPublicCompanion(report: NativeCompanionReport): CompanionReport {
     };
 }
 
+/** Per-mesh first-person flag carried on the VRM first-person block. */
+export interface FirstPersonMeshFlag {
+    readonly mesh: number;
+    readonly flag: string;
+}
+
+/** First-person settings retained from a legacy VRM block. */
+export interface FirstPersonReport {
+    readonly bone: number | null;
+    readonly offset: readonly [number, number, number] | null;
+    readonly meshFlags: readonly FirstPersonMeshFlag[];
+}
+
+/** One retained MToon material hint. */
+export interface MtoonReport {
+    readonly material: number;
+    readonly shadeTexture: number | null;
+    readonly outlineMode: string | null;
+    readonly outlineWidth: number | null;
+    readonly outlineColor: readonly [number, number, number, number] | null;
+    readonly rimColor: readonly [number, number, number, number] | null;
+    readonly rimLightingMix: number | null;
+    readonly emissiveColor: readonly [number, number, number] | null;
+}
+
+/** Structured VRM sidecar report attached to a VRM import. */
+export interface VrmImportReport {
+    readonly schema: string;
+    readonly name: string | null;
+    readonly authors: readonly string[];
+    readonly humanoidBones: number;
+    readonly expressions: number;
+    readonly hasLookAt: boolean;
+    readonly springBoneGroups: number;
+    readonly colliders: number;
+    readonly hasFirstPerson: boolean;
+    readonly firstPerson: FirstPersonReport | null;
+    readonly mtoonMaterials: number;
+    readonly mtoon: readonly MtoonReport[];
+    readonly unknownExtensions: readonly string[];
+    readonly losses: readonly string[];
+}
+
+/** Structured third-party scene container report attached to a scene import. */
+export interface SceneImportReport {
+    readonly format: string;
+    readonly complete: boolean;
+    readonly evaluable: boolean;
+    readonly note: string;
+    readonly objects: number;
+    readonly meshes: number;
+    readonly materials: number;
+    readonly textures: number;
+    readonly vertices: number;
+    readonly faces: number;
+    readonly losses: readonly PmxLossEntry[];
+}
+
+function toPublicVrm(report: NativeVrmReport): VrmImportReport {
+    return {
+        schema: report.schema,
+        name: report.name,
+        authors: [...report.authors],
+        humanoidBones: report.humanoidBones,
+        expressions: report.expressions,
+        hasLookAt: report.hasLookAt,
+        springBoneGroups: report.springBoneGroups,
+        colliders: report.colliders,
+        hasFirstPerson: report.hasFirstPerson,
+        firstPerson: report.firstPerson
+            ? {
+                bone: report.firstPerson.bone,
+                offset: report.firstPerson.offset ? [...report.firstPerson.offset] : null,
+                meshFlags: report.firstPerson.meshFlags.map((flag) => ({ ...flag })),
+            }
+            : null,
+        mtoonMaterials: report.mtoonMaterials,
+        mtoon: report.mtoon.map((material) => ({ ...material })),
+        unknownExtensions: [...report.unknownExtensions],
+        losses: [...report.losses],
+    };
+}
+
+function toPublicScene(report: NativeSceneReport): SceneImportReport {
+    return {
+        format: report.format,
+        complete: report.complete,
+        evaluable: report.evaluable,
+        note: report.note,
+        objects: report.objects,
+        meshes: report.meshes,
+        materials: report.materials,
+        textures: report.textures,
+        vertices: report.vertices,
+        faces: report.faces,
+        losses: report.losses.map((entry) => ({ ...entry })),
+    };
+}
+
 /** The new project and the report of the import that produced it. */
 export interface ImportedAsset {
     readonly project: Project;
     readonly report: ImportReport;
-    /** Structured PMX loss, material and texture report; absent for OBJ/GLB imports. */
+    /** Structured PMX loss, material and texture report; absent for other imports. */
     readonly pmx: PmxImportReport | null;
     /** Structured VMD/VPD companion report; absent for mesh imports. */
     readonly companion: CompanionReport | null;
+    /** Structured VRM sidecar report; absent for non-VRM imports. */
+    readonly vrm: VrmImportReport | null;
+    /** Structured third-party scene container report; absent for non-scene imports. */
+    readonly scene: SceneImportReport | null;
 }
 
 /** Imports an OBJ, GLB or PMX asset as a fresh project. */
@@ -251,9 +363,9 @@ export async function importAsset(request: ImportAssetRequest): Promise<Imported
         throw new Error('cancelled: the import was aborted before it started');
     }
     const format = request.format.toLowerCase();
-    const allowed: readonly ImportFormat[] = ['obj', 'glb', 'pmx', 'gltf', 'stl', 'mqo', 'pmd', 'fbx', 'vrm', 'vmd', 'vpd'];
+    const allowed: readonly ImportFormat[] = ['obj', 'glb', 'pmx', 'gltf', 'stl', 'mqo', 'pmd', 'fbx', 'vrm', 'vmd', 'vpd', 'blend', 'ma', 'mb', 'unitypackage', 'max', 'c4d'];
     if (!(allowed as readonly string[]).includes(format)) {
-        throw new Error(`invalid_input: import format \`${request.format}\` is not \`obj\`, \`glb\`, \`pmx\`, \`gltf\`, \`stl\`, \`mqo\`, \`pmd\`, \`fbx\`, \`vrm\`, \`vmd\` or \`vpd\``);
+        throw new Error(`invalid_input: import format \`${request.format}\` is not \`obj\`, \`glb\`, \`pmx\`, \`gltf\`, \`stl\`, \`mqo\`, \`pmd\`, \`fbx\`, \`vrm\`, \`vmd\`, \`vpd\`, \`blend\`, \`ma\`, \`mb\`, \`unitypackage\`, \`max\` or \`c4d\``);
     }
     const bytes = request.source instanceof Uint8Array ? request.source : new Uint8Array(request.source);
     const resources = Object.entries(request.resources ?? {}).map(([path, data]) => ({
@@ -277,5 +389,7 @@ export async function importAsset(request: ImportAssetRequest): Promise<Imported
         },
         pmx: answer.pmx ? toPublicPmx(answer.pmx) : null,
         companion: answer.companion ? toPublicCompanion(answer.companion) : null,
+        vrm: answer.vrm ? toPublicVrm(answer.vrm) : null,
+        scene: answer.scene ? toPublicScene(answer.scene) : null,
     };
 }

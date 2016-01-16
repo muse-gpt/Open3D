@@ -3524,6 +3524,139 @@ fn companion_binding_dto(binding: &doc::BindingSummary) -> CompanionBindingSumma
     }
 }
 
+/// Per-mesh first-person flag carried on the VRM first-person block.
+#[object]
+struct FirstPersonMeshFlagDto {
+    mesh: u32,
+    flag: String,
+}
+
+/// First-person settings retained from a legacy VRM block.
+#[object]
+struct FirstPersonDto {
+    bone: Option<u32>,
+    offset: Option<[f32; 3]>,
+    mesh_flags: Vec<FirstPersonMeshFlagDto>,
+}
+
+/// One retained MToon material hint.
+#[object]
+struct MtoonDto {
+    material: u32,
+    shade_texture: Option<u32>,
+    outline_mode: Option<String>,
+    outline_width: Option<f32>,
+    outline_color: Option<[f32; 4]>,
+    rim_color: Option<[f32; 4]>,
+    rim_lighting_mix: Option<f32>,
+    emissive_color: Option<[f32; 3]>,
+}
+
+/// Structured VRM sidecar report attached to a VRM import.
+#[object]
+struct VrmReportDto {
+    schema: String,
+    name: Option<String>,
+    authors: Vec<String>,
+    humanoid_bones: usize,
+    expressions: usize,
+    has_look_at: bool,
+    spring_bone_groups: usize,
+    colliders: usize,
+    has_first_person: bool,
+    first_person: Option<FirstPersonDto>,
+    mtoon_materials: usize,
+    mtoon: Vec<MtoonDto>,
+    unknown_extensions: Vec<String>,
+    losses: Vec<String>,
+}
+
+/// Structured third-party scene container report attached to a scene import.
+#[object]
+struct SceneReportDto {
+    format: String,
+    complete: bool,
+    evaluable: bool,
+    note: String,
+    objects: usize,
+    meshes: usize,
+    materials: usize,
+    textures: usize,
+    vertices: usize,
+    faces: usize,
+    losses: Vec<PmxLossEntryDto>,
+}
+
+fn first_person_dto(first: &doc::FirstPersonReport) -> FirstPersonDto {
+    FirstPersonDto {
+        bone: first.bone.map(|bone| bone as u32),
+        offset: first.offset,
+        mesh_flags: first
+            .mesh_flags
+            .iter()
+            .map(|(mesh, flag)| FirstPersonMeshFlagDto { mesh: *mesh as u32, flag: flag.clone() })
+            .collect(),
+    }
+}
+
+fn mtoon_dto(mtoon: &doc::MtoonReport) -> MtoonDto {
+    MtoonDto {
+        material: mtoon.material as u32,
+        shade_texture: mtoon.shade_texture.map(|texture| texture as u32),
+        outline_mode: mtoon.outline_mode.clone(),
+        outline_width: mtoon.outline_width,
+        outline_color: mtoon.outline_color,
+        rim_color: mtoon.rim_color,
+        rim_lighting_mix: mtoon.rim_lighting_mix,
+        emissive_color: mtoon.emissive_color,
+    }
+}
+
+fn vrm_report_dto(report: &doc::VrmReport) -> VrmReportDto {
+    VrmReportDto {
+        schema: report.schema.clone(),
+        name: report.name.clone(),
+        authors: report.authors.clone(),
+        humanoid_bones: report.humanoid_bones,
+        expressions: report.expressions,
+        has_look_at: report.has_look_at,
+        spring_bone_groups: report.spring_bone_groups,
+        colliders: report.colliders,
+        has_first_person: report.has_first_person,
+        first_person: report.first_person.as_ref().map(first_person_dto),
+        mtoon_materials: report.mtoon_materials,
+        mtoon: report.mtoon.iter().map(mtoon_dto).collect(),
+        unknown_extensions: report.unknown_extensions.clone(),
+        losses: report.losses.clone(),
+    }
+}
+
+fn scene_report_dto(report: &doc::SceneReport) -> SceneReportDto {
+    SceneReportDto {
+        format: report.format.clone(),
+        complete: report.complete,
+        evaluable: report.evaluable,
+        note: report.note.clone(),
+        objects: report.objects,
+        meshes: report.meshes,
+        materials: report.materials,
+        textures: report.textures,
+        vertices: report.vertices,
+        faces: report.faces,
+        losses: report
+            .losses
+            .iter()
+            .map(|entry| PmxLossEntryDto {
+                code: entry.code.clone(),
+                message: entry.message.clone(),
+                segment: None,
+                resource_uri: None,
+                soft: entry.soft,
+            })
+            .collect(),
+    }
+}
+
 fn companion_report_dto(report: &doc::CompanionReport) -> CompanionReportDto {
     CompanionReportDto {
         kind: match report.kind {
@@ -3555,6 +3688,8 @@ struct ImportAssetAnswer {
     report: ImportReportDto,
     pmx: Option<PmxImportReportDto>,
     companion: Option<CompanionReportDto>,
+    vrm: Option<VrmReportDto>,
+    scene: Option<SceneReportDto>,
 }
 
 /// Imports an OBJ/GLB/PMX/glTF/STL/MQO/PMD/FBX asset as a fresh document with
@@ -3587,6 +3722,8 @@ fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportRe
         },
         pmx: imported.pmx.as_ref().map(pmx_report_dto),
         companion: imported.companion.as_ref().map(companion_report_dto),
+        vrm: imported.vrm.as_ref().map(vrm_report_dto),
+        scene: imported.scene.as_ref().map(scene_report_dto),
     })
 }
 

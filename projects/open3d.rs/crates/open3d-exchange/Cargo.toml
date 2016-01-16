@@ -24,6 +24,12 @@ data-binary-glb = { workspace = true }
 data-binary-vmd = { workspace = true }
 data-binary-vpd = { workspace = true }
 data-text-vrm = { workspace = true }
+data-binary-blend = { workspace = true }
+data-binary-maya = { workspace = true }
+data-binary-unitypackage = { workspace = true }
+data-binary-max = { workspace = true }
+data-binary-c4d = { workspace = true }
+data-binary-asset = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]

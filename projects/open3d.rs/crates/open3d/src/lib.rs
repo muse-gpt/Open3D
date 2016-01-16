@@ -59,7 +59,7 @@ export_glb_typed, GlbExport, GlbLoss, GlbLossDisposition, GlbOptions, ImportedAs
         PmxFrameSummary, PmxImportReport, PmxJointSummary, PmxLossEntry, PmxMaterialSummary, PmxMorphSummary,
         PmxRigidSummary, PmxSourceMapping, PmxTextureSummary, PmxUnevaluated, styling_export_losses,
         CompanionReport, CompanionKind, CompanionBindingSummary, BindingSummary, BindingConflictSummary,
-        import_vmd_bound, import_vpd_bound,
+        FirstPersonReport, MtoonReport, SceneReport, VrmReport, import_vmd_bound, import_vpd_bound,
     };
     pub use open3d_modeling::doc::{
         diagnose_document, diagnose_typed, export_obj_document, export_obj_typed, summary_document, summary_typed, vertices_document,
