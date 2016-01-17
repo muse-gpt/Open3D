@@ -32,6 +32,7 @@ data-binary-c4d = { workspace = true }
 data-binary-asset = { workspace = true }
 serde = { workspace = true }
 
+data-binary-png = { workspace = true }
+
 [dev-dependencies]
 serde_json = { workspace = true }
-data-binary-png = { workspace = true }

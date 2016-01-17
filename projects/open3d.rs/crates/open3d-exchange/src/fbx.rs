@@ -4,29 +4,19 @@
 //! The Boost `data-binary-fbx` reader owns the binary/ASCII record stream, typed
 //! scalar and array properties, bounds, index checks, the stable source-id
 //! mapping and the loss report. This adapter only maps retained meshes,
-//! materials and textures onto the neutral mesh document. Model transforms and
-//! the parent hierarchy are placed at identity in this static stage; skeleton
-//! skinning, animation, deformers, constraints, physics, cameras and lights
-//! stay unevaluated, as declared by the Boost reader.
+//! materials and textures onto the neutral mesh document. Static placements
+//! use the retained model hierarchy; skin and animation are reported separately.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use data_binary_fbx::resolve::{MemoryResolver, ResourceResolver};
-use data_binary_fbx::evaluate::{evaluate_skin, world_affines};
-use data_binary_fbx::{BuildMode, ImportedDocument, LayerNormal, LayerUv, ModelClass, TextureRecord, TextureSource};
+use data_binary_fbx::evaluate::{layer_index, millimetre_basis, world_affines};
+use data_binary_fbx::{BuildMode, ImportedDocument, ModelClass, TextureRecord, TextureSource};
 use media_types::Error;
 use media_mesh::{CornerNormal, CornerUv, MaterialAlphaMode, Mesh, MeshDocument, TextureUsage};
 
 use crate::common::{color_hex, loss_entry_line};
-
-fn media_type(hint: &str) -> Option<&'static str> {
-    match hint.to_ascii_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpeg" | "jpg" => Some("image/jpeg"),
-        _ => None,
-    }
-}
 
 /// Builds the FBX resource map: uploaded companion files win; any sibling file
 /// still missing is filled from the source asset directory when present.
@@ -57,12 +47,12 @@ pub fn import_fbx_asset(
     let resolver: &dyn ResourceResolver = &memory;
     let mode = if strict { BuildMode::Strict } else { BuildMode::Soft };
     let imported = data_binary_fbx::import_fbx(bytes, resolver, mode).map_err(Error::from)?;
+    if imported.meshes.is_empty() {
+        return Err(Error::invalid_input("fbx: no static mesh geometry"));
+    }
 
-    // Pure evaluation over the retained records: world-space transforms, bind
-    // pose and LBS status are evaluated here so the report surfaces real bone
-    // and animation counts instead of placeholders. Axis/unit/handedness
-    // projection still belongs to the downstream scene stage.
     let world = world_affines(&imported);
+    let basis = millimetre_basis(&imported).ok_or_else(|| Error::unsupported("fbx: unsupported axis or unit settings"))?;
     let bone_models = imported
         .models
         .iter()
@@ -81,16 +71,8 @@ pub fn import_fbx_asset(
     }
     let animations = stacks.len();
 
-    let mut skin_applied = 0usize;
-    let mut skin_missing_bone = 0usize;
-    let mut skin_missing_bind = 0usize;
-    for mesh in &imported.meshes {
-        let (_, status) = evaluate_skin(&imported.clusters, mesh.source_id, &mesh.vertices, &world);
-        skin_applied += status.applied;
-        skin_missing_bone += status.missing_bone;
-        skin_missing_bind += status.missing_bind;
-    }
-
+    let mut degenerate = 0usize;
+    let mut missing_normals = 0usize;
     let mut document = MeshDocument::new();
 
     // Texture slots are keyed by retained source object id.
@@ -105,6 +87,9 @@ pub fn import_fbx_asset(
     let mut material_slots: BTreeMap<i64, u16> = BTreeMap::new();
     for material in &imported.materials {
         let name = if material.name.trim().is_empty() { format!("material-{}", material.source_id) } else { material.name.clone() };
+        let name = if document.materials().iter().any(|slot| slot.name == name.trim()) {
+            format!("fbx:{}:{name}", material.source_id)
+        } else { name };
         let diffuse = material.diffuse.unwrap_or([0.72, 0.72, 0.74]);
         let opacity = material.opacity.unwrap_or(1.0) as f32;
         let base = [diffuse[0] as f32, diffuse[1] as f32, diffuse[2] as f32, opacity];
@@ -112,9 +97,17 @@ pub fn import_fbx_asset(
         document.set_material_base_factor(slot, Some(base))?;
         let alpha_mode = if opacity < 1.0 { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
         document.set_material_surface(slot, alpha_mode, 0.5, material.double_sided.unwrap_or(false))?;
-        for &texture_id in &material.texture_ids {
-            if let Some(&texture_slot) = texture_slots.get(&texture_id) {
-                document.assign_texture_usage(slot, Some(texture_slot), TextureUsage::Base)?;
+        for edge in imported.connections.iter().filter(|e| e.destination == material.source_id) {
+            if let Some(&texture_slot) = texture_slots.get(&edge.source) {
+                let usage = match edge.property.as_str() {
+                    "DiffuseColor" | "Diffuse" | "BaseColor" | "" => TextureUsage::Base,
+                    "NormalMap" => TextureUsage::Normal,
+                    other => {
+                        texture_warnings.push(format!("fbx: material {name} texture property {other} not applied"));
+                        continue;
+                    }
+                };
+                document.assign_texture_usage(slot, Some(texture_slot), usage)?;
             }
         }
         material_slots.insert(material.source_id, slot);
@@ -125,6 +118,19 @@ pub fn import_fbx_asset(
     let mut uv_corners = 0usize;
     for mesh in &imported.meshes {
         let mut mesh_doc = Mesh::new();
+        let models: Vec<_> = imported.connections.iter().filter(|e| e.source == mesh.source_id && e.link_type == "OO")
+            .filter_map(|e| imported.models.iter().find(|m| m.source_id == e.destination)).collect();
+        let bindings = |id| imported.connections.iter().filter(|e| e.destination == id && e.link_type == "OO")
+            .filter_map(|e| material_slots.get(&e.source).copied()).collect::<Vec<_>>();
+        let slots = models.first().map(|m| bindings(m.source_id)).unwrap_or_default();
+        if models.iter().skip(1).any(|m| bindings(m.source_id) != slots) {
+            return Err(Error::unsupported("fbx: instanced geometry has differing material tables"));
+        }
+        let no_table = slots.is_empty() && imported.materials.is_empty();
+        if no_table && mesh.materials.is_some() {
+            texture_warnings.push(format!("fbx: mesh {} has no source material table; using default", mesh.source_id));
+        }
+        let mut cursor = 0;
         let vertex_ids: Vec<media_mesh::VertexId> = mesh.vertices.iter().map(|position| mesh_doc.add_vertex([position[0] as f32, position[1] as f32, position[2] as f32])).collect();
 
         let mut uv_samples: Vec<CornerUv> = Vec::new();
@@ -132,37 +138,47 @@ pub fn import_fbx_asset(
         let mut face_material: Vec<(media_mesh::FaceId, Option<u16>)> = Vec::with_capacity(mesh.polygons.len());
 
         for (polygon_index, polygon) in mesh.polygons.iter().enumerate() {
+            let start = cursor;
+            cursor += polygon.len();
+            if polygon.len() < 3 || polygon.len() == 3 && (polygon[0] == polygon[1] || polygon[1] == polygon[2] || polygon[2] == polygon[0]) {
+                if strict {
+                    return Err(Error::invalid_input(format!("fbx: degenerate polygon {polygon_index}")));
+                }
+                degenerate += 1;
+                continue;
+            }
             let loop_ids: Vec<media_mesh::VertexId> = match polygon.iter().map(|&index| vertex_ids.get(index as usize).copied()).collect::<Option<Vec<_>>>() {
                 Some(ids) => ids,
                 None => return Err(Error::invalid_input(format!("fbx: mesh `{}` polygon {polygon_index} references a missing vertex", mesh.name))),
             };
             let face_id = mesh_doc.add_face(&loop_ids).map_err(|error| Error::invalid_input(format!("fbx: mesh `{}` face {polygon_index}: {}", mesh.name, error.message)))?;
 
-            let normal_layer = mesh.normals.as_ref();
-            let uv_layer = mesh.uvs.as_ref();
-            for (corner, _) in loop_ids.iter().enumerate() {
-                if let Some(layer) = normal_layer {
-                    let index = normal_index(layer, corner);
-                    if let Some(value) = layer.normals.get(index) {
-                        normal_samples.push(CornerNormal { face: face_id, corner: corner as u32, normal: [value[0] as f32, value[1] as f32, value[2] as f32] });
+            for (corner, &vertex) in polygon.iter().enumerate() {
+                let index = |mapping: &str, reference: &str, indices: &[i32]| {
+                    layer_index(mapping, reference, indices, polygon_index, vertex, start + corner)
+                };
+                if let Some(layer) = &mesh.normals {
+                    let value = index(&layer.mapping, &layer.reference, &layer.indices).and_then(|i| layer.normals.get(i))
+                        .ok_or_else(|| Error::invalid_input(format!("fbx: invalid normal at face {polygon_index} corner {corner}")))?;
+                    if value.iter().map(|x| x * x).sum::<f64>() <= 1e-12 {
+                        missing_normals += 1;
+                    } else {
+                        normal_samples.push(CornerNormal { face: face_id, corner: corner as u32, normal: value.map(|v| v as f32) });
                     }
                 }
-                if let Some(layer) = uv_layer {
-                    let index = uv_index(layer, corner);
-                    if let Some(value) = layer.uv.get(index) {
-                        uv_samples.push(CornerUv { face: face_id, corner: corner as u32, uv: [value[0] as f32, value[1] as f32] });
-                    }
+                if let Some(layer) = &mesh.uvs {
+                    let value = index(&layer.mapping, &layer.reference, &layer.indices).and_then(|i| layer.uv.get(i))
+                        .ok_or_else(|| Error::invalid_input(format!("fbx: invalid UV at face {polygon_index} corner {corner}")))?;
+                    uv_samples.push(CornerUv { face: face_id, corner: corner as u32, uv: value.map(|v| v as f32) });
                 }
             }
-
-            let material_slot = mesh
-                .materials
-                .as_ref()
-                .and_then(|layer| layer.materials.get(polygon_index).copied())
-                .filter(|&index| index >= 0)
-                .and_then(|index| imported.materials.get(index as usize))
-                .and_then(|material| material_slots.get(&material.source_id))
-                .copied();
+            let material_slot = if let Some(layer) = &mesh.materials {
+                let i = if layer.mapping == "AllSame" { 0 } else { polygon_index };
+                let local = *layer.materials.get(i).ok_or_else(|| Error::invalid_input("fbx: missing material index"))?;
+                if local < 0 || (no_table && local == 0) { None } else {
+                    Some(*slots.get(local as usize).ok_or_else(|| Error::invalid_input(format!("fbx: missing local material {local}")))?)
+                }
+            } else { slots.first().copied() };
             face_material.push((face_id, material_slot));
         }
 
@@ -181,26 +197,31 @@ pub fn import_fbx_asset(
 
         let name = if mesh.name.trim().is_empty() { format!("mesh-{}", mesh.source_id) } else { mesh.name.clone() };
         let definition = document.add_definition(&name, mesh_doc)?;
-        document.add_object(&name, definition, geometry::Affine3::IDENTITY)?;
+        if models.is_empty() {
+            document.add_object(&name, definition, basis)?;
+        }
+        for model in models {
+            let label = if model.name.trim().is_empty() { &name } else { &model.name };
+            document.add_object(label, definition, basis.then(&world[&model.source_id]))?;
+        }
         total_vertices += vertex_ids.len();
         total_faces += mesh.polygons.len();
     }
 
     let mut warnings = collect_warnings(&imported);
     warnings.extend(texture_warnings);
-    if skin_applied + skin_missing_bone + skin_missing_bind > 0 {
-        warnings.push(format!(
-            "fbx: {skin_applied} skin cluster(s) applied against bone world and bind matrices; {skin_missing_bone} missing bone, {skin_missing_bind} missing bind"
-        ));
+    if missing_normals > 0 {
+        warnings.push(format!("fbx: {missing_normals} zero normals omitted; using geometry normals"));
     }
-    if animations > 0 {
-        warnings.push(format!("fbx: {animations} animation take(s) retained; curve sampling is evaluated in the animation stage"));
+    if degenerate > 0 {
+        warnings.push(format!("fbx: skipped {degenerate} short polygons or repeated-index triangles"));
+        total_faces -= degenerate;
+    }
+    if joints > 0 || animations > 0 {
+        warnings.push(format!("fbx: source has {joints} bones and {animations} sampled track stacks; static import creates no rig or clips"));
     }
     if !imported.models.is_empty() {
-        warnings.push(format!(
-            "fbx: {} model node(s) placed at identity; world transforms were evaluated but the editable-document transform projection is not applied in this static stage",
-            imported.models.len()
-        ));
+        warnings.push("fbx: applied world TRS and unit conversion; pivots, pre-rotation and geometric offsets are not evaluated".into());
     }
 
     let report = media_mesh::ImportReport {
@@ -210,20 +231,12 @@ pub fn import_fbx_asset(
         vertices: total_vertices,
         faces: total_faces,
         uv_corners,
-        joints,
+        joints: 0,
         textures: document.textures().len(),
-        animations,
+        animations: 0,
         warnings,
     };
     Ok((document, report))
-}
-
-fn normal_index(layer: &LayerNormal, corner: usize) -> usize {
-    layer.indices.get(corner).copied().map(|index| index as usize).unwrap_or(corner)
-}
-
-fn uv_index(layer: &LayerUv, corner: usize) -> usize {
-    layer.indices.get(corner).copied().map(|index| index as usize).unwrap_or(corner)
 }
 
 fn add_texture(
@@ -246,11 +259,19 @@ fn add_texture(
             return None;
         }
     };
-    let Some(mime) = media_type(&texture.format_hint) else {
-        warnings.push(format!("fbx: texture `{}` container `{}` is not stored by the editable document", texture.name, texture.format_hint));
-        return None;
+    let png = if bytes.starts_with(b"\x89PNG") { bytes } else {
+        let uri = format!("source.{}", texture.format_hint);
+        let converted = crate::decode_texture(&uri, &bytes).and_then(|bitmap| {
+            data_binary_png::encode_png(bitmap.width, bitmap.height, &bitmap.rgba).map_err(|e| Error::invalid_input(e.to_string()))
+        });
+        match converted {
+            Ok(bytes) => bytes,
+            Err(e) => { warnings.push(format!("fbx: texture {}: {}", texture.source_id, e.message)); return None; }
+        }
     };
-    document.add_texture(&texture.name, mime, bytes).ok()
+    if let Some(index) = document.textures().iter().position(|t| t.bytes == png) { return Some(index as u16); }
+    let name = format!("fbx:{}:{}", texture.source_id, texture.name);
+    document.add_texture(&name, "image/png", png).map_err(|e| warnings.push(e.message)).ok()
 }
 
 fn collect_warnings(imported: &ImportedDocument) -> Vec<String> {
