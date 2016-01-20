@@ -32,6 +32,8 @@ export interface ImportAssetRequest {
     readonly resources?: Record<string, Uint8Array>;
     /** PMX only: absolute asset path; sibling files beside it resolve through the filesystem resolver. */
     readonly sourcePath?: string;
+    /** FBX only: path of the FBX within an in-memory package. Resource keys are relative to the package root. */
+    readonly assetEntry?: string;
     /** PMX only: reject any missing or unsupported piece instead of producing a soft preview. */
     readonly strict?: boolean;
     /** Aborts before the work starts; an already-aborted signal is refused as `cancelled`. */
@@ -373,7 +375,7 @@ export async function importAsset(request: ImportAssetRequest): Promise<Imported
         path,
         bytes: data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer),
     }));
-    const answer: NativeImportAssetAnswer = native.docImportAsset(format, bytes, resources, request.strict, request.sourcePath);
+    const answer: NativeImportAssetAnswer = native.docImportAsset(format, bytes, resources, request.strict, request.sourcePath, request.assetEntry);
     return {
         project: Project.open(answer.document),
         report: {

@@ -943,6 +943,7 @@ export interface NativeBinding {
         resources?: ReadonlyArray<{ readonly path: string; readonly bytes: Uint8Array }>,
         strict?: boolean,
         sourcePath?: string,
+        assetEntry?: string,
     ): NativeImportAssetAnswer;
     /** Reads the timeline audio state; `state` is null before any timeline exists. */
     audioState(document: string): { state: NativeAudioState | null };

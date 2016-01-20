@@ -10,6 +10,7 @@ mod common;
 mod blend;
 mod companion;
 mod fbx;
+mod fbx_skin;
 mod max;
 mod maya;
 mod pmd;
@@ -155,6 +156,22 @@ pub fn import_asset_with_strictness(
     strict: bool,
     source_path: Option<&str>,
 ) -> Result<ImportedAsset, Error> {
+    import_asset_with_entry(format, bytes, resources, strict, source_path, None)
+}
+
+/// Imports with an optional FBX entry path relative to an in-memory package.
+/// In package mode, resource keys are package-relative and disk access is disabled.
+pub fn import_asset_with_entry(
+    format: AssetFormat,
+    bytes: &[u8],
+    resources: &BTreeMap<String, Vec<u8>>,
+    strict: bool,
+    source_path: Option<&str>,
+    asset_entry: Option<&str>,
+) -> Result<ImportedAsset, Error> {
+    if asset_entry.is_some() && (format != AssetFormat::Fbx || source_path.is_some()) {
+        return Err(Error::invalid_input("asset entry is only supported for in-memory FBX packages"));
+    }
     let resource_root = source_path.map(std::path::Path::new).and_then(|path| path.parent());
     let on_disk = |resources: &BTreeMap<String, Vec<u8>>| -> Result<BTreeMap<String, Vec<u8>>, Error> {
         common::fs_map(resource_root, resources)
@@ -201,7 +218,7 @@ pub fn import_asset_with_strictness(
             (document, report, None, None, None, None)
         }
         AssetFormat::Fbx => {
-            let (document, report) = fbx::import_fbx_asset(bytes, resources, strict, resource_root)?;
+            let (document, report) = fbx::import_fbx_asset(bytes, resources, strict, resource_root, asset_entry)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Vrm => {
@@ -1371,6 +1388,85 @@ mod tests {
         assert_eq!(imported.report.definitions, 1);
         assert_eq!(imported.report.vertices, 3);
         assert_eq!(imported.report.faces, 1);
+    }
+
+    #[test]
+    fn fbx_bind_pose_and_package_texture_survive_reopening_and_move_the_same_mesh() {
+        let source = r#"; FBX 7.3.0 project file
+Objects: {
+    Model: 10, "Mesh", "Mesh" {
+    }
+    Model: 20, "Root", "LimbNode" {
+    }
+    Geometry: 30, "Triangle", "Mesh" {
+        Vertices: *9 { a: 0.0,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,0.0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+    }
+    Deformer: 40, "Linear Skin", "Skin" {
+        SkinningType: "Linear"
+    }
+    Deformer: 50, "Root Cluster", "Cluster" {
+        Indexes: *3 { a: 0,1,2 }
+        Weights: *3 { a: 1.0,1.0,1.0 }
+        Transform: *16 { a: 1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 3.0,0.0,0.0,1.0 }
+        TransformLink: *16 { a: 1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 2.0,0.0,0.0,1.0 }
+    }
+    Pose: 60, "BindPose", "BindPose" {
+        PoseNode: {
+            Node: 10
+            Matrix: *16 { a: 1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 5.0,0.0,0.0,1.0 }
+        }
+    }
+    Material: 70, "Source surface", "" {
+    }
+    Texture: 80, "Source color", "" {
+        RelativeFilename: "../Textures/色.png"
+    }
+}
+Connections: {
+    C: "OO", 30, 10, "" {
+    }
+    C: "OO", 40, 30, "" {
+    }
+    C: "OO", 50, 40, "" {
+    }
+    C: "OO", 20, 50, "" {
+    }
+    C: "OO", 70, 10, "" {
+    }
+    C: "OP", 80, 70, "DiffuseColor" {
+    }
+}
+"#;
+        let rgba = [40, 80, 160, 127];
+        let png = data_binary_png::encode_png(1, 1, &rgba).unwrap();
+        let resources = BTreeMap::from([("Textures/色.png".into(), png)]);
+        let imported = import_asset_with_entry(AssetFormat::Fbx, source.as_bytes(), &resources, false, None, Some("Models/馬.fbx")).unwrap();
+        assert_eq!((imported.report.joints, imported.report.textures), (1, 1), "{:?}", imported.report.warnings);
+        let mut doc = decode_document(&imported.document).unwrap();
+        let texture = &doc.textures()[0];
+        assert_eq!(crate::decode_texture("source.png", &texture.bytes).unwrap().rgba.as_slice(), &rgba);
+        assert_eq!(doc.materials()[1].alpha_mode, media_mesh::MaterialAlphaMode::Blend);
+        assert_eq!(doc.objects()[0].transform.t, [50., 0., 0.]);
+        assert_eq!(doc.skeleton().unwrap().joints()[0].head, [20., 0., 0.]);
+        assert_eq!(doc.definitions()[0].weights.len(), 3);
+        let clip = media_mesh::ClipRecord {
+            name: "turn".into(), length: 2, window: None, loop_mode: Default::default(), translations: vec![], morphs: vec![], objects: vec![],
+            tracks: vec![media_mesh::RotationTrack { joint: "Root".into(), keys: [0, 2].into_iter().map(|at| media_mesh::RotationKey {
+                at, axis: [0.,0.,1.], degrees: at as f32 * 45., ease: Default::default(), curve: None,
+            }).collect() }],
+        };
+        doc.add_clip(clip).unwrap();
+        let doc = decode_document(&doc.to_json().unwrap()).unwrap();
+        for (frame, expected) in [(0., [50.,0.,0.]), (2., [20.,30.,0.])] {
+            let view = doc.evaluated_view(&doc.evaluate_clip("turn", frame).unwrap()).unwrap();
+            let point = view.definition_mesh(view.objects()[0].definition).unwrap().position(media_mesh::VertexId(0)).unwrap();
+            assert!(geometry::distance3(point, expected) < 1e-4, "{point:?}");
+        }
+        let nonlinear = source.replace("SkinningType: \"Linear\"", "SkinningType: \"DualQuaternion\"");
+        let preview = import_asset_with_entry(AssetFormat::Fbx, nonlinear.as_bytes(), &resources, false, None, Some("Models/馬.fbx")).unwrap();
+        assert_eq!(preview.report.joints, 0);
+        assert!(preview.report.warnings.iter().any(|warning| warning.contains("DualQuaternion")));
     }
 
     #[test]

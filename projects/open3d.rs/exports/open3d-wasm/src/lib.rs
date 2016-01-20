@@ -3518,7 +3518,7 @@ struct ImportAssetAnswer {
 /// optional external resources. `strict` rejects PMX/PMD/FBX shortfalls; the
 /// default is a soft preview that lists its losses.
 #[wasm_function(js_name = "docImportAsset")]
-fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportResourceDto>>, strict: Option<bool>) -> Result<ImportAssetAnswer, String> {
+fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportResourceDto>>, strict: Option<bool>, source_path: Option<String>, asset_entry: Option<String>) -> Result<ImportAssetAnswer, String> {
     let format = doc::AssetFormat::parse(&format).map_err(failure)?;
     let mut resolved = std::collections::BTreeMap::new();
     for entry in resources.unwrap_or_default() {
@@ -3526,7 +3526,8 @@ fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportRe
             return Err(failure(open3d::Error::invalid_input(format!("duplicate import resource `{}`", entry.path))));
         }
     }
-    let imported = doc::import_asset_with_strictness(format, &bytes.0, &resolved, strict.unwrap_or_default(), None).map_err(failure)?;
+    let _ = source_path; // WASM resolves only the explicit in-memory resources.
+    let imported = doc::import_asset_with_entry(format, &bytes.0, &resolved, strict.unwrap_or_default(), None, asset_entry.as_deref()).map_err(failure)?;
     Ok(ImportAssetAnswer {
         document: imported.document,
         report: ImportReportDto {

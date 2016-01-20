@@ -1,11 +1,11 @@
-//! FBX 7.x static import: project the Boost neutral FBX scene onto an editable
+//! FBX 7.x import: project the Boost neutral FBX scene onto an editable
 //! Open3D document.
 //!
 //! The Boost `data-binary-fbx` reader owns the binary/ASCII record stream, typed
 //! scalar and array properties, bounds, index checks, the stable source-id
 //! mapping and the loss report. This adapter only maps retained meshes,
 //! materials and textures onto the neutral mesh document. Static placements
-//! use the retained model hierarchy; skin and animation are reported separately.
+//! use the retained model hierarchy and supported meshes use their authored bind data.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -41,9 +41,14 @@ pub fn import_fbx_asset(
     resources: &BTreeMap<String, Vec<u8>>,
     strict: bool,
     root: Option<&Path>,
+    asset_entry: Option<&str>,
 ) -> Result<(MeshDocument, media_mesh::ImportReport), Error> {
     let map = fbx_map(root, resources)?;
-    let memory = MemoryResolver::from_map(map.clone()).map_err(Error::from)?;
+    let memory = MemoryResolver::from_map(map).map_err(Error::from)?;
+    let memory = match asset_entry {
+        Some(entry) => memory.with_asset_entry(entry).map_err(Error::from)?,
+        None => memory,
+    };
     let resolver: &dyn ResourceResolver = &memory;
     let mode = if strict { BuildMode::Strict } else { BuildMode::Soft };
     let imported = data_binary_fbx::import_fbx(bytes, resolver, mode).map_err(Error::from)?;
@@ -74,13 +79,28 @@ pub fn import_fbx_asset(
     let mut degenerate = 0usize;
     let mut missing_normals = 0usize;
     let mut document = MeshDocument::new();
+    let mut rig_warnings = Vec::new();
+    let mut rig = match crate::fbx_skin::prepare(&imported, basis, &world) {
+        Ok(rig) => rig,
+        Err(error) if strict => return Err(error),
+        Err(error) => { rig_warnings.push(format!("[fbx.skin.unbound] {}", error.message)); None }
+    };
+    let rig_applied = rig.is_some();
+    if let Some(rig) = &rig {
+        document.set_skeleton(&rig.joints)?;
+        if rig.helper_count > 0 {
+            rig_warnings.push(format!("fbx: {} unweighted helper joints lack bind matrices and use preview TRS", rig.helper_count));
+        }
+    }
 
     // Texture slots are keyed by retained source object id.
     let mut texture_warnings: Vec<String> = Vec::new();
     let mut texture_slots: BTreeMap<i64, u16> = BTreeMap::new();
+    let mut has_alpha = std::collections::BTreeSet::new();
     for texture in &imported.textures {
-        if let Some(slot) = add_texture(&mut document, texture, resolver, &mut texture_warnings) {
+        if let Some((slot, alpha)) = add_texture(&mut document, texture, resolver, &mut texture_warnings) {
             texture_slots.insert(texture.source_id, slot);
+            if alpha { has_alpha.insert(slot); }
         }
     }
 
@@ -95,8 +115,7 @@ pub fn import_fbx_asset(
         let base = [diffuse[0] as f32, diffuse[1] as f32, diffuse[2] as f32, opacity];
         let slot = document.add_material(&name, &color_hex(base))?;
         document.set_material_base_factor(slot, Some(base))?;
-        let alpha_mode = if opacity < 1.0 { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
-        document.set_material_surface(slot, alpha_mode, 0.5, material.double_sided.unwrap_or(false))?;
+        let mut blend = opacity < 1.0;
         for edge in imported.connections.iter().filter(|e| e.destination == material.source_id) {
             if let Some(&texture_slot) = texture_slots.get(&edge.source) {
                 let usage = match edge.property.as_str() {
@@ -108,8 +127,11 @@ pub fn import_fbx_asset(
                     }
                 };
                 document.assign_texture_usage(slot, Some(texture_slot), usage)?;
+                if usage == TextureUsage::Base && has_alpha.contains(&texture_slot) { blend = true; }
             }
         }
+        let alpha_mode = if blend { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
+        document.set_material_surface(slot, alpha_mode, 0.5, material.double_sided.unwrap_or(false))?;
         material_slots.insert(material.source_id, slot);
     }
 
@@ -197,19 +219,25 @@ pub fn import_fbx_asset(
 
         let name = if mesh.name.trim().is_empty() { format!("mesh-{}", mesh.source_id) } else { mesh.name.clone() };
         let definition = document.add_definition(&name, mesh_doc)?;
+        let bind = if let Some(bind) = rig.as_mut().and_then(|rig| rig.meshes.remove(&mesh.source_id)) {
+            document.set_weights(definition, bind.weights)?;
+            Some((bind.model, bind.placement))
+        } else { None };
         if models.is_empty() {
             document.add_object(&name, definition, basis)?;
         }
         for model in models {
             let label = if model.name.trim().is_empty() { &name } else { &model.name };
-            document.add_object(label, definition, basis.then(&world[&model.source_id]))?;
+            let transform = bind.filter(|(id, _)| *id == model.source_id).map_or_else(|| basis.then(&world[&model.source_id]), |(_, placement)| placement);
+            document.add_object(label, definition, transform)?;
         }
         total_vertices += vertex_ids.len();
         total_faces += mesh.polygons.len();
     }
 
-    let mut warnings = collect_warnings(&imported);
+    let mut warnings = collect_warnings(&imported, rig_applied);
     warnings.extend(texture_warnings);
+    warnings.extend(rig_warnings);
     if missing_normals > 0 {
         warnings.push(format!("fbx: {missing_normals} zero normals omitted; using geometry normals"));
     }
@@ -217,11 +245,14 @@ pub fn import_fbx_asset(
         warnings.push(format!("fbx: skipped {degenerate} short polygons or repeated-index triangles"));
         total_faces -= degenerate;
     }
-    if joints > 0 || animations > 0 {
-        warnings.push(format!("fbx: source has {joints} bones and {animations} sampled track stacks; static import creates no rig or clips"));
+    if !rig_applied && joints > 0 {
+        warnings.push(format!("fbx: source has {joints} bones; no editable rig was created"));
     }
-    if !imported.models.is_empty() {
-        warnings.push("fbx: applied world TRS and unit conversion; pivots, pre-rotation and geometric offsets are not evaluated".into());
+    if animations > 0 {
+        warnings.push(format!("fbx: {animations} source animation stacks retained by the reader; no editable clip was created"));
+    }
+    if !rig_applied && !imported.models.is_empty() {
+        warnings.push("fbx: applied preview world TRS and unit conversion; pivots, pre-rotation and geometric offsets are not evaluated".into());
     }
 
     let report = media_mesh::ImportReport {
@@ -231,7 +262,7 @@ pub fn import_fbx_asset(
         vertices: total_vertices,
         faces: total_faces,
         uv_corners,
-        joints: 0,
+        joints: rig.as_ref().map_or(0, |rig| rig.joints.len()),
         textures: document.textures().len(),
         animations: 0,
         warnings,
@@ -244,7 +275,7 @@ fn add_texture(
     texture: &TextureRecord,
     resolver: &dyn ResourceResolver,
     warnings: &mut Vec<String>,
-) -> Option<u16> {
+) -> Option<(u16, bool)> {
     let bytes = match &texture.source {
         TextureSource::Embedded(bytes) => bytes.clone(),
         TextureSource::External { stored_path, normalized_uri } => {
@@ -259,22 +290,22 @@ fn add_texture(
             return None;
         }
     };
-    let png = if bytes.starts_with(b"\x89PNG") { bytes } else {
-        let uri = format!("source.{}", texture.format_hint);
-        let converted = crate::decode_texture(&uri, &bytes).and_then(|bitmap| {
-            data_binary_png::encode_png(bitmap.width, bitmap.height, &bitmap.rgba).map_err(|e| Error::invalid_input(e.to_string()))
-        });
-        match converted {
+    let is_png = bytes.starts_with(b"\x89PNG");
+    let uri = if is_png { "source.png".to_owned() } else { format!("source.{}", texture.format_hint) };
+    let bitmap = crate::decode_texture(&uri, &bytes).map_err(|e| warnings.push(format!("fbx: texture {}: {}", texture.source_id, e.message))).ok()?;
+    let alpha = bitmap.rgba.chunks_exact(4).any(|pixel| pixel[3] < 255);
+    let png = if is_png { bytes } else {
+        match data_binary_png::encode_png(bitmap.width, bitmap.height, &bitmap.rgba) {
             Ok(bytes) => bytes,
-            Err(e) => { warnings.push(format!("fbx: texture {}: {}", texture.source_id, e.message)); return None; }
+            Err(e) => { warnings.push(format!("fbx: texture {}: {e}", texture.source_id)); return None; }
         }
     };
-    if let Some(index) = document.textures().iter().position(|t| t.bytes == png) { return Some(index as u16); }
+    if let Some(index) = document.textures().iter().position(|t| t.bytes == png) { return Some((index as u16, alpha)); }
     let name = format!("fbx:{}:{}", texture.source_id, texture.name);
-    document.add_texture(&name, "image/png", png).map_err(|e| warnings.push(e.message)).ok()
+    document.add_texture(&name, "image/png", png).map_err(|e| warnings.push(e.message)).ok().map(|slot| (slot, alpha))
 }
 
-fn collect_warnings(imported: &ImportedDocument) -> Vec<String> {
+fn collect_warnings(imported: &ImportedDocument, rig_applied: bool) -> Vec<String> {
     let mut warnings: Vec<String> = Vec::new();
     for entry in &imported.losses.soft_entries {
         warnings.push(loss_entry_line(&entry.code, &entry.message, &entry.segment, &entry.resource_uri));
@@ -283,6 +314,7 @@ fn collect_warnings(imported: &ImportedDocument) -> Vec<String> {
         warnings.push(loss_entry_line(&entry.code, &entry.message, &entry.segment, &entry.resource_uri));
     }
     for section in &imported.losses.unevaluated {
+        if rig_applied && matches!(section.name.as_str(), "LimbNode" | "Bone" | "Cluster" | "Skin") { continue; }
         warnings.push(format!("{}: {} record(s) not evaluated: {}", section.name, section.declared_count, section.reason));
     }
     for entry in &imported.losses.undecodable_formats {

@@ -302,7 +302,7 @@ pub fn import_scene(
                 }
             }
             let (mesh, mut imported) =
-                crate::fbx::import_fbx_asset(&model.asset_bytes, &files, strict, None)?;
+                crate::fbx::import_fbx_asset(&model.asset_bytes, &files, strict, None, None)?;
             let mut losses = collect_losses(&doc.losses.soft_entries, &doc.losses.fatal_entries);
             let message = "unitypackage: embedded FBX only; Unity prefab, scene placement, importer settings, material bindings and shaders are not evaluated";
             losses.push(CompanionLoss {

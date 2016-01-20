@@ -3697,7 +3697,7 @@ struct ImportAssetAnswer {
 /// default is a soft preview that lists its losses. `sourcePath` resolves
 /// sibling files on disk.
 #[function(js_name = "docImportAsset")]
-fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportResourceDto>>, strict: Option<bool>, source_path: Option<String>) -> Result<ImportAssetAnswer> {
+fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportResourceDto>>, strict: Option<bool>, source_path: Option<String>, asset_entry: Option<String>) -> Result<ImportAssetAnswer> {
     let format = doc::AssetFormat::parse(&format).map_err(native_error)?;
     let mut resolved = std::collections::BTreeMap::new();
     for entry in resources.unwrap_or_default() {
@@ -3705,7 +3705,7 @@ fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportRe
             return Err(native_error(Error::invalid_input(format!("duplicate import resource `{}`", entry.path))));
         }
     }
-    let imported = doc::import_asset_with_strictness(format, &bytes.0, &resolved, strict.unwrap_or_default(), source_path.as_deref()).map_err(native_error)?;
+    let imported = doc::import_asset_with_entry(format, &bytes.0, &resolved, strict.unwrap_or_default(), source_path.as_deref(), asset_entry.as_deref()).map_err(native_error)?;
     Ok(ImportAssetAnswer {
         document: imported.document,
         report: ImportReportDto {
