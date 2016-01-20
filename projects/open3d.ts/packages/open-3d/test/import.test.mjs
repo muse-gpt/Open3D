@@ -11,6 +11,25 @@ import { deflateSync, inflateSync } from 'node:zlib';
 
 import { Project, importAsset } from '../dist/index.js';
 
+test('Maya ASCII imports a placed mesh through the public API and survives reopening', async () => {
+    const source = new TextEncoder().encode([
+        '//Maya ASCII 2023 scene',
+        'createNode transform -n "root";',
+        'setAttr ".t" -type "double3" 1 2 3;',
+        'createNode mesh -n "surface" -p "root";',
+        'setAttr ".vt[0:2]" -type "float3" 0 0 0 1 0 0 0 1 0;',
+        'setAttr ".ed[0:2]" 0 1 0 2 1 0 2 0 0;',
+        'setAttr ".fc[0]" -type "polyFaces" f 3 0 -2 2;',
+    ].join('\n'));
+    const { project, report, scene } = await importAsset({ format: 'ma', source });
+    assert.equal(scene.evaluable, true);
+    assert.equal(scene.complete, false);
+    assert.equal(scene.objects, 2);
+    assert.equal(report.objects, 1);
+    assert.equal(report.faces, 1);
+    assert.deepEqual(Project.open(project.current().text).current().summary().worldBounds.min, [10, 20, 30]);
+});
+
 const obj = [
     'o lid',
     'v 0 0 0',

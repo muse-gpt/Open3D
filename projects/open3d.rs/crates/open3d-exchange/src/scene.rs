@@ -1,19 +1,16 @@
 //! Third-party scene container wiring: `.blend`, `.ma`/`.mb`, `.unitypackage`,
 //! `.max` and `.c4d`.
 //!
-//! The Boost readers own the binary/ASCII record stream, index checks, the
-//! neutral source-id mapping and the loss report. This adapter only projects
-//! retained facts onto the import report. A recognized but non-evaluable format
-//! surfaces a diagnostic report (`evaluable = false`) instead of a fake empty
-//! editable document; geometry, skeleton, skinning and animation projection
-//! remain owned by the downstream scene stage.
+//! Boost decodes the source records; Open3D projects the supported subset into
+//! an editable scene and reports losses. A diagnostic-only container has no
+//! geometry and explicitly reports that it cannot be evaluated.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use data_binary_asset::{AssetCode, AssetError, BuildMode};
-use media_types::Error;
 use media_mesh::MeshDocument;
+use media_types::Error;
 
 use crate::companion::CompanionLoss;
 
@@ -24,7 +21,7 @@ pub enum SceneFormat {
     Blend,
     /// Maya ASCII `.ma`.
     MayaAscii,
-    /// Maya binary `.mb`, recognized but not evaluable.
+    /// Maya binary `.mb` (saved FOR8 geometry).
     MayaBinary,
     /// Unity package archive.
     UnityPackage,
@@ -49,8 +46,7 @@ impl SceneFormat {
     }
 }
 
-/// Structured report for a scene container that does not project onto an
-/// editable mesh document in this static stage.
+/// Reports the source records and losses alongside the actual editable import.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SceneReport {
     /// Recognized container label.
@@ -83,16 +79,23 @@ fn asset_error(error: &AssetError) -> Error {
         .with_context("asset_code", error.code.tail())
 }
 
-fn collect_losses(soft: &[data_binary_asset::LossEntry], fatal: &[data_binary_asset::LossEntry]) -> Vec<CompanionLoss> {
+fn collect_losses(
+    soft: &[data_binary_asset::LossEntry],
+    fatal: &[data_binary_asset::LossEntry],
+) -> Vec<CompanionLoss> {
     let mut losses: Vec<CompanionLoss> = soft
         .iter()
-        .map(|entry| CompanionLoss { code: entry.code.clone(), message: entry.message.clone(), soft: true })
+        .map(|entry| CompanionLoss {
+            code: entry.code.clone(),
+            message: entry.message.clone(),
+            soft: true,
+        })
         .collect();
-    losses.extend(
-        fatal
-            .iter()
-            .map(|entry| CompanionLoss { code: entry.code.clone(), message: entry.message.clone(), soft: false }),
-    );
+    losses.extend(fatal.iter().map(|entry| CompanionLoss {
+        code: entry.code.clone(),
+        message: entry.message.clone(),
+        soft: false,
+    }));
     losses
 }
 
@@ -146,123 +149,235 @@ fn loss_line(loss: &CompanionLoss) -> String {
     }
 }
 
-/// Imports a recognized scene container, returning an empty editable document
-/// plus the structured scene report. Diagnostic-only formats do not fail the
-/// import; their non-evaluable status is reported instead of being faked as a
-/// complete mesh document.
+/// Imports the supported static scene subset and reports losses. A recognized
+/// diagnostic-only container reports no editable geometry.
 pub fn import_scene(
     format: SceneFormat,
     bytes: &[u8],
     strict: bool,
-    _resources: &BTreeMap<String, Vec<u8>>,
+    resources: &BTreeMap<String, Vec<u8>>,
     _root: Option<&Path>,
 ) -> Result<(MeshDocument, media_mesh::ImportReport, SceneReport), Error> {
-    let mode = if strict { BuildMode::Strict } else { BuildMode::Soft };
+    let mode = if strict {
+        BuildMode::Strict
+    } else {
+        BuildMode::Soft
+    };
     match format {
         SceneFormat::Blend => {
-            let doc = data_binary_blend::import_blend(bytes, mode).map_err(|error| asset_error(&error))?;
-            let vertices = doc.meshes.iter().map(|mesh| mesh.vertices.len()).sum();
-            let faces = doc.meshes.iter().map(|mesh| mesh.faces.len()).sum();
-            let losses = collect_losses(&doc.losses.soft_entries, &doc.losses.fatal_entries);
-            let complete = doc.losses.fatal_entries.is_empty();
-            Ok(report(
-                SceneFormat::Blend,
-                complete,
-                true,
-                doc.probe.header_note,
-                doc.objects.len(),
-                doc.meshes.len(),
-                doc.materials.len(),
-                doc.textures.len(),
-                vertices,
-                faces,
+            let doc = data_binary_blend::import_blend(bytes, mode)
+                .map_err(|error| asset_error(&error))?;
+            let mut losses = collect_losses(&doc.losses.soft_entries, &doc.losses.fatal_entries);
+            for section in &doc.losses.unevaluated {
+                losses.push(CompanionLoss {
+                    code: format!("blend.unevaluated.{}", section.name),
+                    message: section.reason.clone(),
+                    soft: true,
+                });
+            }
+            let mut warnings: Vec<_> = losses.iter().map(loss_line).collect();
+            let existing = warnings.len();
+            let (mesh, imported) = crate::blend::assemble(&doc, resources, strict, &mut warnings)?;
+            losses.extend(
+                warnings
+                    .into_iter()
+                    .skip(existing)
+                    .map(|message| CompanionLoss {
+                        code: "blend.projection".into(),
+                        message,
+                        soft: true,
+                    }),
+            );
+            let scene = SceneReport {
+                format: "blend".into(),
+                complete: false,
+                evaluable: true,
+                note: doc.probe.header_note,
+                objects: doc.objects.len(),
+                meshes: doc.meshes.len(),
+                materials: doc.materials.len(),
+                textures: doc.textures.len(),
+                vertices: doc.meshes.iter().map(|m| m.vertices.len()).sum(),
+                faces: doc.meshes.iter().map(|m| m.faces.len()).sum(),
                 losses,
-            ))
-        }
-        SceneFormat::MayaBinary => {
-            // Recognized Maya binary: deterministic diagnostic only, never a
-            // parsed mesh.
-            let probe = data_binary_maya::probe(bytes).map_err(|error| asset_error(&error))?;
-            let kind = match probe {
-                data_binary_maya::MayaKind::Binary => "binary",
-                data_binary_maya::MayaKind::Ascii => "ascii",
             };
-            let note = format!("Maya `.mb` reverse format recognized as `{kind}`; not evaluable in this stage");
-            Ok(report(SceneFormat::MayaBinary, false, false, note, 0, 0, 0, 0, 0, 0, Vec::new()))
+            Ok((mesh, imported, scene))
         }
-        SceneFormat::MayaAscii => {
-            let doc = data_binary_maya::import_maya(bytes, mode).map_err(|error| asset_error(&error))?;
-            let meshes = doc.nodes.iter().filter(|node| node.mesh.is_some()).count();
-            let materials = doc.nodes.iter().filter(|node| !node.material_refs.is_empty()).count();
-            let textures = doc.textures.len();
-            let vertices = doc.nodes.iter().filter_map(|node| node.mesh.as_ref()).map(|mesh| mesh.vertices.len()).sum();
-            let faces = doc.nodes.iter().filter_map(|node| node.mesh.as_ref()).map(|mesh| mesh.faces.len()).sum();
-            let losses = collect_losses(&doc.losses.soft_entries, &doc.losses.fatal_entries);
-            let complete = doc.losses.fatal_entries.is_empty();
-            Ok(report(
-                SceneFormat::MayaAscii,
-                complete,
-                true,
-                format!("Maya ASCII {}", doc.version),
-                doc.nodes.len(),
-                meshes,
-                materials,
-                textures,
-                vertices,
-                faces,
+        SceneFormat::MayaBinary | SceneFormat::MayaAscii => {
+            let doc =
+                data_binary_maya::import_maya(bytes, mode).map_err(|error| asset_error(&error))?;
+            let mut losses = collect_losses(&doc.losses.soft_entries, &doc.losses.fatal_entries);
+            for section in &doc.losses.unevaluated {
+                losses.push(CompanionLoss {
+                    code: format!("maya.unevaluated.{}", section.name),
+                    message: section.reason.clone(),
+                    soft: true,
+                });
+            }
+            let mut warnings: Vec<_> = losses.iter().map(loss_line).collect();
+            let existing = warnings.len();
+            let (mesh, imported) = crate::maya::assemble(&doc, strict, &mut warnings)?;
+            losses.extend(
+                warnings
+                    .into_iter()
+                    .skip(existing)
+                    .map(|message| CompanionLoss {
+                        code: "maya.projection".into(),
+                        message,
+                        soft: true,
+                    }),
+            );
+            let scene = SceneReport {
+                format: format.label().into(),
+                complete: false,
+                evaluable: true,
+                note: format!("Maya {} {}", format.label(), doc.version),
+                objects: doc.nodes.len(),
+                meshes: doc.nodes.iter().filter(|n| n.mesh.is_some()).count(),
+                materials: doc.mapping.materials.len(),
+                textures: doc.textures.len(),
+                vertices: doc
+                    .nodes
+                    .iter()
+                    .filter_map(|n| n.mesh.as_ref())
+                    .map(|m| m.vertices.len())
+                    .sum(),
+                faces: doc
+                    .nodes
+                    .iter()
+                    .filter_map(|n| n.mesh.as_ref())
+                    .map(|m| m.faces.len())
+                    .sum(),
                 losses,
-            ))
+            };
+            Ok((mesh, imported, scene))
         }
         SceneFormat::UnityPackage => {
-            let doc = data_binary_unitypackage::import_package(bytes, mode).map_err(|error| asset_error(&error))?;
-            let textures = doc.assets.iter().filter(|asset| asset.kind == data_binary_unitypackage::AssetKind::Texture).count();
-            let models = doc.assets.iter().filter(|asset| asset.kind == data_binary_unitypackage::AssetKind::Model).count();
-            let losses = collect_losses(&doc.losses.soft_entries, &doc.losses.fatal_entries);
-            let complete = doc.losses.fatal_entries.is_empty();
-            Ok(report(
-                SceneFormat::UnityPackage,
-                complete,
-                true,
-                format!("{} archive member(s)", doc.member_count),
-                models,
-                0,
-                0,
+            let doc = data_binary_unitypackage::import_package(bytes, mode)
+                .map_err(|error| asset_error(&error))?;
+            use data_binary_unitypackage::AssetKind;
+            let mut models = doc.assets.iter().filter(|a| a.kind == AssetKind::Model);
+            let model = models
+                .next()
+                .ok_or_else(|| Error::unsupported("unitypackage: no model asset"))?;
+            if models.next().is_some() || model.format_hint != "fbx" {
+                return Err(Error::unsupported(
+                    "unitypackage: preview requires exactly one FBX model asset",
+                ));
+            }
+            let base = model.pathname.rsplit_once('/').map(|(p, _)| p);
+            let mut names = BTreeMap::new();
+            let mut files = BTreeMap::new();
+            let textures = doc
+                .assets
+                .iter()
+                .filter(|a| a.kind == AssetKind::Texture)
+                .count();
+            for asset in doc.assets.iter().filter(|a| a.kind == AssetKind::Texture) {
+                let uri = base
+                    .and_then(|p| asset.pathname.strip_prefix(p)?.strip_prefix('/'))
+                    .unwrap_or(&asset.pathname);
+                let leaf = uri.rsplit('/').next().unwrap_or(uri);
+                names
+                    .entry(leaf)
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(uri));
+                if files
+                    .insert(uri.to_owned(), asset.asset_bytes.clone())
+                    .is_some()
+                {
+                    return Err(Error::invalid_input(format!(
+                        "unitypackage: ambiguous texture URI {uri}"
+                    )));
+                }
+            }
+            // A bare FBX filename can be resolved across package folders only
+            // when the entire package has exactly one candidate for that name.
+            for (leaf, uri) in names {
+                if let Some(uri) = uri
+                    && leaf != uri
+                    && !files.contains_key(leaf)
+                {
+                    files.insert(leaf.into(), files[uri].clone());
+                }
+            }
+            let (mesh, mut imported) =
+                crate::fbx::import_fbx_asset(&model.asset_bytes, &files, strict, None)?;
+            let mut losses = collect_losses(&doc.losses.soft_entries, &doc.losses.fatal_entries);
+            let message = "unitypackage: embedded FBX only; Unity prefab, scene placement, importer settings, material bindings and shaders are not evaluated";
+            losses.push(CompanionLoss {
+                code: "unitypackage.project_semantics".into(),
+                message: message.into(),
+                soft: true,
+            });
+            imported.warnings.extend(losses.iter().map(loss_line));
+            let scene = SceneReport {
+                format: "unitypackage".into(),
+                complete: false,
+                evaluable: true,
+                note: format!(
+                    "{} archive member(s); FBX {}",
+                    doc.member_count, model.pathname
+                ),
+                objects: imported.objects,
+                meshes: imported.definitions,
+                materials: imported.materials,
                 textures,
-                0,
-                0,
+                vertices: imported.vertices,
+                faces: imported.faces,
                 losses,
-            ))
+            };
+            Ok((mesh, imported, scene))
         }
         SceneFormat::Max => {
-            let probe = match data_binary_max::import_max(bytes) {
-                Ok(probe) => probe,
-                Err(error) if matches!(error.code, AssetCode::UnsupportedVersion) => {
-                    let losses = vec![CompanionLoss { code: error.wire_code(), message: error.message.clone(), soft: false }];
-                    return Ok(report(SceneFormat::Max, false, false, error.message, 0, 0, 0, 0, 0, 0, losses));
-                }
-                Err(error) => return Err(asset_error(&error)),
-            };
-            let losses = Vec::new();
-            Ok(report(
-                SceneFormat::Max,
-                probe.evaluable,
-                probe.evaluable,
-                probe.note,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
+            let src = data_binary_max::import_scene(bytes, mode).map_err(|e| asset_error(&e))?;
+            let mut warnings = src.warnings.clone();
+            let (mesh, imported) = crate::max::assemble(&src, strict, &mut warnings)?;
+            let losses = warnings
+                .into_iter()
+                .map(|message| CompanionLoss {
+                    code: "max.static_projection".into(),
+                    message,
+                    soft: true,
+                })
+                .collect();
+            let scene = SceneReport {
+                format: "max".into(),
+                complete: false,
+                evaluable: true,
+                note: format!("Max Scene root {:#06x}", src.version_tag),
+                objects: src.nodes.len(),
+                meshes: src.meshes.len(),
+                materials: 0,
+                textures: 0,
+                vertices: src.meshes.iter().map(|m| m.positions.len()).sum(),
+                faces: src.meshes.iter().map(|m| m.faces.len()).sum(),
                 losses,
-            ))
+            };
+            Ok((mesh, imported, scene))
         }
         SceneFormat::C4d => {
             let probe = match data_binary_c4d::import_c4d(bytes) {
                 Ok(probe) => probe,
                 Err(error) if matches!(error.code, AssetCode::UnsupportedVersion) => {
-                    let losses = vec![CompanionLoss { code: error.wire_code(), message: error.message.clone(), soft: false }];
-                    return Ok(report(SceneFormat::C4d, false, false, error.message, 0, 0, 0, 0, 0, 0, losses));
+                    let losses = vec![CompanionLoss {
+                        code: error.wire_code(),
+                        message: error.message.clone(),
+                        soft: false,
+                    }];
+                    return Ok(report(
+                        SceneFormat::C4d,
+                        false,
+                        false,
+                        error.message,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        losses,
+                    ));
                 }
                 Err(error) => return Err(asset_error(&error)),
             };

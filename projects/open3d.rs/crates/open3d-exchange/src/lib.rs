@@ -7,8 +7,11 @@
 #![deny(missing_docs)]
 
 mod common;
+mod blend;
 mod companion;
 mod fbx;
+mod max;
+mod maya;
 mod pmd;
 mod pmx;
 mod scene;
@@ -135,9 +138,9 @@ pub fn import_asset_with_resources(
     import_asset_with_strictness(format, bytes, resources, false, None)
 }
 
-/// Imports with an explicit PMX strict/soft-preview mode and an optional source
+/// Imports with an explicit strict/soft-preview mode and an optional source
 /// asset path whose sibling files resolve through a filesystem resolver.
-/// Non-PMX formats ignore the strict flag and source path.
+/// Readers use these options where applicable; preview mode may report partial results.
 pub fn import_asset_with_strictness(
     format: AssetFormat,
     bytes: &[u8],
@@ -182,9 +185,8 @@ pub fn import_asset_with_strictness(
             (document, report, None, None, None, None)
         }
         AssetFormat::Mqo => {
-            let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("mqo: the file is not UTF-8: {error}")))?;
             let map = on_disk(resources)?;
-            let (document, report) = media_mesh::import_mqo(text, &map)?;
+            let (document, report) = media_mesh::import_mqo_bytes(bytes, &map, strict)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Pmd => {
@@ -1406,6 +1408,26 @@ mod tests {
         assert_eq!(mtoon.outline_width, Some(0.02));
         assert_eq!(mtoon.rim_lighting_mix, Some(0.3));
         assert_eq!(mtoon.emissive_color, Some([0.1, 0.1, 0.1]));
+    }
+
+    #[test]
+    fn maya_ascii_places_triangle_under_the_authored_parent() {
+        let source = br#"//Maya ASCII 2023 scene
+createNode transform -n "root";
+setAttr ".t" -type "double3" 1 2 3;
+createNode mesh -n "surface" -p "root";
+setAttr ".vt[0:2]" -type "float3" 0 0 0 1 0 0 0 1 0;
+setAttr ".ed[0:2]" 0 1 0 2 1 0 2 0 0;
+setAttr ".fc[0]" -type "polyFaces" f 3 0 -2 2;
+"#;
+        let result = import_asset(AssetFormat::MayaAscii, source).expect("triangle");
+        assert_eq!(result.report.objects, 1);
+        assert_eq!(result.report.faces, 1);
+        let scene = result.scene.unwrap();
+        assert!(scene.evaluable);
+        assert!(!scene.complete);
+        let doc = media_mesh::MeshDocument::from_json(&result.document).expect("reopen");
+        assert_eq!(doc.objects()[0].transform.t, [10., 20., 30.]);
     }
 
     #[test]

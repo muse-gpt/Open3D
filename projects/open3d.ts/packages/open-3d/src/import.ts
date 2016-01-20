@@ -287,7 +287,7 @@ export interface VrmImportReport {
     readonly losses: readonly string[];
 }
 
-/** Structured third-party scene container report attached to a scene import. */
+/** Source scene records and losses. Use ImportedAsset.report for the actual editable result. */
 export interface SceneImportReport {
     readonly format: string;
     readonly complete: boolean;
