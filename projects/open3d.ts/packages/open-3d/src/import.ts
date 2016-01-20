@@ -7,6 +7,7 @@
  * PMX report instead of being dropped silently.
  */
 import { Project } from './project.js';
+import type { Clip } from './rig.js';
 import {
     native,
     type NativeImportAssetAnswer,
@@ -392,4 +393,14 @@ export async function importAsset(request: ImportAssetRequest): Promise<Imported
         vrm: answer.vrm ? toPublicVrm(answer.vrm) : null,
         scene: answer.scene ? toPublicScene(answer.scene) : null,
     };
+}
+
+/** Prepares and adds an editable VPD pose clip to an imported PMX project. */
+export function importVpdPose(project: Project, source: ArrayBuffer | Uint8Array, name: string): Clip {
+    const base = project.revision;
+    const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
+    const snapshot = Buffer.from(project.save()).toString('utf8');
+    const clip: Clip = JSON.parse(native.docPrepareVpdClip(snapshot, bytes, name));
+    project.edit([{ kind: 'clip-add', clip }], { base });
+    return clip;
 }

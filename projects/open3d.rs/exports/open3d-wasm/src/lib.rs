@@ -3548,6 +3548,12 @@ fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportRe
     })
 }
 
+/// Prepare an editable clip from a VPD pose for a PMX target snapshot.
+#[wasm_function(js_name = "docPrepareVpdClip")]
+fn doc_prepare_vpd_clip(target: String, bytes: Bytes, name: String) -> Result<String, String> {
+    open3d::exchange::prepare_vpd_clip_json(&target, &bytes.0, &name).map_err(failure)
+}
+
 /// One embedded audio asset and its measured shape.
 #[wasm_object]
 struct AudioAssetStateDto {

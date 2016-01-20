@@ -936,6 +936,7 @@ export interface NativeBinding {
     /** Builds a unit quaternion from an axis and a turn in degrees. */
     rotationFromAxisAngle(axis: readonly [number, number, number], degrees: number): [number, number, number, number];
     /** Imports an OBJ/GLB/PMX/glTF/STL/MQO/PMD/FBX asset as a fresh document plus its report, resolving optional external resources by URI. `strict` rejects PMX/PMD/FBX shortfalls; `sourcePath` resolves sibling files on disk. */
+    docPrepareVpdClip(document: string, bytes: Uint8Array, name: string): string;
     docImportAsset(
         format: string,
         bytes: Uint8Array,

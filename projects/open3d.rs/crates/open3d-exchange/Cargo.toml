@@ -15,6 +15,7 @@ open3d-modeling = { path = "../open3d-modeling" }
 open3d-animation = { path = "../open3d-animation" }
 geometry = { workspace = true }
 media-mesh = { workspace = true }
+media-skeletal-animation = { workspace = true }
 media-types = { workspace = true }
 media-image = { workspace = true }
 data-binary-pmx = { workspace = true }
@@ -31,8 +32,6 @@ data-binary-max = { workspace = true }
 data-binary-c4d = { workspace = true }
 data-binary-asset = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 data-binary-png = { workspace = true }
-
-[dev-dependencies]
-serde_json = { workspace = true }

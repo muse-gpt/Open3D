@@ -157,7 +157,7 @@ export type {
     CompanionBindingSummary,
     CompanionConflict,
 } from './import.js';
-export { importAsset } from './import.js';
+export { importAsset, importVpdPose } from './import.js';
 export type {
     Clip,
     ClipCurve,

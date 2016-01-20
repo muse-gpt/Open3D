@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 
-import { Project, importAsset } from '../dist/index.js';
+import { Project, importAsset, importVpdPose } from '../dist/index.js';
 
 test('Maya ASCII imports a placed mesh through the public API and survives reopening', async () => {
     const source = new TextEncoder().encode([
@@ -221,7 +221,7 @@ test('an unsupported import request is refused with a stable code', async () => 
 
 // ---------- PMX fixture writer (tiny numeric bytes, no reference asset) ----------
 
-function encodePmx({ texture = 'tex/a.png', flags = 0, mainTexture = 0, faces = [[0, 1, 2]] } = {}) {
+function encodePmx({ texture = 'tex/a.png', flags = 0, mainTexture = 0, faces = [[0, 1, 2]], rigged = false } = {}) {
     const parts = [];
     const u8 = (value) => parts.push(Buffer.from([value]));
     const i32 = (value) => { const slot = Buffer.alloc(4); slot.writeInt32LE(value); parts.push(slot); };
@@ -245,7 +245,7 @@ function encodePmx({ texture = 'tex/a.png', flags = 0, mainTexture = 0, faces = 
         [0, 0, 1].forEach(f32);
         uvs[index].forEach(f32);
         u8(0); // deform BDEF1
-        i32(-1); // bone index
+        i32(rigged ? 0 : -1); // bone index
         f32(0.5); // edge weight
     });
 
@@ -273,13 +273,35 @@ function encodePmx({ texture = 'tex/a.png', flags = 0, mainTexture = 0, faces = 
     str('mat-comment');
     i32(faces.length * 3);
 
-    i32(0); // bones
+    i32(rigged ? 1 : 0); // bones
+    if (rigged) {
+        str('center'); str('center'); [0, 0, 0].forEach(f32); i32(-1); i32(0);
+        u8(0); u8(0); [0, 1, 0].forEach(f32);
+    }
     i32(0); // morphs
     i32(0); // display frames
     i32(0); // rigid bodies
     i32(0); // joints
     return Buffer.concat(parts);
 }
+
+test('VPD applies to the same PMX project and persists as one undoable clip', async () => {
+    const { project, report } = await importAsset({
+        format: 'pmx', source: encodePmx({ rigged: true }), resources: { 'tex/a.png': checkerPng() },
+    });
+    assert.equal(report.joints, 1);
+    const source = Buffer.from('Vocaloid Pose Data file\n\nmesh.pmx;\n1;\nBone0{center\n1,0,0;\n0,0,0,1;\n}\n');
+    const before = project.revision;
+    importVpdPose(project, source, 'Pose');
+    assert.equal(project.revision, before + 1);
+    const reopened = Project.open(Buffer.from(project.save()).toString('utf8'));
+    const state = reopened.evaluate({ clip: { name: 'Pose', frame: 0 } });
+    assert.deepEqual(state.objects[0].vertices[0].position, [1, 0, 0]);
+    assert.throws(() => importVpdPose(project, source, 'Pose'), /already exists/);
+    assert.equal(project.revision, before + 1);
+    project.undo();
+    assert.deepEqual(project.current().summary().clips, []);
+});
 
 function crc32(bytes) {
     let value = 0xffffffff;

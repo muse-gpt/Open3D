@@ -8,8 +8,10 @@
 
 use std::collections::BTreeMap;
 
+use geometry::{Quat, Vec3, length3, scale3};
+use media_skeletal_animation::JointId;
 use media_types::Error;
-use media_mesh::ImportReport;
+use media_mesh::{ClipRecord, ImportReport, MorphTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
 
 use data_binary_pmx::{BuildMode, CompanionBinding, MotionRole};
 use data_binary_vmd::VmdDocument;
@@ -203,6 +205,59 @@ pub fn import_vpd_bound(
         frames_per_second: 0.0,
         binding,
     })
+}
+
+/// Bind one VPD pose to an imported PMX document as an editable one-frame
+/// clip. Source bone and morph names must resolve uniquely. The caller adds the
+/// returned clip through its normal edit transaction; this function writes nothing.
+/// The target's authored geometry and transforms remain in the PMX import scale.
+pub fn prepare_vpd_clip(target: &str, bytes: &[u8], name: &str) -> Result<ClipRecord, Error> {
+    let source = data_binary_vpd::import_vpd(bytes, BuildMode::Strict)
+        .map_err(|error| Error::invalid_input(error.message).with_context("vpd_code", error.code.as_str()))?;
+    let target = open3d_document::decode_document(target)?;
+    let mut clip = ClipRecord { name: name.trim().into(), length: 1, window: None, loop_mode: Default::default(),
+        tracks: Vec::new(), translations: Vec::new(), morphs: Vec::new(), objects: Vec::new() };
+    if target.clips().iter().any(|existing| existing.name == clip.name) {
+        return Err(Error::invalid_input(format!("vpd: clip name {:?} already exists", clip.name)));
+    }
+    for record in &source.bone_poses {
+        let skeleton = target.skeleton().ok_or_else(|| Error::invalid_input("vpd: target has no skeleton"))?;
+        let id = skeleton.joint_by_name(&record.name).ok_or_else(|| Error::invalid_input(format!("vpd: missing bone {:?}", record.name)))?;
+        let duplicate_prefix = format!("{} [PMX ", record.name);
+        if skeleton.joints().iter().any(|joint| joint.name.starts_with(&duplicate_prefix)) {
+            return Err(Error::invalid_input(format!("vpd: ambiguous bone {:?}", record.name)));
+        }
+        let frame = |joint: JointId| skeleton.rest_local(joint)?.inverse().ok_or_else(|| Error::invalid_input("vpd: target rest basis is singular"));
+        let bone = skeleton.joint(id).ok_or_else(|| Error::invalid_input("vpd: target joint disappeared"))?;
+        let rest = skeleton.rest_local(id)?;
+        let joint_rest = Quat::from_basis(&rest.m).ok_or_else(|| Error::invalid_input("vpd: invalid joint basis"))?;
+        let [x, y, z, w] = record.rotation;
+        let reflected = Quat { x: -x, y: -y, z, w }.normalize().ok_or_else(|| Error::invalid_input("vpd: invalid quaternion"))?;
+        let inverse = Quat { x: -joint_rest.x, y: -joint_rest.y, z: -joint_rest.z, w: joint_rest.w };
+        let local = inverse.mul(&reflected).mul(&joint_rest);
+        let vector = [local.x, local.y, local.z];
+        let sin = length3(vector);
+        let (axis, degrees) = if sin < 1e-7 { ([1., 0., 0.], 0.) } else { (scale3(vector, sin.recip()), (2. * sin.atan2(local.w)).to_degrees()) };
+        let [x, y, z] = record.position;
+        let world_offset: Vec3 = [x, y, -z];
+        if !world_offset.iter().all(|coordinate| coordinate.is_finite()) { return Err(Error::invalid_input("vpd: non-finite translation")); }
+        let offset = if let Some(parent) = bone.parent { frame(parent)?.apply_vector(world_offset) } else { world_offset };
+        clip.tracks.push(RotationTrack { joint: record.name.clone(), keys: vec![RotationKey { at: 0, axis, degrees, ease: Default::default(), curve: None }] });
+        clip.translations.push(TranslationTrack { joint: record.name.clone(), keys: vec![TranslationKey { at: 0, offset, ease: Default::default(), curve: None }] });
+    }
+    let mut assigned = std::collections::BTreeSet::new();
+    for record in &source.expression_poses {
+        let duplicate_prefix = format!("{} [PMX ", record.name);
+        let mut candidates = target.definitions().iter().flat_map(|d| d.morphs.iter().map(move |m| (d.id, &m.name)))
+            .filter(|(_, name)| name.as_str() == record.name || name.starts_with(&duplicate_prefix));
+        let Some((id, morph)) = candidates.next() else { return Err(Error::invalid_input(format!("vpd: missing morph {:?}", record.name))); };
+        if morph != &record.name || candidates.next().is_some() || !assigned.insert((id, morph)) {
+            return Err(Error::invalid_input(format!("vpd: ambiguous or duplicate morph {:?}", record.name)));
+        }
+        clip.morphs.push(MorphTrack { definition: id.0, morph: morph.clone(), keys: vec![WeightKey { at: 0, weight: record.weight, ease: Default::default(), curve: None }] });
+    }
+    clip.validate()?;
+    Ok(clip)
 }
 
 /// Retained facts for one MToon material hint carried on a glTF material.

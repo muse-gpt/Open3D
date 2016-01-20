@@ -4,21 +4,23 @@
 //! The Boost `data-binary-pmx` reader owns the container layout, bounds,
 //! index checks, source mapping and loss report. This module only maps its
 //! records onto the neutral mesh document: one definition, one placement,
-//! one material slot per source material and embedded PNG textures. Source
+//! one material slot per source material and embedded textures. Source
 //! values the current shading surface cannot represent are kept in the PMX
 //! report and listed as unexecuted; they are never folded into a fixed mask
-//! threshold. Skeletons, morphs, physics and 2.1-specific sections stay
-//! unevaluated, as declared by the Boost reader.
+//! threshold. Parent hierarchy, linear skin and vertex morphs project into
+//! the shared evaluator. Additional PMX constraints and physics are reported.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use data_binary_pmx::{
-    BoneRecord, BuildMode, DisplayFrameRecord, ImageFormat, JointRecord, MaterialRecord, MemoryResolver,
-    MorphRecord, ResourceResolver, RigidBodyRecord, normalize_uri,
+    BoneRecord, BoneTail, BuildMode, DeformType, DisplayFrameRecord, ImageFormat, JointRecord, MaterialRecord, MemoryResolver,
+    MorphRecord, MorphType, ResourceResolver, RigidBodyRecord, normalize_uri,
 };
+use geometry::{Vec3, add3, dot3, length3, sub3, normalize3};
+use media_skeletal_animation::JointRecord as RigJoint;
 use media_types::Error;
-use media_mesh::{CornerNormal, CornerUv, MaterialAlphaMode, Mesh, MeshDocument, TextureUsage};
+use media_mesh::{CornerNormal, CornerUv, DefinitionId, Influence, MaterialAlphaMode, Mesh, MeshDocument, Morph, TextureUsage, VertexId, VertexOffset, WeightedVertex};
 
 /// Filesystem-backed PMX resource resolver: every file under the source asset
 /// directory is keyed by its normalized package-relative URI. Path traversal
@@ -419,25 +421,36 @@ pub fn import_pmx_asset(
 
     let mut document = MeshDocument::new();
 
-    // Resolve embedded textures: only PNG containers the shared document can
-    // store are embedded; every other resolved container is listed in the
-    // warnings instead of being silently dropped.
+    // Keep original PNGs; package other decoded pixels in the document's PNG
+    // storage format without changing their material role or UVs.
     let mut texture_warnings: Vec<String> = Vec::new();
     let mut texture_slots: Vec<Option<u16>> = Vec::with_capacity(imported.textures.len());
+    let mut has_alpha: Vec<Option<bool>> = Vec::with_capacity(imported.textures.len());
     for texture in &imported.textures {
-        let Some(bytes) = resolver.resolve(&texture.normalized_uri) else {
-            texture_slots.push(None);
-            continue;
-        };
-        let slot = if texture.format == ImageFormat::Png {
-            let name = if texture.stored_path.is_empty() { texture.normalized_uri.clone() } else { texture.stored_path.clone() };
-            document.add_texture(&name, "image/png", bytes.to_vec()).ok()
+        has_alpha.push(texture.pixels.as_ref().map(|pixels| pixels.rgba.chunks_exact(4).any(|pixel| pixel[3] != 255)));
+        let png = if let Some(pixels) = &texture.pixels {
+            if texture.format == ImageFormat::Png {
+                resolver.resolve(&texture.normalized_uri).map(<[u8]>::to_vec)
+            } else {
+                Some(data_binary_png::encode_png(pixels.width, pixels.height, &pixels.rgba)
+                    .map_err(|error| Error::invalid_input(format!("pmx: texture {}: {error}", texture.normalized_uri)))?)
+            }
         } else {
-            texture_warnings.push(format!(
-                "texture `{}` container `{}` is not stored by the editable document",
-                texture.normalized_uri,
-                texture.format.as_str()
-            ));
+            None
+        };
+        let slot = if let Some(png) = png {
+            let name = if texture.stored_path.is_empty() { &texture.normalized_uri } else { &texture.stored_path };
+            let existing = document.textures().iter().position(|value| value.media_type == "image/png" && value.bytes == png);
+            if let Some(existing) = existing {
+                Some(existing as u16)
+            } else {
+                let unique = format!("pmx:{}:{name}", texture.source_index);
+                Some(document.add_texture(&unique, "image/png", png)?)
+            }
+        } else {
+            if texture.resolved {
+                texture_warnings.push(format!("[pmx.texture.not-applied] {} ({})", texture.normalized_uri, texture.format.as_str()));
+            }
             None
         };
         texture_slots.push(slot);
@@ -456,7 +469,8 @@ pub fn import_pmx_asset(
         } else { name };
         let slot = document.add_material(name, &color_hex(material.diffuse))?;
         document.set_material_base_factor(slot, Some(material.diffuse))?;
-        let alpha_mode = if material.diffuse[3] < 1.0 || material.main_texture >= 0 { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
+        let translucent_map = has_alpha.get(material.main_texture as usize).copied().flatten() == Some(true);
+        let alpha_mode = if material.diffuse[3] < 1.0 || translucent_map { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
         document.set_material_surface(slot, alpha_mode, 0.5, material.double_sided)?;
         if material.main_texture >= 0 {
             if let Some(Some(texture_slot)) = texture_slots.get(material.main_texture as usize) {
@@ -479,8 +493,27 @@ pub fn import_pmx_asset(
     let definition = document.add_definition(model_name, mesh)?;
     document.add_object(model_name, definition, geometry::Affine3::IDENTITY)?;
 
-    let mut warnings = collect_warnings(&imported.losses);
-    warnings.extend(texture_warnings);
+    let mut warnings = texture_warnings;
+    let (rigged, vertex_morphs) = project_performance(&mut document, definition, &imported.bones, &imported.vertices,
+        &vertex_ids, &imported.morphs, strict, &mut warnings)?;
+    let has_extra_bones = imported.bones.iter().any(has_extra_bone_features);
+    let mut losses = imported.losses.clone();
+    losses.unevaluated.retain(|section|
+        (section.name != "bone" || !rigged || has_extra_bones)
+        && (section.name != "morph" || vertex_morphs != imported.morphs.len() || vertex_morphs == 0));
+    if rigged && has_extra_bones {
+        if let Some(section) = losses.unevaluated.iter_mut().find(|section| section.name == "bone") {
+            section.declared_count = imported.bones.iter().filter(|bone| has_extra_bone_features(bone)).count() as i64;
+            section.reason = "parent hierarchy and linear weights were applied; PMX constraints and local axes were not".into();
+        }
+    }
+    if vertex_morphs > 0 {
+        if let Some(section) = losses.unevaluated.iter_mut().find(|section| section.name == "morph") {
+            section.declared_count = (imported.morphs.len() - vertex_morphs) as i64;
+            section.reason = "vertex shape keys were applied; remaining PMX morph records lack an editable projection".into();
+        }
+    }
+    warnings.extend(collect_warnings(&losses));
     if live_faces.len() != imported.faces.len() {
         warnings.push(format!("pmx: skipped {} degenerate faces; mapping contains live source indices", imported.faces.len() - live_faces.len()));
     }
@@ -491,7 +524,7 @@ pub fn import_pmx_asset(
         vertices: vertex_ids.len(),
         faces: live_faces.len(),
         uv_corners: uv_samples.len(),
-        joints: 0,
+        joints: document.skeleton().map_or(0, |skeleton| skeleton.len()),
         textures: document.textures().len(),
         animations: 0,
         warnings,
@@ -503,8 +536,7 @@ pub fn import_pmx_asset(
         version_partial: imported.header.version_partial,
         soft_entries: imported.losses.soft_entries.iter().map(loss_entry).collect(),
         fatal_entries: imported.losses.fatal_entries.iter().map(loss_entry).collect(),
-        unevaluated: imported
-            .losses
+        unevaluated: losses
             .unevaluated
             .iter()
             .map(|section| PmxUnevaluated { name: section.name.clone(), declared_count: section.declared_count, reason: section.reason.clone() })
@@ -538,6 +570,107 @@ pub fn import_pmx_asset(
     };
 
     Ok((document, report, pmx_report))
+}
+
+fn project_vector([x, y, z]: Vec3) -> Vec3 { [x, y, -z] }
+
+fn has_extra_bone_features(bone: &BoneRecord) -> bool {
+    bone.ik.is_some() || bone.inherit.is_some() || bone.external_parent.is_some() || bone.fixed_axis.is_some() || bone.local_coord.is_some()
+}
+
+fn source_name(local: &str, universal: &str, kind: &str, index: u32, used: &mut std::collections::BTreeSet<String>) -> String {
+    let base = match (local.trim(), universal.trim()) { ("", "") => format!("{kind}-{index}"), ("", value) | (value, _) => value.to_owned() };
+    let mut name = base.clone();
+    for suffix in 0.. {
+        if used.insert(name.clone()) { return name; }
+        name = format!("{base} [PMX {index}:{suffix}]");
+    }
+    unreachable!()
+}
+
+fn project_performance(
+    document: &mut MeshDocument, definition: DefinitionId, bones: &[BoneRecord], vertices: &[data_binary_pmx::VertexRecord],
+    vertex_ids: &[VertexId], morphs: &[MorphRecord], strict: bool, warnings: &mut Vec<String>,
+) -> Result<(bool, usize), Error> {
+    // Parent order is independent of PMX's deformation order. The latter is
+    // only relevant when evaluating constraints, which are reported separately.
+    let mut children = vec![Vec::new(); bones.len()];
+    let mut order = Vec::with_capacity(bones.len());
+    for (index, bone) in bones.iter().enumerate() {
+        if bone.parent == -1 { order.push(index); }
+        else if let Some(bucket) = children.get_mut(bone.parent as usize) { bucket.push(index); }
+        else { return Err(Error::invalid_input("pmx: bone parent is out of range")); }
+    }
+    let mut cursor = 0;
+    while cursor < order.len() { order.extend(&children[order[cursor]]); cursor += 1; }
+    if order.len() != bones.len() { return Err(Error::invalid_input("pmx: cyclic bone hierarchy")); }
+    let mut used_names = Default::default();
+    let names: Vec<_> = bones.iter().map(|b| source_name(&b.name_local, &b.name_universal, "bone", b.source_index, &mut used_names)).collect();
+    let mut remap = vec![0; bones.len()];
+    let mut joints = Vec::with_capacity(bones.len());
+    for &index in &order {
+        let bone = &bones[index];
+        let head = project_vector(bone.position);
+        let tail = match bone.tail {
+            BoneTail::Indexed(other) => bones.get(other as usize).map(|b| project_vector(b.position)),
+            BoneTail::Offset(offset) => Some(add3(head, project_vector(offset))),
+        }.filter(|tail| length3(sub3(*tail, head)) > 1e-5).unwrap_or_else(|| add3(head, [0.0, 1.0, 0.0]));
+        let axis = normalize3(sub3(tail, head)).ok_or_else(|| Error::invalid_input("pmx: bone has invalid axis"))?;
+        let up = if dot3(axis, [0.0, 0.0, 1.0]).abs() < 0.99 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+        remap[index] = joints.len() as u32;
+        joints.push(RigJoint { name: names[index].clone(), parent: names.get(bone.parent as usize).cloned(), head, tail, up, role: Default::default(), hinge: None });
+    }
+    let mut rigged = false;
+    if !joints.is_empty() {
+        document.set_skeleton(&joints)?;
+        let unsupported = vertices.iter().filter(|v| !data_binary_pmx::skin_evaluable(v.deform.deform_type)).count();
+        if unsupported > 0 {
+            let message = format!("[pmx.skin.unsupported] {unsupported} vertices use SDEF/QDEF; mesh was left unbound");
+            if strict { return Err(Error::unsupported(message)); }
+            warnings.push(message);
+        } else {
+            let weights: Result<Vec<_>, Error> = vertices.iter().zip(vertex_ids).map(|(v, &vertex)| {
+                let deform = &v.deform;
+                let slots = match deform.deform_type {
+                    DeformType::Bdef1 => vec![1.0],
+                    DeformType::Bdef2 => vec![deform.weights[0], 1.0 - deform.weights[0]],
+                    DeformType::Bdef4 => deform.weights.clone(),
+                    _ => unreachable!("nonlinear vertices were excluded"),
+                };
+                let mut merged = BTreeMap::new();
+                for (&bone, weight) in deform.bones.iter().zip(slots) {
+                    if weight == 0.0 { continue; }
+                    if !weight.is_finite() || weight < 0.0 || weight > 1.0 { return Err(Error::invalid_input(format!("pmx: invalid weight on vertex {}", v.source_index))); }
+                    let joint = *remap.get(bone as usize).ok_or_else(|| Error::invalid_input(format!("pmx: missing weighted bone at vertex {}", v.source_index)))?;
+                    *merged.entry(joint).or_insert(0.0) += weight;
+                }
+                Ok(WeightedVertex { vertex, influences: merged.into_iter().map(|(joint, weight)| Influence { joint, weight }).collect() })
+            }).collect();
+            match weights.and_then(|weights| document.set_weights(definition, weights)) {
+                Ok(()) => rigged = true,
+                Err(error) if strict => return Err(error),
+                Err(error) => warnings.push(format!("[pmx.skin.unbound] {}", error.message)),
+            }
+        }
+        let count = bones.iter().filter(|bone| has_extra_bone_features(bone)).count();
+        if count > 0 { warnings.push(format!("[pmx.bone.constraints-not-applied] {count} bones have unsupported constraints or local axes")); }
+    }
+    let mut count = 0;
+    let mut names = Default::default();
+    for morph in morphs.iter().filter(|m| m.kind == MorphType::Vertex) {
+        let mut by_vertex = BTreeMap::new();
+        for (index, offset) in morph.vertex_entries() {
+            let vertex = *vertex_ids.get(index as usize).ok_or_else(|| Error::invalid_input(format!("pmx: invalid vertex in morph {}", morph.source_index)))?;
+            let current = by_vertex.entry(vertex).or_insert([0.0; 3]);
+            *current = add3(*current, project_vector(offset));
+        }
+        if by_vertex.is_empty() { continue; }
+        let name = source_name(&morph.name_local, &morph.name_universal, "morph", morph.source_index, &mut names);
+        document.add_morph(definition, Morph { name, weight: 0.0, offsets: by_vertex.into_iter().map(|(vertex, offset)| VertexOffset { vertex, offset }).collect() })?;
+        count += 1;
+    }
+    if count != morphs.len() { warnings.push(format!("[pmx.morph.not-applied] {} morphs lack an editable projection", morphs.len() - count)); }
+    Ok((rigged, count))
 }
 
 fn material_summary(material: &MaterialRecord) -> PmxMaterialSummary {

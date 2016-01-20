@@ -3727,6 +3727,12 @@ fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportRe
     })
 }
 
+/// Prepare an editable clip from a VPD pose for a PMX target snapshot.
+#[function(js_name = "docPrepareVpdClip")]
+fn doc_prepare_vpd_clip(target: String, bytes: Bytes, name: String) -> Result<String> {
+    open3d::exchange::prepare_vpd_clip_json(&target, &bytes.0, &name).map_err(native_error)
+}
+
 /// One embedded audio asset and its measured shape.
 #[object]
 struct AudioAssetStateDto {
@@ -5933,6 +5939,7 @@ register_module![
     skeletal_animation_sample,
     doc_export_glb,
     doc_import_asset,
+    doc_prepare_vpd_clip,
     audio_state,
     audio_mix,
     audio_export_wav,

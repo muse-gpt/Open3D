@@ -29,6 +29,13 @@ pub use companion::{
     import_vmd_bound, import_vpd, import_vpd_bound, import_vrm_sidecar, VMD_DEFAULT_FRAMES_PER_SECOND,
 };
 pub use scene::{SceneFormat, SceneReport};
+pub use companion::prepare_vpd_clip;
+
+/// Host projection of a prepared VPD clip in the existing clip wire format.
+pub fn prepare_vpd_clip_json(target: &str, bytes: &[u8], name: &str) -> Result<String, Error> {
+    let clip = prepare_vpd_clip(target, bytes, name)?;
+    serde_json::to_string(&clip).map_err(|error| Error::invalid_input(format!("vpd clip: {error}")))
+}
 
 /// Exchange formats an asset import accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,9 +207,9 @@ pub fn import_asset_with_strictness(
         AssetFormat::Vrm => {
             let chunks = data_binary_glb::read(bytes).map_err(|source| Error::invalid_input(source.to_string()))?;
             let json_text = chunks.json_text().map_err(|source| Error::invalid_input(source.to_string()))?;
-            let map = on_disk(resources)?;
-            let (document, report) = media_mesh::import_gltf(json_text, &map)?;
             let vrm = import_vrm_sidecar(json_text)?;
+            let map = on_disk(resources)?;
+            let (document, report) = media_mesh::import_glb_with_resources(bytes, &map)?;
             (document, report, None, Some(vrm), None, None)
         }
         AssetFormat::Vmd => {
@@ -1021,10 +1028,73 @@ mod tests {
         assert_eq!(pmx.soft_body_count, 0);
         assert_eq!(pmx.soft_body_state, "NotPresent");
 
-        // Skeleton / morph / physics are retained but not evaluated on this static
-        // stage; they are listed as unexecuted rather than marked dynamic.
+        // This file's simple hierarchy and vertex morph are projected. Physics
+        // remains separate from the editable deformation path.
         let names: Vec<_> = pmx.unevaluated.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["bone", "morph", "rigid_body", "joint", "soft_body"]);
+        assert_eq!(names, vec!["rigid_body", "joint", "soft_body"]);
+        assert_eq!(imported.report.joints, 2);
+    }
+
+    #[test]
+    fn pmx_clip_roundtrips_and_evaluates_skin_and_expression_together() {
+        let imported = import_asset(AssetFormat::Pmx, &pmx_encode_with_skeleton()).expect("PMX imports");
+        let mut document = decode_document(&imported.document).expect("editable document");
+        let original = document.clone();
+        let definition = document.definitions()[0].id;
+        assert_eq!(document.weights(definition).len(), 3);
+        document.add_clip(media_mesh::ClipRecord {
+            name: "performance".into(), length: 2, window: None, loop_mode: Default::default(), tracks: vec![], objects: vec![],
+            translations: vec![media_mesh::TranslationTrack { joint: "center".into(), keys: vec![
+                media_mesh::TranslationKey { at: 0, offset: [0.0; 3], ease: Default::default(), curve: None },
+                media_mesh::TranslationKey { at: 2, offset: [2.0, 0.0, 0.0], ease: Default::default(), curve: None },
+            ] }],
+            morphs: vec![media_mesh::MorphTrack { definition: definition.0, morph: "face".into(), keys: vec![
+                media_mesh::WeightKey { at: 0, weight: 0.0, ease: Default::default(), curve: None },
+                media_mesh::WeightKey { at: 2, weight: 1.0, ease: Default::default(), curve: None },
+            ] }],
+        }).expect("author a clip");
+        let document = decode_document(&document.to_json().unwrap()).expect("reopen");
+        for (frame, expected) in [(0.0, [0.0, 0.0, 0.0]), (1.0, [1.5, -1.0, -1.5]), (2.0, [3.0, -2.0, -3.0])] {
+            let posed = open3d_animation::doc::clip_document(&document, &open3d_animation::doc::RenderClip { name: "performance".into(), frame }).unwrap();
+            let mesh = posed.definition_mesh(posed.objects()[0].definition).unwrap();
+            let point = mesh.position(media_mesh::VertexId(0)).unwrap();
+            assert!(geometry::distance3(point, expected) < 1e-5, "frame {frame}: {point:?}");
+            assert_eq!(posed.objects()[0].id, original.objects()[0].id);
+        }
+        assert_eq!(document.definition_mesh(definition).unwrap().position(media_mesh::VertexId(0)), Some([0.0; 3]));
+    }
+
+    #[test]
+    fn vpd_binds_the_pose_to_the_existing_pmx_without_overwriting() {
+        let imported = import_asset(AssetFormat::Pmx, &pmx_encode_with_skeleton()).unwrap();
+        let bytes = b"Vocaloid Pose Data file\n\nmodel.pmx;\n1;\nBone0{center\n 2,0,0;\n 0,0,0,1;\n}\nMorph0{face\n 0.5;\n}\n";
+        let clip = prepare_vpd_clip(&imported.document, bytes, "pose").unwrap();
+        let mut document = decode_document(&imported.document).unwrap();
+        assert!(document.clips().is_empty());
+        document.add_clip(clip).unwrap();
+        let saved = document.to_json().unwrap();
+        assert!(prepare_vpd_clip(&saved, bytes, "pose").is_err());
+        let wrong_bone = std::str::from_utf8(bytes).unwrap().replace("center", "missing-bone");
+        assert!(prepare_vpd_clip(&saved, wrong_bone.as_bytes(), "other pose").is_err());
+        let reopened = decode_document(&saved).unwrap();
+        let posed = open3d_animation::doc::clip_document(&reopened, &open3d_animation::doc::RenderClip { name: "pose".into(), frame: 0.0 }).unwrap();
+        let mesh = posed.definition_mesh(posed.objects()[0].definition).unwrap();
+        assert_eq!(mesh.position(media_mesh::VertexId(0)), Some([2.5, -1.0, -1.5]));
+        assert_eq!(reopened.revision, 1);
+    }
+
+    #[test]
+    fn pmx_tga_reaches_the_editable_material_with_original_alpha() {
+        let fixture = PmxFixture { texture: "tex/base.tga".into(), ..PmxFixture::default() };
+        // One uncompressed top-origin BGRA texel, from the TGA layout.
+        let tex = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 0x28, 57, 24, 123, 64];
+        let resources = BTreeMap::from([(fixture.texture.clone(), tex)]);
+        let imported = import_asset_with_resources(AssetFormat::Pmx, &pmx_encode(&fixture), &resources).unwrap();
+        let document = decode_document(&imported.document).unwrap();
+        assert_eq!(imported.report.textures, 1);
+        let pixels = media_image::decode_png(&document.textures()[0].bytes, media_image::DecodeLimits::pixel_budget(1)).unwrap();
+        assert_eq!(pixels.bitmap.rgba, [123, 24, 57, 64]);
+        assert_eq!(document.materials()[1].texture, Some(0));
     }
 
     #[test]
@@ -1323,7 +1393,7 @@ mod tests {
 
     // ---------- VRM sidecar over a GLB carrier ----------
 
-    fn vrm_glb_carrier() -> Vec<u8> {
+    fn vrm_glb_carrier(embedded: bool) -> (Vec<u8>, BTreeMap<String, Vec<u8>>) {
         let json = r#"{
           "asset": { "version": "2.0" },
           "extensions": {
@@ -1342,18 +1412,19 @@ mod tests {
           "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962 }],
           "buffers": [{ "uri": "mesh.bin", "byteLength": 36 }]
         }"#;
-        data_binary_glb::write(json.as_bytes(), &[]).expect("glb carrier")
+        let bin: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+            .into_iter().flat_map(f32::to_le_bytes).collect();
+        if embedded {
+            let json = json.replace(r#""uri": "mesh.bin", "#, "");
+            (data_binary_glb::write(json.as_bytes(), &bin).expect("glb carrier"), BTreeMap::new())
+        } else {
+            (data_binary_glb::write(json.as_bytes(), &[]).expect("glb carrier"), BTreeMap::from([("mesh.bin".into(), bin)]))
+        }
     }
 
     #[test]
     fn vrm_import_keeps_the_sidecar_facts() {
-        let glb = vrm_glb_carrier();
-        let mut resources = BTreeMap::new();
-        let mut bin = Vec::new();
-        for value in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
-            bin.extend_from_slice(&value.to_le_bytes());
-        }
-        resources.insert("mesh.bin".to_owned(), bin);
+        let (glb, resources) = vrm_glb_carrier(false);
         let imported = import_asset_with_strictness(AssetFormat::Vrm, &glb, &resources, false, None).expect("vrm imports");
         let vrm = imported.vrm.expect("vrm sidecar attached");
         assert_eq!(vrm.schema, "1.0");
@@ -1365,6 +1436,17 @@ mod tests {
         assert_eq!(vrm.spring_bone_groups, 1);
         assert_eq!(imported.report.vertices, 3);
         assert_eq!(imported.report.faces, 1);
+    }
+
+    #[test]
+    fn vrm_reads_the_embedded_bin_without_companion_files() {
+        let (glb, _) = vrm_glb_carrier(true);
+        let embedded = import_asset(AssetFormat::Vrm, &glb).expect("self-contained VRM imports");
+        let (external, resources) = vrm_glb_carrier(false);
+        let external = import_asset_with_resources(AssetFormat::Vrm, &external, &resources).expect("external VRM imports");
+        assert_eq!(embedded.document, external.document);
+        assert_eq!(embedded.vrm, external.vrm);
+        assert_eq!(embedded.report.faces, 1);
     }
 
     #[test]
