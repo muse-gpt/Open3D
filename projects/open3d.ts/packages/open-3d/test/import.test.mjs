@@ -212,6 +212,7 @@ function encodePmx({ texture = 'tex/a.png', flags = 0, mainTexture = 0, faces = 
 
     parts.push(Buffer.from('PMX ', 'ascii'));
     f32(2.0);
+    u8(8); // PMX globals length
     u8(1); // UTF-8
     u8(0); // additional UV channels
     [4, 4, 4, 4, 4, 4].forEach(u8);
@@ -229,7 +230,7 @@ function encodePmx({ texture = 'tex/a.png', flags = 0, mainTexture = 0, faces = 
         f32(0.5); // edge weight
     });
 
-    i32(faces.length);
+    i32(faces.length * 3);
     faces.forEach((face) => face.forEach(u32));
 
     i32(1);
@@ -251,14 +252,13 @@ function encodePmx({ texture = 'tex/a.png', flags = 0, mainTexture = 0, faces = 
     u8(0); // independent toon
     i32(-1); // toon texture
     str('mat-comment');
-    i32(faces.length);
+    i32(faces.length * 3);
 
     i32(0); // bones
     i32(0); // morphs
     i32(0); // display frames
     i32(0); // rigid bodies
     i32(0); // joints
-    i32(0); // soft bodies
     return Buffer.concat(parts);
 }
 
@@ -392,6 +392,7 @@ test('importing a PMX through a dependency table keeps the mesh, material and 2Ã
     assert.ok(Math.abs(pmx.materials[0].diffuse[0] - 0.2) < 1e-6);
     assert.equal(pmx.materials[0].doubleSided, false);
     assert.equal(pmx.materials[0].mainTexture, 0);
+    assert.equal(pmx.materials[0].faceCount, 3); // surface indices
     assert.equal(pmx.textures[0].resolved, true);
     assert.equal(pmx.textures[0].storedPath, 'tex/a.png');
     assert.deepEqual(pmx.unevaluated.map((section) => section.name), ['bone', 'morph', 'rigid_body', 'joint', 'soft_body']);

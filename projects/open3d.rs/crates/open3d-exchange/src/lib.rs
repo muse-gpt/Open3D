@@ -658,6 +658,7 @@ mod tests {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"PMX ");
         buf.extend_from_slice(&fixture.version.to_le_bytes());
+        buf.push(8); // PMX globals length
         buf.push(1); // UTF-8
         buf.push(0); // additional UV channels
         buf.extend_from_slice(&[4, 4, 4, 4, 4, 4]); // vertex/texture/bone index sizes
@@ -685,7 +686,7 @@ mod tests {
         }
 
         // Faces.
-        pmx_put_i32(&mut buf, fixture.faces.len() as i64);
+        pmx_put_i32(&mut buf, fixture.faces.len() as i64 * 3);
         for face in &fixture.faces {
             for corner in face {
                 buf.extend_from_slice(&(*corner as u32).to_le_bytes());
@@ -721,7 +722,7 @@ mod tests {
         buf.push(0); // independent toon
         buf.extend_from_slice(&(-1i32).to_le_bytes()); // toon texture
         pmx_put_string(&mut buf, "mat-comment");
-        pmx_put_i32(&mut buf, fixture.faces.len() as i64);
+        pmx_put_i32(&mut buf, fixture.faces.len() as i64 * 3);
 
         // Unevaluated section counts: bone, morph, display frame, rigid body,
         // joint, soft body. All retained records are left at zero in the fixture.
@@ -752,6 +753,7 @@ mod tests {
 
         buf.extend_from_slice(b"PMX ");
         f32(&mut buf, 2.0);
+        buf.push(8); // PMX globals length
         buf.push(1); // UTF-8
         buf.push(0); // additional UV
         for _ in 0..6 {
@@ -781,7 +783,7 @@ mod tests {
         }
 
         // One face.
-        i32(&mut buf, 1);
+        i32(&mut buf, 3);
         for corner in [0u32, 1, 2] {
             buf.extend_from_slice(&corner.to_le_bytes());
         }
@@ -814,7 +816,7 @@ mod tests {
         buf.push(0);
         i32(&mut buf, -1);
         string(&mut buf, "");
-        i32(&mut buf, 1);
+        i32(&mut buf, 3);
 
         // Two bones: root, then child inheriting root.
         i32(&mut buf, 2);

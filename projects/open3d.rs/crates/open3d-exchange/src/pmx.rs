@@ -371,17 +371,22 @@ pub fn import_pmx_asset(
     let vertex_ids: Vec<media_mesh::VertexId> = imported
         .vertices
         .iter()
-        .map(|vertex| mesh.add_vertex(vertex.position))
+        .map(|vertex| mesh.add_vertex([vertex.position[0], vertex.position[1], -vertex.position[2]]))
         .collect();
 
     let mut uv_samples: Vec<CornerUv> = Vec::new();
     let mut normal_samples: Vec<CornerNormal> = Vec::new();
     let mut live_faces: Vec<(media_mesh::FaceId, i64)> = Vec::with_capacity(imported.faces.len());
 
+    let mut source_faces = Vec::with_capacity(imported.faces.len());
     for face in &imported.faces {
+        if face.degenerate && !strict {
+            continue;
+        }
+        source_faces.push(face.source_index);
         let mut corners = [0u32; 3];
         let mut loop_ids = Vec::with_capacity(3);
-        for (slot, &corner) in face.corners.iter().enumerate() {
+        for (slot, &corner) in [face.corners[0], face.corners[2], face.corners[1]].iter().enumerate() {
             let Some(vertex) = vertex_ids.get(corner as usize) else {
                 return Err(Error::invalid_input(format!("pmx: face {} references missing vertex {corner}", face.source_index)));
             };
@@ -393,9 +398,9 @@ pub fn import_pmx_asset(
             .map_err(|error| Error::invalid_input(format!("pmx: face {}: {}", face.source_index, error.message)))?;
         for (corner, vertex_index) in corners.iter().enumerate() {
             let Some(vertex) = imported.vertices.get(*vertex_index as usize) else { continue };
-            uv_samples.push(CornerUv { face: face_id, corner: corner as u32, uv: vertex.uv });
+            uv_samples.push(CornerUv { face: face_id, corner: corner as u32, uv: [vertex.uv[0], 1.0 - vertex.uv[1]] });
             if vertex.normal.iter().all(|value| value.is_finite()) && vertex.normal.iter().map(|v| v * v).sum::<f32>() > 1e-12 {
-                normal_samples.push(CornerNormal { face: face_id, corner: corner as u32, normal: vertex.normal });
+                normal_samples.push(CornerNormal { face: face_id, corner: corner as u32, normal: [vertex.normal[0], vertex.normal[1], -vertex.normal[2]] });
             }
         }
         live_faces.push((face_id, face.material));
@@ -444,9 +449,14 @@ pub fn import_pmx_asset(
         let name = material.name_local.trim();
         let name = if name.is_empty() { material.name_universal.trim() } else { name };
         let name = if name.is_empty() { "material" } else { name };
+        let unique;
+        let name = if document.materials().iter().any(|m| m.name == name) {
+            unique = format!("pmx:{}:{name}", material.source_index);
+            &unique
+        } else { name };
         let slot = document.add_material(name, &color_hex(material.diffuse))?;
         document.set_material_base_factor(slot, Some(material.diffuse))?;
-        let alpha_mode = if material.diffuse[3] < 1.0 { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
+        let alpha_mode = if material.diffuse[3] < 1.0 || material.main_texture >= 0 { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
         document.set_material_surface(slot, alpha_mode, 0.5, material.double_sided)?;
         if material.main_texture >= 0 {
             if let Some(Some(texture_slot)) = texture_slots.get(material.main_texture as usize) {
@@ -471,6 +481,9 @@ pub fn import_pmx_asset(
 
     let mut warnings = collect_warnings(&imported.losses);
     warnings.extend(texture_warnings);
+    if live_faces.len() != imported.faces.len() {
+        warnings.push(format!("pmx: skipped {} degenerate faces; mapping contains live source indices", imported.faces.len() - live_faces.len()));
+    }
     let report = media_mesh::ImportReport {
         definitions: document.definitions().len(),
         objects: document.objects().len(),
@@ -519,7 +532,7 @@ pub fn import_pmx_asset(
         mapping: PmxSourceMapping {
             vertices: imported.mapping.vertices.clone(),
             materials: imported.mapping.materials.clone(),
-            faces: imported.mapping.faces.clone(),
+            faces: source_faces,
             textures: imported.mapping.textures.clone(),
         },
     };

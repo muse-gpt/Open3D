@@ -40,6 +40,7 @@ fn encode(fixture: &PmxFixture) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(b"PMX ");
     buf.extend_from_slice(&fixture.version.to_le_bytes());
+    buf.push(8);
     buf.push(1);
     buf.push(0);
     buf.extend_from_slice(&[4, 4, 4, 4, 4, 4]);
@@ -65,7 +66,7 @@ fn encode(fixture: &PmxFixture) -> Vec<u8> {
         buf.extend_from_slice(&0.5f32.to_le_bytes());
     }
 
-    put_i32(&mut buf, fixture.faces.len() as i64);
+    put_i32(&mut buf, fixture.faces.len() as i64 * 3);
     for face in &fixture.faces {
         for corner in face {
             buf.extend_from_slice(&(*corner as u32).to_le_bytes());
@@ -99,7 +100,7 @@ fn encode(fixture: &PmxFixture) -> Vec<u8> {
     buf.push(0);
     buf.extend_from_slice(&(-1i32).to_le_bytes());
     put_string(&mut buf, "mat-comment");
-    put_i32(&mut buf, fixture.faces.len() as i64);
+    put_i32(&mut buf, fixture.faces.len() as i64 * 3);
 
     // Bone, morph, display frame, rigid body, joint, soft body counts.
     put_i32(&mut buf, 0);
