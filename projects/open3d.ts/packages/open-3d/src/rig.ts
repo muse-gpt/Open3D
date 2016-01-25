@@ -217,6 +217,8 @@ export type ClipLoopMode = 'once' | 'repeat' | 'ping-pong';
 /** Keyed joints, joint offsets and shape-key weights over a length in frames. */
 export interface Clip {
     readonly name: string;
+    /** Native affine payload returned by importFbxMotion. */
+    readonly fbxMotionJson?: string;
     /** Clip length in frames; a repeating clip returns to its first pose here. */
     readonly length: number;
     /** Hold the last key, repeat from the start, or retrace; defaults to once. */

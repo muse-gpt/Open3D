@@ -817,7 +817,7 @@ export interface RenderOptions {
     /** Deforms skinned definitions for this picture alone; the document is untouched. */
     readonly pose?: RenderPose;
     /** A stored clip sampled at a project frame, mapped through its window. */
-    readonly clip?: { readonly name: string; readonly frame: number };
+    readonly clip?: { readonly name: string; readonly frame: number; readonly fps?: number };
     /** Explicit depth range; the covered range is used when omitted. */
     readonly depthRange?: readonly [number, number];
 }
@@ -836,7 +836,7 @@ export interface EvaluateRequest {
     /** A declared skeleton and its rotations; mutually exclusive with `clip`. */
     readonly pose?: RenderPose;
     /** A stored clip sampled at a project frame through its window. */
-    readonly clip?: { readonly name: string; readonly frame: number };
+    readonly clip?: { readonly name: string; readonly frame: number; readonly fps?: number };
     /** Frames per second used for `timeSeconds`; defaults to 24. */
     readonly fps?: number;
 }
@@ -903,7 +903,7 @@ export interface AnchorSpec {
 /** What to check: a declared pose, a stored clip at a project frame, or rest. */
 export interface CheckRequest {
     readonly pose?: RenderPose;
-    readonly clip?: { readonly name: string; readonly frame: number };
+    readonly clip?: { readonly name: string; readonly frame: number; readonly fps?: number };
     readonly anchors?: readonly AnchorSpec[];
     /** Allowed rest-pose binding drift in millimetres; defaults to 0.01. */
     readonly restToleranceMm?: number;
@@ -919,7 +919,7 @@ export interface PickRequest {
     /** Pixel row counted from the top edge. */
     readonly y: number;
     readonly pose?: RenderPose;
-    readonly clip?: { readonly name: string; readonly frame: number };
+    readonly clip?: { readonly name: string; readonly frame: number; readonly fps?: number };
 }
 
 /** The frontmost surface found at a picked pixel. */

@@ -651,6 +651,7 @@ mod tests {
         let placed = run(&document, &[m(ModelingCommand::Place { name: "crate".into(), definition: 0, transform: Trs::default() })]);
         let weights = uniform_weights(&placed, 0, 0);
         let wave = ClipDeclaration {
+            fbx_motion: None,
             name: "wave".into(),
             length: 4,
             loop_mode: LoopMode::Once,
@@ -686,7 +687,7 @@ mod tests {
         // Project frame twelve is local frame two under the window, so the crate
         // turns forty-five degrees; the same picture must come from an explicit
         // pose, which is the equivalence this path has to keep.
-        let by_clip = render_typed(&stored, &request(Some(RenderClip { name: "wave".into(), frame: 12.0 }), None)).expect("a render");
+        let by_clip = render_typed(&stored, &request(Some(RenderClip { fps: None, name: "wave".into(), frame: 12.0 }), None)).expect("a render");
         let posed = RenderPose::new(SkeletonDeclaration {
             joints: vec![joint("root", None, [0.0, 0.0, 0.0], [0.0, 50.0, 0.0])],
             rotations: vec![open3d_animation::skeletal::RotationDeclaration { joint: "root".into(), axis: [0.0, 0.0, 1.0], degrees: 45.0 }],
@@ -697,14 +698,15 @@ mod tests {
         assert_eq!(by_clip.revision, by_pose.revision, "a render never edits the document");
         // A frame before the window, a clip that moves placements and a request
         // that asks for both a pose and a clip are all refused.
-        let error = render_typed(&stored, &request(Some(RenderClip { name: "wave".into(), frame: 9.0 }), None))
+        let error = render_typed(&stored, &request(Some(RenderClip { fps: None, name: "wave".into(), frame: 9.0 }), None))
             .expect_err("before the window");
         assert!(error.message.contains("outside the window"), "{}", error.message);
         let both = RenderPose::new(SkeletonDeclaration { joints: Vec::new(), rotations: Vec::new(), translations: Vec::new() });
-        let error = render_typed(&stored, &request(Some(RenderClip { name: "wave".into(), frame: 11.0 }), Some(both)))
+        let error = render_typed(&stored, &request(Some(RenderClip { fps: None, name: "wave".into(), frame: 11.0 }), Some(both)))
             .expect_err("both");
         assert!(error.message.contains("not both"), "{}", error.message);
         let hop = ClipDeclaration {
+            fbx_motion: None,
             name: "hop".into(),
             length: 4,
             loop_mode: LoopMode::Once,
@@ -718,7 +720,7 @@ mod tests {
             morphs: Vec::new(),
         };
         let with_hop = run(&stored, &[a(AnimationCommand::ClipAdd { clip: hop })]);
-        let hopped = render_typed(&with_hop, &request(Some(RenderClip { name: "hop".into(), frame: 1.0 }), None))
+        let hopped = render_typed(&with_hop, &request(Some(RenderClip { fps: None, name: "hop".into(), frame: 1.0 }), None))
             .expect("a clip that moves a placement renders");
         let still = render_typed(&stored, &request(None, None)).expect("rest");
         assert_ne!(pass_bytes(&hopped, "clay"), pass_bytes(&still, "clay"), "a placement channel reaches the picture");
@@ -761,7 +763,7 @@ mod tests {
                     x,
                     y,
                     pose: None,
-                    clip: clip.map(|(name, frame)| RenderClip { name: name.to_owned(), frame }),
+                    clip: clip.map(|(name, frame)| RenderClip { fps: None, name: name.to_owned(), frame }),
                 },
             )
             .expect("pick")
@@ -828,6 +830,7 @@ mod tests {
 
         // Clicking a moving placement follows the evaluated clip frame.
         let hop = ClipDeclaration {
+            fbx_motion: None,
             name: "hop".into(),
             length: 4,
             loop_mode: LoopMode::Once,

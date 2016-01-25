@@ -290,6 +290,9 @@ pub fn ik_typed(request: &InverseKinematicsRequest) -> Result<InverseKinematicsS
 /// convention the pose protocol uses; the file wants local quaternions, so the
 /// conversion happens here once and the evaluator stays untouched.
 pub fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>) -> Result<media_mesh::model_exchange::BinaryGltfAnimation, Error> {
+    if clip.fbx_motion.is_some() {
+        return Err(Error::unsupported("glb: native FBX affine motion cannot be exported as TRS tracks"));
+    }
     if skeleton.is_none() && !(clip.tracks.is_empty() && clip.translations.is_empty()) {
         return Err(Error::invalid_input("glb: animations need a document skeleton"));
     }
@@ -366,6 +369,9 @@ pub struct SampleResult {
 
 /// Samples a keyed clip at one frame and answers the turns it produced.
 pub fn sample_typed(joints: &[JointDeclaration], clip: &ClipDeclaration, frame: f32, clamp: bool) -> Result<SampleResult, Error> {
+    if clip.fbx_motion.is_some() {
+        return Err(Error::unsupported("sample: use project evaluation for native FBX affine motion"));
+    }
     if !frame.is_finite() {
         return Err(Error::invalid_input("sample: frame must be a finite number"));
     }
@@ -426,6 +432,7 @@ mod tests {
 
     fn waving(_frame: f32, loop_mode: LoopMode) -> ClipDeclaration {
         ClipDeclaration {
+            fbx_motion: None,
             name: "wave".to_owned(),
             length: 12,
             loop_mode,

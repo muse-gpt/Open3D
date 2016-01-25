@@ -528,6 +528,7 @@ fn staged_document() -> String {
     let document = boxed();
     let weights = uniform_weights(&document, 0, 0);
     let clip = ClipDeclaration {
+        fbx_motion: None,
         name: "mix".into(),
         length: 8,
         loop_mode: LoopMode::Once,
@@ -597,7 +598,7 @@ fn a_stored_clip_evaluates_rotation_translation_morph_and_placement() {
     let revision = summary(&document).revision;
     let report = evaluate_typed(
         &document,
-        &EvaluateOptions { pose: None, clip: Some(RenderClip { name: "mix".into(), frame: 14.0 }), fps: Some(24.0) },
+        &EvaluateOptions { pose: None, clip: Some(RenderClip { fps: None, name: "mix".into(), frame: 14.0 }), fps: Some(24.0) },
     )
     .expect("an evaluation");
     assert_eq!(report.revision, revision, "an evaluation never edits the document");
@@ -637,7 +638,7 @@ fn a_stored_clip_evaluates_rotation_translation_morph_and_placement() {
     // Errors name the problem instead of clamping or dropping channels.
     let outside = evaluate_typed(
         &document,
-        &EvaluateOptions { pose: None, clip: Some(RenderClip { name: "mix".into(), frame: 9.0 }), fps: None },
+        &EvaluateOptions { pose: None, clip: Some(RenderClip { fps: None, name: "mix".into(), frame: 9.0 }), fps: None },
     )
     .expect_err("before the window");
     assert!(outside.message.contains("outside the window"), "{}", outside.message);
@@ -645,7 +646,7 @@ fn a_stored_clip_evaluates_rotation_translation_morph_and_placement() {
         &document,
         &EvaluateOptions {
             pose: Some(RenderPose::new(SkeletonDeclaration { joints: Vec::new(), rotations: Vec::new(), translations: Vec::new() })),
-            clip: Some(RenderClip { name: "mix".into(), frame: 14.0 }),
+            clip: Some(RenderClip { fps: None, name: "mix".into(), frame: 14.0 }),
             fps: None,
         },
     )
@@ -666,13 +667,14 @@ fn a_clip_render_applies_every_channel_and_matches_the_pose_entry() {
         options: ReviewOptions { passes: vec![Pass::Clay], ..ReviewOptions::default() },
     };
     let rest = open3d::review::render_typed(&document, &request(None, None)).expect("a rest render");
-    let posed = open3d::review::render_typed(&document, &request(Some(RenderClip { name: "mix".into(), frame: 14.0 }), None))
+    let posed = open3d::review::render_typed(&document, &request(Some(RenderClip { fps: None, name: "mix".into(), frame: 14.0 }), None))
         .expect("a clip render");
     assert_eq!(posed.revision, rest.revision, "a picture never edits the document");
     assert!(posed.covered_pixels > 0);
     assert_ne!(pass_bytes(&posed, "clay"), pass_bytes(&rest, "clay"), "every channel reaches the picture");
     // A rotation-only stored clip and the explicit pose entry reach one picture.
     let wave = ClipDeclaration {
+        fbx_motion: None,
         name: "wave".into(),
         length: 4,
         loop_mode: LoopMode::Once,
@@ -689,7 +691,7 @@ fn a_clip_render_applies_every_channel_and_matches_the_pose_entry() {
         morphs: Vec::new(),
     };
     let rotated = run(&document, &[Command::Animation(AnimationCommand::ClipAdd { clip: wave })]).document;
-    let by_clip = open3d::review::render_typed(&rotated, &request(Some(RenderClip { name: "wave".into(), frame: 12.0 }), None))
+    let by_clip = open3d::review::render_typed(&rotated, &request(Some(RenderClip { fps: None, name: "wave".into(), frame: 12.0 }), None))
         .expect("a clip render");
     let pose = RenderPose::new(SkeletonDeclaration {
         joints: vec![joint("root", None, [0.0, 0.0, 0.0], [0.0, 100.0, 0.0])],
@@ -763,7 +765,7 @@ fn a_health_check_reports_rest_error_strain_and_anchor_slide() {
     let posed = check_typed(
         &document,
         &CheckOptions {
-            clip: Some(RenderClip { name: "mix".into(), frame: 14.0 }),
+            clip: Some(RenderClip { fps: None, name: "mix".into(), frame: 14.0 }),
             anchors: vec![corner],
             ..CheckOptions::default()
         },
@@ -785,7 +787,7 @@ fn a_health_check_reports_rest_error_strain_and_anchor_slide() {
     assert!(check_typed(
         &document,
         &CheckOptions {
-            clip: Some(RenderClip { name: "mix".into(), frame: 14.0 }),
+            clip: Some(RenderClip { fps: None, name: "mix".into(), frame: 14.0 }),
             pose: Some(RenderPose::new(SkeletonDeclaration { joints: vec![], rotations: vec![], translations: vec![] })),
             ..CheckOptions::default()
         }

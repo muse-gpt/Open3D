@@ -34,6 +34,8 @@ impl RenderPose {
 /// One stored clip sampled at a project frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderClip {
+    /// Project clock override. Native FBX clips default to their source frame rate.
+    pub fps: Option<f32>,
     /// Clip name stored in the document.
     pub name: String,
     /// Project frame mapped through the clip window.
@@ -48,6 +50,7 @@ pub struct RenderClip {
 pub fn pose_document(document: &MeshDocument, request: &RenderPose) -> Result<MeshDocument, Error> {
     let (skeleton, pose) = crate::skeletal::posed(&request.skeleton, request.clamp)?;
     let state = media_mesh::EvaluatedState {
+        affine_world: None,
         skeleton: Some(skeleton),
         pose,
         object_offsets: BTreeMap::new(),
@@ -61,7 +64,7 @@ pub fn pose_document(document: &MeshDocument, request: &RenderPose) -> Result<Me
 /// translations, placement offsets and shape-key weights, mapped through the
 /// clip's time window and loop mode by the neutral evaluator.
 pub fn clip_document(document: &MeshDocument, request: &RenderClip) -> Result<MeshDocument, Error> {
-    let state = document.evaluate_clip(&request.name, request.frame)?;
+    let state = document.evaluate_clip_at_rate(&request.name, request.frame, request.fps)?;
     document.evaluated_view(&state)
 }
 /// What to evaluate: a pose or clip at a frame, and the frame rate.
@@ -153,7 +156,10 @@ pub struct EvaluationResult {
 pub fn evaluate_document(document: &MeshDocument, options: &EvaluateOptions) -> Result<EvaluationResult, Error> {
     let resolved = open3d_modeling::model::resolve_models(document)?;
     let document = &resolved;
-    let fps = options.fps.unwrap_or_else(default_fps);
+    let source_fps = options.clip.as_ref().and_then(|clip| document.clip(&clip.name))
+        .and_then(|clip| clip.fbx_motion.as_ref()).map(|motion| motion.source_fps as f32);
+    let rate = options.clip.as_ref().and_then(|clip| clip.fps).or(options.fps);
+    let fps = rate.or(source_fps).unwrap_or_else(default_fps);
     if !(fps.is_finite() && fps > 0.0) {
         return Err(Error::invalid_input(format!("evaluate: {fps} frames per second is not a rate")));
     }
@@ -163,6 +169,7 @@ pub fn evaluate_document(document: &MeshDocument, options: &EvaluateOptions) -> 
             let (skeleton, solved) = crate::skeletal::posed(&pose.skeleton, pose.clamp)?;
             (
                 media_mesh::EvaluatedState {
+                    affine_world: None,
                     skeleton: Some(skeleton),
                     pose: solved,
                     object_offsets: BTreeMap::new(),
@@ -171,17 +178,17 @@ pub fn evaluate_document(document: &MeshDocument, options: &EvaluateOptions) -> 
                 None,
             )
         }
-        (None, Some(clip)) => (document.evaluate_clip(&clip.name, clip.frame)?, Some(clip.frame)),
+        (None, Some(clip)) => (document.evaluate_clip_at_rate(&clip.name, clip.frame, rate)?, Some(clip.frame)),
         (None, None) => {
             let skeleton = document.skeleton().cloned();
             let pose = skeleton.as_ref().map_or_else(media_skeletal_animation::Pose::default, media_skeletal_animation::Pose::rest);
-            (media_mesh::EvaluatedState { skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }, None)
+            (media_mesh::EvaluatedState { affine_world: None, skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }, None)
         }
     };
     let view = document.evaluated_view(&state)?;
     let mut joints = Vec::new();
     if let Some(skeleton) = &state.skeleton {
-        let world = skeleton.world(&state.pose)?;
+        let world = state.joint_world()?.ok_or_else(|| Error::invalid_input("evaluate: no posed world"))?;
         let ends = skeleton.endpoints(&world);
         for (index, joint) in skeleton.joints().iter().enumerate() {
             let rotation = state.pose.rotation(joint.id);
@@ -267,6 +274,7 @@ pub fn subject_document(
                 let skeleton = document.skeleton().cloned();
                 let pose = skeleton.as_ref().map_or_else(media_skeletal_animation::Pose::default, media_skeletal_animation::Pose::rest);
                 let state = media_mesh::EvaluatedState {
+                    affine_world: None,
                     skeleton,
                     pose,
                     object_offsets: BTreeMap::new(),
@@ -311,17 +319,18 @@ pub fn check_document(document: &MeshDocument, options: &CheckOptions) -> Result
         (Some(pose), None) => {
             let (skeleton, solved) = crate::skeletal::posed(&pose.skeleton, pose.clamp)?;
             media_mesh::EvaluatedState {
+                affine_world: None,
                 skeleton: Some(skeleton),
                 pose: solved,
                 object_offsets: BTreeMap::new(),
                 morph_weights: BTreeMap::new(),
             }
         }
-        (None, Some(clip)) => document.evaluate_clip(&clip.name, clip.frame)?,
+        (None, Some(clip)) => document.evaluate_clip_at_rate(&clip.name, clip.frame, clip.fps)?,
         (None, None) => {
             let skeleton = document.skeleton().cloned();
             let pose = skeleton.as_ref().map_or_else(media_skeletal_animation::Pose::default, media_skeletal_animation::Pose::rest);
-            media_mesh::EvaluatedState { skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }
+            media_mesh::EvaluatedState { affine_world: None, skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }
         }
     };
     let tolerance = options.rest_tolerance_mm.unwrap_or(0.01);

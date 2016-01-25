@@ -10,6 +10,7 @@ mod common;
 mod blend;
 mod companion;
 mod fbx;
+mod fbx_motion;
 mod fbx_skin;
 mod max;
 mod maya;
@@ -31,6 +32,18 @@ pub use companion::{
 };
 pub use scene::{SceneFormat, SceneReport};
 pub use companion::prepare_vpd_clip;
+pub use fbx_motion::prepare_fbx_clip;
+
+/// Decodes the opaque native motion payload of a clip from a host command.
+pub fn decode_fbx_motion(json: &str) -> Result<media_mesh::FbxMotion, Error> {
+    serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("fbx clip: {error}")))
+}
+
+/// Host projection of a bound native FBX action in the clip wire format.
+pub fn prepare_fbx_clip_json(target: &str, model: &[u8], action: &[u8], name: &str, stack: Option<&str>) -> Result<String, Error> {
+    let clip = prepare_fbx_clip(target, model, action, name, stack)?;
+    serde_json::to_string(&clip).map_err(|error| Error::invalid_input(format!("fbx clip: {error}")))
+}
 
 /// Host projection of a prepared VPD clip in the existing clip wire format.
 pub fn prepare_vpd_clip_json(target: &str, bytes: &[u8], name: &str) -> Result<String, Error> {
@@ -55,7 +68,7 @@ pub enum AssetFormat {
     Mqo,
     /// PMD 1.0 static mesh container.
     Pmd,
-    /// FBX 7.x static mesh container.
+    /// FBX 7.x mesh and supported linear rig.
     Fbx,
     /// VRM 1.0/0.x avatar over a glTF carrier.
     Vrm,
@@ -1060,6 +1073,7 @@ mod tests {
         let definition = document.definitions()[0].id;
         assert_eq!(document.weights(definition).len(), 3);
         document.add_clip(media_mesh::ClipRecord {
+            fbx_motion: None,
             name: "performance".into(), length: 2, window: None, loop_mode: Default::default(), tracks: vec![], objects: vec![],
             translations: vec![media_mesh::TranslationTrack { joint: "center".into(), keys: vec![
                 media_mesh::TranslationKey { at: 0, offset: [0.0; 3], ease: Default::default(), curve: None },
@@ -1072,7 +1086,7 @@ mod tests {
         }).expect("author a clip");
         let document = decode_document(&document.to_json().unwrap()).expect("reopen");
         for (frame, expected) in [(0.0, [0.0, 0.0, 0.0]), (1.0, [1.5, -1.0, -1.5]), (2.0, [3.0, -2.0, -3.0])] {
-            let posed = open3d_animation::doc::clip_document(&document, &open3d_animation::doc::RenderClip { name: "performance".into(), frame }).unwrap();
+            let posed = open3d_animation::doc::clip_document(&document, &open3d_animation::doc::RenderClip { fps: None, name: "performance".into(), frame }).unwrap();
             let mesh = posed.definition_mesh(posed.objects()[0].definition).unwrap();
             let point = mesh.position(media_mesh::VertexId(0)).unwrap();
             assert!(geometry::distance3(point, expected) < 1e-5, "frame {frame}: {point:?}");
@@ -1094,7 +1108,7 @@ mod tests {
         let wrong_bone = std::str::from_utf8(bytes).unwrap().replace("center", "missing-bone");
         assert!(prepare_vpd_clip(&saved, wrong_bone.as_bytes(), "other pose").is_err());
         let reopened = decode_document(&saved).unwrap();
-        let posed = open3d_animation::doc::clip_document(&reopened, &open3d_animation::doc::RenderClip { name: "pose".into(), frame: 0.0 }).unwrap();
+        let posed = open3d_animation::doc::clip_document(&reopened, &open3d_animation::doc::RenderClip { fps: None, name: "pose".into(), frame: 0.0 }).unwrap();
         let mesh = posed.definition_mesh(posed.objects()[0].definition).unwrap();
         assert_eq!(mesh.position(media_mesh::VertexId(0)), Some([2.5, -1.0, -1.5]));
         assert_eq!(reopened.revision, 1);
@@ -1406,10 +1420,14 @@ Objects: {
         SkinningType: "Linear"
     }
     Deformer: 50, "Root Cluster", "Cluster" {
+        Mode: "Total1"
         Indexes: *3 { a: 0,1,2 }
         Weights: *3 { a: 1.0,1.0,1.0 }
         Transform: *16 { a: 1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 3.0,0.0,0.0,1.0 }
         TransformLink: *16 { a: 1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 2.0,0.0,0.0,1.0 }
+    }
+    Deformer: 51, "Empty cluster", "Cluster" {
+        Mode: "Additive"
     }
     Pose: 60, "BindPose", "BindPose" {
         PoseNode: {
@@ -1429,6 +1447,10 @@ Connections: {
     C: "OO", 40, 30, "" {
     }
     C: "OO", 50, 40, "" {
+    }
+    C: "OO", 51, 40, "" {
+    }
+    C: "OO", 20, 51, "" {
     }
     C: "OO", 20, 50, "" {
     }
@@ -1451,6 +1473,7 @@ Connections: {
         assert_eq!(doc.skeleton().unwrap().joints()[0].head, [20., 0., 0.]);
         assert_eq!(doc.definitions()[0].weights.len(), 3);
         let clip = media_mesh::ClipRecord {
+            fbx_motion: None,
             name: "turn".into(), length: 2, window: None, loop_mode: Default::default(), translations: vec![], morphs: vec![], objects: vec![],
             tracks: vec![media_mesh::RotationTrack { joint: "Root".into(), keys: [0, 2].into_iter().map(|at| media_mesh::RotationKey {
                 at, axis: [0.,0.,1.], degrees: at as f32 * 45., ease: Default::default(), curve: None,
@@ -1463,6 +1486,50 @@ Connections: {
             let point = view.definition_mesh(view.objects()[0].definition).unwrap().position(media_mesh::VertexId(0)).unwrap();
             assert!(geometry::distance3(point, expected) < 1e-4, "{point:?}");
         }
+        let action = r#"; FBX 7.3.0 project file
+Objects: {
+    Model: 802, "Root", "LimbNode" {
+    }
+    AnimationStack: 803, "Take", "" {
+        Properties70: {
+            P: "LocalStart", "KTime", "Time", "", 0
+            P: "LocalStop", "KTime", "Time", "", 46186158000
+        }
+    }
+    AnimationLayer: 804, "Base", "" {
+    }
+    AnimationCurveNode: 805, "T", "" {
+    }
+    AnimationCurve: 806, "TX", "" {
+        KeyTime: *2 { a: 0, 46186158000 }
+        KeyValueFloat: *2 { a: 2.0, 10.0 }
+        KeyAttrFlags: *1 { a: 4 }
+        KeyAttrDataFloat: *4 { a: 0.0, 0.0, 0.0, 0.0 }
+        KeyAttrRefCount: *1 { a: 2 }
+    }
+}
+Connections: {
+    C: "OO", 804, 803, ""
+    C: "OO", 805, 804, ""
+    C: "OP", 805, 802, "Lcl Translation"
+    C: "OP", 806, 805, "d|X"
+}
+"#;
+        let mut doc = decode_document(&imported.document).unwrap();
+        let clip = prepare_fbx_clip(&imported.document, source.as_bytes(), action.as_bytes(), "original", Some("Take")).unwrap();
+        assert_eq!(clip.length, 30);
+        doc.add_clip(clip).unwrap();
+        let mut records = doc.skeleton_records();
+        records[0].head[0] += 1.0;
+        assert!(doc.set_skeleton(&records).is_err());
+        let doc = decode_document(&doc.to_json().unwrap()).unwrap();
+        let state = doc.evaluate_clip_at_rate("original", 6.0, Some(24.0)).unwrap();
+        let world = state.joint_world().unwrap().unwrap();
+        assert!((world[0].t[0] - 40.).abs() < 1e-4);
+        let view = doc.evaluated_view(&state).unwrap();
+        let point = view.definition_mesh(view.objects()[0].definition).unwrap().position(media_mesh::VertexId(0)).unwrap();
+        assert!(geometry::distance3(point, [70., 0., 0.]) < 1e-4, "{point:?}");
+        assert!(prepare_fbx_clip(&imported.document, source.as_bytes(), action.replace("\"Root\"", "\"Wrong\"").as_bytes(), "unbound", None).is_err());
         let nonlinear = source.replace("SkinningType: \"Linear\"", "SkinningType: \"DualQuaternion\"");
         let preview = import_asset_with_entry(AssetFormat::Fbx, nonlinear.as_bytes(), &resources, false, None, Some("Models/馬.fbx")).unwrap();
         assert_eq!(preview.report.joints, 0);

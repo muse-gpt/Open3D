@@ -354,6 +354,7 @@ fn an_independent_gltf_player_matches_joints_vertices_and_morphs_at_start_middle
         }),
         Command::Animation(AnimationCommand::ClipAdd {
             clip: ClipDeclaration {
+                fbx_motion: None,
                 name: "act".into(),
                 length: 4,
                 loop_mode: LoopMode::Once,
@@ -420,7 +421,7 @@ fn an_independent_gltf_player_matches_joints_vertices_and_morphs_at_start_middle
         let vertices = player.skinned_vertices_mm(mesh_node, &world);
         let expected = evaluate_typed(
             &document,
-            &EvaluateOptions { pose: None, clip: Some(RenderClip { name: "act".into(), frame: frame as f32 }), fps: Some(24.0) },
+            &EvaluateOptions { pose: None, clip: Some(RenderClip { fps: None, name: "act".into(), frame: frame as f32 }), fps: Some(24.0) },
         )
         .expect("expected evaluation");
         // Joint world matrices and endpoints agree with the core evaluation.
@@ -565,6 +566,7 @@ fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
         }),
         Command::Animation(AnimationCommand::ClipAdd {
             clip: ClipDeclaration {
+                fbx_motion: None,
                 name: "wink".into(),
                 length: 8,
                 loop_mode: LoopMode::Once,
@@ -653,7 +655,7 @@ fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
         let world = player.world_matrices();
         let expected = evaluate_typed(
             &document,
-            &EvaluateOptions { pose: None, clip: Some(RenderClip { name: "wink".into(), frame: project_frame as f32 }), fps: Some(24.0) },
+            &EvaluateOptions { pose: None, clip: Some(RenderClip { fps: None, name: "wink".into(), frame: project_frame as f32 }), fps: Some(24.0) },
         )
         .expect("expected evaluation");
         assert_eq!(expected.frame, Some(project_frame as f32), "the SDK samples the project frame inside the window");

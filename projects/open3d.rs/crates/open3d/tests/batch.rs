@@ -215,6 +215,7 @@ fn a_clip_moves_a_joint_and_a_shape_key_through_the_export() {
     )
     .document;
     let clip = ClipDeclaration {
+        fbx_motion: None,
         name: "nod".into(),
         length: 4,
         loop_mode: LoopMode::Once,
@@ -286,6 +287,7 @@ fn a_clip_is_stored_in_the_document_and_exported_by_name() {
     .document;
     let weights = uniform_weights(&placed, 0, 0);
     let clip = ClipDeclaration {
+        fbx_motion: None,
         name: "nod".into(),
         length: 4,
         loop_mode: LoopMode::Once,

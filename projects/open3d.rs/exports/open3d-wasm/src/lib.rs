@@ -2912,7 +2912,7 @@ fn doc_evaluate(document: String, request: Option<EvaluateRequestDto>) -> Result
     let request = request.unwrap_or_default();
     let options = doc::EvaluateOptions {
         pose: request.pose.map(pose_into_core),
-        clip: request.clip.map(|clip| review::RenderClip { name: clip.name, frame: clip.frame }),
+        clip: request.clip.map(|clip| review::RenderClip { fps: clip.fps, name: clip.name, frame: clip.frame }),
         fps: request.fps,
     };
     let result = doc::evaluate_typed(&document, &options).map_err(failure)?;
@@ -3547,6 +3547,12 @@ fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportRe
         vrm: imported.vrm.as_ref().map(vrm_report_dto),
         scene: imported.scene.as_ref().map(scene_report_dto),
     })
+}
+
+/// Prepares a native FBX action for its imported target rig.
+#[wasm_function(js_name = "docPrepareFbxClip")]
+fn doc_prepare_fbx_clip(target: String, model: Bytes, action: Bytes, name: String, stack: Option<String>) -> Result<String, String> {
+    open3d::exchange::prepare_fbx_clip_json(&target, &model.0, &action.0, &name, stack.as_deref()).map_err(failure)
 }
 
 /// Prepare an editable clip from a VPD pose for a PMX target snapshot.
@@ -4987,6 +4993,7 @@ struct ClipWindowDto {
 
 #[wasm_object(deny_unknown_fields)]
 struct ClipDto {
+    fbx_motion_json: Option<String>,
     name: String,
     length: i32,
     loop_mode: Option<String>,
@@ -5159,6 +5166,7 @@ struct PoseDto {
 
 #[wasm_object(deny_unknown_fields)]
 struct RenderClipDto {
+    fps: Option<f32>,
     name: String,
     frame: f32,
 }
@@ -5278,7 +5286,7 @@ fn change_set_dto(changes: change::ChangeSet) -> ChangeSetDto {
 fn check_request_into_core(request: CheckRequestDto) -> doc::CheckOptions {
     doc::CheckOptions {
         pose: request.pose.map(pose_into_core),
-        clip: request.clip.map(|clip| review::RenderClip { name: clip.name, frame: clip.frame }),
+        clip: request.clip.map(|clip| review::RenderClip { fps: clip.fps, name: clip.name, frame: clip.frame }),
         anchors: request
             .anchors
             .unwrap_or_default()
@@ -5448,6 +5456,7 @@ fn clip_into_core(value: ClipDto) -> Result<clip::ClipDeclaration, String> {
         morphs.push(clip::MorphTrack { definition: track.definition, morph: track.morph, keys });
     }
     Ok(clip::ClipDeclaration {
+        fbx_motion: value.fbx_motion_json.as_deref().map(open3d::exchange::decode_fbx_motion).transpose().map_err(failure)?,
         name: value.name,
         length: value.length,
         loop_mode: loop_mode_from(value.loop_mode)?,
@@ -5611,7 +5620,7 @@ fn into_render_request(request: RenderRequestDto) -> Result<review::RenderReques
         width: request.width,
         height: request.height,
         pose: request.pose.map(pose_into_core),
-        clip: request.clip.map(|clip| review::RenderClip { name: clip.name, frame: clip.frame }),
+        clip: request.clip.map(|clip| review::RenderClip { fps: clip.fps, name: clip.name, frame: clip.frame }),
         options,
     })
 }
@@ -5624,7 +5633,7 @@ fn into_pick_request(request: PickRequestDto) -> Result<review::PickRequest, Str
         x: request.x,
         y: request.y,
         pose: request.pose.map(pose_into_core),
-        clip: request.clip.map(|clip| review::RenderClip { name: clip.name, frame: clip.frame }),
+        clip: request.clip.map(|clip| review::RenderClip { fps: clip.fps, name: clip.name, frame: clip.frame }),
     })
 }
 

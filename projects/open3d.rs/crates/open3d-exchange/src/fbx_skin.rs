@@ -11,8 +11,14 @@ use media_types::Error;
 
 pub(crate) struct Rig {
     pub joints: Vec<JointRecord>,
+    pub joint_sources: Vec<JointSource>,
     pub meshes: BTreeMap<i64, BoundMesh>,
     pub helper_count: usize,
+}
+
+pub(crate) struct JointSource {
+    pub id: i64,
+    pub bind: Option<Affine3>,
 }
 
 pub(crate) struct BoundMesh {
@@ -25,7 +31,7 @@ fn fail(detail: impl std::fmt::Display) -> Error {
     Error::unsupported(format!("fbx: {detail}"))
 }
 
-fn close(a: &Affine3, b: &Affine3) -> bool {
+pub(crate) fn close(a: &Affine3, b: &Affine3) -> bool {
     let near = |a: f32, b: f32| (a-b).abs() <= 2e-5 * (1.0 + a.abs().max(b.abs()));
     a.basis().into_iter().chain([a.t]).flatten().zip(b.basis().into_iter().chain([b.t]).flatten()).all(|(a,b)| near(a,b))
 }
@@ -71,8 +77,16 @@ pub(crate) fn prepare(imported: &ImportedDocument, basis: Affine3, world: &BTree
         for id in &skin.cluster_ids {
             let cluster = imported.clusters.iter().find(|cluster| cluster.source_id == *id && cluster.geometry_id == geometry_id)
                 .ok_or_else(|| fail(format!("missing skin cluster {id}")))?;
-            if !used_clusters.insert(*id) || cluster.has_associate_model || !matches!(cluster.link_mode.as_deref(), None | Some("Normalize" | "TotalOne")) {
-                return Err(fail(format!("unsupported or duplicate cluster {id}")));
+            if !used_clusters.insert(*id) {
+                return Err(fail(format!("duplicate cluster {id}")));
+            }
+            // Empty clusters do not deform anything. Their limb nodes stay in
+            // the rig, but their matrices cannot choose the mesh bind convention.
+            if cluster.weights.iter().all(|(_, weight)| *weight == 0.0) { continue; }
+            // Total1 is the producer spelling of TotalOne. The per-vertex
+            // validation below requires unit sums, so no residual base term is lost.
+            if cluster.has_associate_model || !matches!(cluster.link_mode.as_deref(), None | Some("Normalize" | "TotalOne" | "Total1")) {
+                return Err(fail(format!("unsupported active cluster {id}")));
             }
             let link = matrix(cluster.transform_link.as_ref()).ok_or_else(|| fail(format!("invalid TransformLink on cluster {id}")))?;
             let transform = matrix(cluster.transform.as_ref()).ok_or_else(|| fail(format!("invalid Transform on cluster {id}")))?;
@@ -96,6 +110,14 @@ pub(crate) fn prepare(imported: &ImportedDocument, basis: Affine3, world: &BTree
     for source in imported.models.iter().filter(|model| matches!(model.class, ModelClass::LimbNode | ModelClass::Bone)) {
         ancestors(source.source_id, &models, &mut needed)?;
     }
+    // Attachment and control markers have no skin weights, but their animated
+    // transforms belong to the rig. Ignore disconnected empty root placeholders.
+    for source in imported.models.iter().filter(|source| source.class == ModelClass::Null) {
+        let attached = source.parent_model != -1 || imported.connections.iter().any(|edge|
+            edge.link_type == "OO" && (edge.source == source.source_id && edge.destination > 0
+                || edge.destination == source.source_id && !models.contains_key(&edge.source)));
+        if attached { ancestors(source.source_id, &models, &mut needed)?; }
+    }
 
     let mut children: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
     for &id in &needed { children.entry(models[&id].parent_model).or_default().push(id); }
@@ -110,6 +132,7 @@ pub(crate) fn prepare(imported: &ImportedDocument, basis: Affine3, world: &BTree
     let mut taken = BTreeSet::new();
     let mut remap = BTreeMap::new();
     let mut joints = Vec::new();
+    let mut joint_sources = Vec::new();
     let mut helper_count = 0;
     for id in order {
         let source = models[&id];
@@ -123,7 +146,9 @@ pub(crate) fn prepare(imported: &ImportedDocument, basis: Affine3, world: &BTree
         if let (Some(authored), Some(link)) = (authored, links.get(&id)) {
             if !close(&authored, link) { return Err(fail(format!("BindPose and TransformLink disagree on joint {id}"))); }
         }
-        let space = if let Some(frame) = links.get(&id).copied().or(authored) { frame } else {
+        let bind = links.get(&id).copied().or(authored);
+        joint_sources.push(JointSource { id, bind });
+        let space = if let Some(frame) = bind { frame } else {
             // Unweighted helper frames are author controls. FBX action import
             // cannot use these as source rest transforms without reevaluation.
             helper_count += 1;
@@ -148,7 +173,7 @@ pub(crate) fn prepare(imported: &ImportedDocument, basis: Affine3, world: &BTree
         let weights = weights(mesh, matrices.into_iter().map(|(_,_,cluster)| (remap[&cluster.bone_id], cluster)))?;
         meshes.insert(id, BoundMesh { model, placement, weights });
     }
-    Ok(Some(Rig { joints, meshes, helper_count }))
+    Ok(Some(Rig { joints, joint_sources, meshes, helper_count }))
 }
 
 fn weights<'a>(mesh: &MeshRecord, clusters: impl Iterator<Item=(u32, &'a data_binary_fbx::ClusterRecord)>) -> Result<Vec<WeightedVertex>, Error> {

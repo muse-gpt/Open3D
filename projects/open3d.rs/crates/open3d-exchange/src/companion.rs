@@ -215,7 +215,7 @@ pub fn prepare_vpd_clip(target: &str, bytes: &[u8], name: &str) -> Result<ClipRe
     let source = data_binary_vpd::import_vpd(bytes, BuildMode::Strict)
         .map_err(|error| Error::invalid_input(error.message).with_context("vpd_code", error.code.as_str()))?;
     let target = open3d_document::decode_document(target)?;
-    let mut clip = ClipRecord { name: name.trim().into(), length: 1, window: None, loop_mode: Default::default(),
+    let mut clip = ClipRecord { fbx_motion: None, name: name.trim().into(), length: 1, window: None, loop_mode: Default::default(),
         tracks: Vec::new(), translations: Vec::new(), morphs: Vec::new(), objects: Vec::new() };
     if target.clips().iter().any(|existing| existing.name == clip.name) {
         return Err(Error::invalid_input(format!("vpd: clip name {:?} already exists", clip.name)));

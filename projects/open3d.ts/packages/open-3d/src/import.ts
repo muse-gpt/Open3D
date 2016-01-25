@@ -406,3 +406,16 @@ export function importVpdPose(project: Project, source: ArrayBuffer | Uint8Array
     project.edit([{ kind: 'clip-add', clip }], { base });
     return clip;
 }
+
+/** Binds an original FBX action to the rig imported from its model FBX. */
+export function importFbxMotion(
+    project: Project,
+    options: { readonly model: Uint8Array; readonly action: Uint8Array; readonly name: string; readonly stack?: string },
+): Clip {
+    const base = project.revision;
+    const snapshot = Buffer.from(project.save()).toString('utf8');
+    const { fbxMotion, ...record } = JSON.parse(native.docPrepareFbxClip(snapshot, options.model, options.action, options.name, options.stack));
+    const clip: Clip = { ...record, tracks: [], fbxMotionJson: JSON.stringify(fbxMotion) };
+    project.edit([{ kind: 'clip-add', clip }], { base });
+    return clip;
+}
