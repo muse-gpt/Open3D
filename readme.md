@@ -19,6 +19,13 @@ it would misread.
 User documentation lives on the site `/d/*` routes; this file only introduces the
 repository and its entry points.
 
+Use `importFbxMotion(project, { model, action, name })` to attach an original
+FBX action to the project imported from its matching FBX model. The action
+keeps its source clock and can be sampled with `project.evaluate({ clip: { name,
+frame } })` or rendered with the same clip selection. Set `clip.fps` when the
+frame is on a different project clock. This path supports one base layer and
+a compatible linear skin; unsupported animation modes return a diagnostic.
+
 ## Build
 
 ```sh
