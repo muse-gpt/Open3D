@@ -14,7 +14,7 @@ use data_binary_fbx::resolve::{MemoryResolver, ResourceResolver};
 use data_binary_fbx::evaluate::{layer_index, millimetre_basis, world_affines};
 use data_binary_fbx::{BuildMode, ImportedDocument, ModelClass, TextureRecord, TextureSource};
 use media_types::Error;
-use media_mesh::{CornerNormal, CornerUv, MaterialAlphaMode, Mesh, MeshDocument, TextureUsage};
+use media_mesh::{CornerNormal, CornerUv, MaterialAlphaMode, Mesh, MeshDocument, Morph, NormalOffset, TextureUsage, VertexOffset};
 
 use crate::common::{color_hex, loss_entry_line};
 
@@ -138,6 +138,8 @@ pub fn import_fbx_asset(
     let mut total_vertices = 0usize;
     let mut total_faces = 0usize;
     let mut uv_corners = 0usize;
+    let mut morph_warnings = Vec::new();
+    let mut shape_count = 0usize;
     for mesh in &imported.meshes {
         let mut mesh_doc = Mesh::new();
         let models: Vec<_> = imported.connections.iter().filter(|e| e.source == mesh.source_id && e.link_type == "OO")
@@ -219,6 +221,27 @@ pub fn import_fbx_asset(
 
         let name = if mesh.name.trim().is_empty() { format!("mesh-{}", mesh.source_id) } else { mesh.name.clone() };
         let definition = document.add_definition(&name, mesh_doc)?;
+        for channel in imported.shape_channels.iter().filter(|channel| channel.geometry_id == mesh.source_id) {
+            let [target] = channel.targets.as_slice() else {
+                let message = format!("[fbx.shape.progressive] mesh {name:?}, channel {:?}: {} targets require progressive interpolation", channel.name, channel.targets.len());
+                if strict { return Err(Error::unsupported(message)); }
+                morph_warnings.push(message);
+                continue;
+            };
+            let offsets = target.offsets.iter().filter(|delta| delta.position != [0.; 3]).map(|delta| VertexOffset {
+                vertex: vertex_ids[delta.vertex as usize], offset: delta.position.map(|v| v as f32),
+            }).collect();
+            let normal_offsets = target.offsets.iter().filter_map(|delta| {
+                let normal = delta.normal.filter(|normal| *normal != [0.; 3])?;
+                Some(NormalOffset { vertex: vertex_ids[delta.vertex as usize], offset: normal.map(|v| v as f32) })
+            }).collect();
+            let morph = Morph { name: channel.name.clone(), weight: (channel.deform_percent / target.full_weight) as f32, offsets, normal_offsets };
+            match document.add_morph(definition, morph) {
+                Ok(_) => shape_count += 1,
+                Err(error) if strict => return Err(error),
+                Err(error) => morph_warnings.push(format!("[fbx.shape.unbound] mesh {name:?}, channel {:?}: {}", channel.name, error.message)),
+            }
+        }
         let bind = if let Some(bind) = rig.as_mut().and_then(|rig| rig.meshes.remove(&mesh.source_id)) {
             document.set_weights(definition, bind.weights)?;
             Some((bind.model, bind.placement))
@@ -235,7 +258,8 @@ pub fn import_fbx_asset(
         total_faces += mesh.polygons.len();
     }
 
-    let mut warnings = collect_warnings(&imported, rig_applied);
+    let mut warnings = collect_warnings(&imported, rig_applied, shape_count, morph_warnings.is_empty());
+    warnings.extend(morph_warnings);
     warnings.extend(texture_warnings);
     warnings.extend(rig_warnings);
     if missing_normals > 0 {
@@ -305,7 +329,7 @@ fn add_texture(
     document.add_texture(&name, "image/png", png).map_err(|e| warnings.push(e.message)).ok().map(|slot| (slot, alpha))
 }
 
-fn collect_warnings(imported: &ImportedDocument, rig_applied: bool) -> Vec<String> {
+fn collect_warnings(imported: &ImportedDocument, rig_applied: bool, shape_count: usize, shape_complete: bool) -> Vec<String> {
     let mut warnings: Vec<String> = Vec::new();
     for entry in &imported.losses.soft_entries {
         warnings.push(loss_entry_line(&entry.code, &entry.message, &entry.segment, &entry.resource_uri));
@@ -315,6 +339,8 @@ fn collect_warnings(imported: &ImportedDocument, rig_applied: bool) -> Vec<Strin
     }
     for section in &imported.losses.unevaluated {
         if rig_applied && matches!(section.name.as_str(), "LimbNode" | "Bone" | "Cluster" | "Skin") { continue; }
+        if shape_complete && ((section.name == "Shape" && Some(shape_count) == usize::try_from(section.declared_count).ok())
+            || (section.name == "BlendShape" && shape_count > 0 && shape_count == imported.shape_channels.len())) { continue; }
         warnings.push(format!("{}: {} record(s) not evaluated: {}", section.name, section.declared_count, section.reason));
     }
     for entry in &imported.losses.undecodable_formats {

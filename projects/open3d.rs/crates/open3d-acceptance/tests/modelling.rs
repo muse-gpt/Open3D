@@ -576,6 +576,7 @@ fn staged_document() -> String {
             Command::Modeling(ModelingCommand::MorphAdd {
                 definition: 0,
                 morph: Morph {
+                    normal_offsets: Vec::new(),
                     name: "lift".into(),
                     weight: 0.0,
                     offsets: vec![

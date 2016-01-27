@@ -630,7 +630,7 @@ mod tests {
         document
             .add_morph(
                 definition,
-                media_mesh::Morph { name: "lift".into(), weight: 0.0, offsets: vec![media_mesh::VertexOffset { vertex, offset: [0.0, 5.0, 0.0] }] },
+                media_mesh::Morph { normal_offsets: Vec::new(), name: "lift".into(), weight: 0.0, offsets: vec![media_mesh::VertexOffset { vertex, offset: [0.0, 5.0, 0.0] }] },
             )
             .expect("morph");
         document.add_object("crate-visible", definition, geometry::Affine3::IDENTITY).expect("visible");
@@ -1534,6 +1534,53 @@ Connections: {
         let preview = import_asset_with_entry(AssetFormat::Fbx, nonlinear.as_bytes(), &resources, false, None, Some("Models/馬.fbx")).unwrap();
         assert_eq!(preview.report.joints, 0);
         assert!(preview.report.warnings.iter().any(|warning| warning.contains("DualQuaternion")));
+    }
+
+    #[test]
+    fn fbx_shape_channel_defaults_and_corner_normals_survive_round_trip() {
+        let source = r#"; FBX 7.3.0 project file
+Objects: {
+    Geometry: 10, "Face", "Mesh" {
+        Vertices: *9 { a: 0.0,0.0,0.0, 1.0,0.0,0.0, 0.0,1.0,0.0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+        LayerElementNormal: 0 {
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Normals: *9 { a: 0.0,0.0,1.0, 0.0,0.0,1.0, 0.0,0.0,1.0 }
+        }
+    }
+    Deformer: 20, "Shapes", "BlendShape" {
+    }
+    Deformer: 30, "Blink", "BlendShapeChannel" {
+        DeformPercent: 25.0
+        FullWeights: *1 { a: 50.0 }
+    }
+    Geometry: 40, "Target name", "Shape" {
+        Indexes: *1 { a: 0 }
+        Vertices: *3 { a: 0,4,0 }
+        Normals: *3 { a: 0,2,0 }
+    }
+}
+Connections: {
+    C: "OO", 20, 10
+    C: "OO", 30, 20
+    C: "OO", 40, 30
+}
+"#;
+        let load = |source: &str| import_asset(AssetFormat::Fbx, source.as_bytes());
+        let model = load(source).unwrap();
+        let doc = decode_document(&model.document).unwrap();
+        let definition = &doc.definitions()[0];
+        assert!(!model.report.warnings.iter().any(|warning| warning.contains("not evaluated")));
+        assert_eq!(definition.morphs[0].name, "Blink");
+        assert_eq!(definition.morphs[0].weight, 0.5);
+        let mesh = doc.evaluated_mesh(definition.id).unwrap().unwrap();
+        assert_eq!(mesh.position(media_mesh::VertexId(0)), Some([0., 2., 0.]));
+        let face = mesh.faces().next().unwrap().id;
+        let root = 0.5f32.sqrt();
+        assert!(geometry::distance3(mesh.corner_normal(face, 0).unwrap(), [0., root, root]) < 1e-6);
+        assert_eq!(mesh.corner_normal(face, 1), Some([0., 0., 1.]));
+        assert!(load(&source.replace("Indexes: *1 { a: 0 }", "Indexes: *1 { a: 7 }")).is_err());
     }
 
     #[test]

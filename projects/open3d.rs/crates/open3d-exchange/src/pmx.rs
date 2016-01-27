@@ -666,7 +666,7 @@ fn project_performance(
         }
         if by_vertex.is_empty() { continue; }
         let name = source_name(&morph.name_local, &morph.name_universal, "morph", morph.source_index, &mut names);
-        document.add_morph(definition, Morph { name, weight: 0.0, offsets: by_vertex.into_iter().map(|(vertex, offset)| VertexOffset { vertex, offset }).collect() })?;
+        document.add_morph(definition, Morph { normal_offsets: Vec::new(), name, weight: 0.0, offsets: by_vertex.into_iter().map(|(vertex, offset)| VertexOffset { vertex, offset }).collect() })?;
         count += 1;
     }
     if count != morphs.len() { warnings.push(format!("[pmx.morph.not-applied] {} morphs lack an editable projection", morphs.len() - count)); }

@@ -1418,6 +1418,7 @@ fn modifier_into_core(value: ModifierDto) -> Result<Modifier> {
 
 fn morph_into_core(value: MorphDto) -> Morph {
     Morph {
+        normal_offsets: Vec::new(),
         name: value.name,
         weight: value.weight.unwrap_or(0.0),
         offsets: value

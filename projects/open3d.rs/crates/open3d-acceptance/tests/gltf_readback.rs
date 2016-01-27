@@ -342,6 +342,7 @@ fn an_independent_gltf_player_matches_joints_vertices_and_morphs_at_start_middle
         Command::Modeling(ModelingCommand::MorphAdd {
             definition: 0,
             morph: Morph {
+                normal_offsets: Vec::new(),
                 name: "puff".into(),
                 weight: 0.0,
                 offsets: vec![
@@ -558,11 +559,11 @@ fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
         Command::Modeling(ModelingCommand::SetWeights { definition: 2, weights: all_weights }),
         Command::Modeling(ModelingCommand::MorphAdd {
             definition: 1,
-            morph: Morph { name: "blink".into(), weight: 0.0, offsets: blink_offsets.clone() },
+            morph: Morph { normal_offsets: Vec::new(), name: "blink".into(), weight: 0.0, offsets: blink_offsets.clone() },
         }),
         Command::Modeling(ModelingCommand::MorphAdd {
             definition: 2,
-            morph: Morph { name: "blink".into(), weight: 0.0, offsets: blink_offsets },
+            morph: Morph { normal_offsets: Vec::new(), name: "blink".into(), weight: 0.0, offsets: blink_offsets },
         }),
         Command::Animation(AnimationCommand::ClipAdd {
             clip: ClipDeclaration {

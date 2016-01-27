@@ -203,6 +203,7 @@ fn a_clip_moves_a_joint_and_a_shape_key_through_the_export() {
             Command::Modeling(ModelingCommand::MorphAdd {
                 definition: 0,
                 morph: media_mesh::Morph {
+                    normal_offsets: Vec::new(),
                     name: "puff".into(),
                     weight: 0.25,
                     offsets: vec![
@@ -324,6 +325,7 @@ fn a_clip_is_stored_in_the_document_and_exported_by_name() {
             Command::Modeling(ModelingCommand::MorphAdd {
                 definition: 0,
                 morph: media_mesh::Morph {
+                    normal_offsets: Vec::new(),
                     name: "puff".into(),
                     weight: 0.0,
                     offsets: vec![media_mesh::VertexOffset { vertex: VertexId(0), offset: [0.0, 10.0, 0.0] }],
