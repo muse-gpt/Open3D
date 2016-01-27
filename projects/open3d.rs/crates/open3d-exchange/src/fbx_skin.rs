@@ -128,6 +128,13 @@ pub(crate) fn prepare(imported: &ImportedDocument, basis: Affine3, world: &BTree
         cursor += 1;
     }
     if order.len() != needed.len() { return Err(fail("unreachable joint hierarchy")); }
+    // For supported source hierarchies this also puts unweighted attachment
+    // origins at their true pivoted rest position, so an affine clip can carry
+    // those origins with no offset from the editable rest skeleton.
+    let exact_world = data_binary_fbx::motion::compile(imported, None).ok().and_then(|nodes| {
+        let solved = data_binary_fbx::motion::world(&nodes, 0.0).ok()?;
+        Some(nodes.into_iter().map(|node| node.id).zip(solved).collect::<BTreeMap<_, _>>())
+    });
     let mut names: BTreeMap<i64, String> = BTreeMap::new();
     let mut taken = BTreeSet::new();
     let mut remap = BTreeMap::new();
@@ -149,10 +156,12 @@ pub(crate) fn prepare(imported: &ImportedDocument, basis: Affine3, world: &BTree
         let bind = links.get(&id).copied().or(authored);
         joint_sources.push(JointSource { id, bind });
         let space = if let Some(frame) = bind { frame } else {
-            // Unweighted helper frames are author controls. FBX action import
-            // cannot use these as source rest transforms without reevaluation.
-            helper_count += 1;
-            world[&id]
+            if let Some(frame) = exact_world.as_ref().and_then(|world| world.get(&id)) {
+                *frame
+            } else {
+                helper_count += 1;
+                world[&id]
+            }
         };
         let frame = basis.then(&space);
         let axis = normalize3(frame.m.y).ok_or_else(|| fail(format!("invalid joint Y axis {id}")))?;
