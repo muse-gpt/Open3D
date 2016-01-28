@@ -301,10 +301,13 @@ pub fn import_scene(
                     files.insert(leaf.into(), files[uri].clone());
                 }
             }
-            let (mesh, mut imported) =
+            let (mut mesh, mut imported) =
                 crate::fbx::import_fbx_asset(&model.asset_bytes, &files, strict, None, None)?;
             let mut losses = collect_losses(&doc.losses.soft_entries, &doc.losses.fatal_entries);
-            let message = "unitypackage: embedded FBX only; Unity prefab, scene placement, importer settings, material bindings and shaders are not evaluated";
+            let (remaps, poses) = crate::unity::apply(&mut mesh, &doc.assets, model, strict, &mut losses)?;
+            imported.textures = mesh.textures().len();
+            imported.animations += poses;
+            let message = "Unity prefab variants and scene placement, shader passes, controllers and other ModelImporter settings are not evaluated";
             losses.push(CompanionLoss {
                 code: "unitypackage.project_semantics".into(),
                 message: message.into(),
@@ -316,8 +319,8 @@ pub fn import_scene(
                 complete: false,
                 evaluable: true,
                 note: format!(
-                    "{} archive member(s); FBX {}",
-                    doc.member_count, model.pathname
+                    "{} archive member(s); FBX {}; {} model material remap(s), {} facial pose(s)",
+                    doc.member_count, model.pathname, remaps, poses
                 ),
                 objects: imported.objects,
                 meshes: imported.definitions,

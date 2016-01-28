@@ -17,6 +17,7 @@ mod maya;
 mod pmd;
 mod pmx;
 mod scene;
+mod unity;
 
 use std::collections::BTreeMap;
 
