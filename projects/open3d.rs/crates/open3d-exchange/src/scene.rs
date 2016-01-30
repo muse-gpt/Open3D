@@ -157,6 +157,7 @@ pub fn import_scene(
     strict: bool,
     resources: &BTreeMap<String, Vec<u8>>,
     _root: Option<&Path>,
+    asset_entry: Option<&str>,
 ) -> Result<(MeshDocument, media_mesh::ImportReport, SceneReport), Error> {
     let mode = if strict {
         BuildMode::Strict
@@ -301,13 +302,16 @@ pub fn import_scene(
                     files.insert(leaf.into(), files[uri].clone());
                 }
             }
-            let (mut mesh, mut imported) =
-                crate::fbx::import_fbx_asset(&model.asset_bytes, &files, strict, None, None)?;
+            let mut slots = BTreeMap::new();
+            let (mut mesh, mut imported) = crate::fbx::import_fbx_with_slots(
+                &model.asset_bytes, &files, strict, None, None, Some(&mut slots),
+            )?;
             let mut losses = collect_losses(&doc.losses.soft_entries, &doc.losses.fatal_entries);
-            let (remaps, poses) = crate::unity::apply(&mut mesh, &doc.assets, model, strict, &mut losses)?;
+            let (remaps, poses) = crate::unity::apply(&mut mesh, &doc.assets, model, strict, &mut losses, asset_entry.map(|entry| (entry, &slots)))?;
+            imported.materials = mesh.materials().len();
             imported.textures = mesh.textures().len();
             imported.animations += poses;
-            let message = "Unity prefab variants and scene placement, shader passes, controllers and other ModelImporter settings are not evaluated";
+            let message = "Unity prefab hierarchy, visibility and scene placement, shader passes, controllers and other ModelImporter settings are not evaluated";
             losses.push(CompanionLoss {
                 code: "unitypackage.project_semantics".into(),
                 message: message.into(),
@@ -319,8 +323,8 @@ pub fn import_scene(
                 complete: false,
                 evaluable: true,
                 note: format!(
-                    "{} archive member(s); FBX {}; {} model material remap(s), {} facial pose(s)",
-                    doc.member_count, model.pathname, remaps, poses
+                    "{} archive member(s); FBX {}; {} {}, {} facial pose(s)",
+                    doc.member_count, model.pathname, remaps, if asset_entry.is_some() { "prefab material binding(s)" } else { "model material remap(s)" }, poses
                 ),
                 objects: imported.objects,
                 meshes: imported.definitions,

@@ -7,7 +7,7 @@ use data_binary_unitypackage::{
     serialized_text::{self, UnityMaterial},
 };
 use media_mesh::{
-    MaterialAlphaMode, MeshDocument, TextureUsage,
+    MaterialAlphaMode, MeshDocument, ObjectId, TextureUsage,
     clip::{ClipRecord, MorphTrack, WeightKey},
 };
 use media_types::Error;
@@ -217,6 +217,7 @@ pub(super) fn apply(
     model: &PackageAsset,
     strict: bool,
     losses: &mut Vec<CompanionLoss>,
+    prefab: Option<(&str, &BTreeMap<ObjectId, Vec<u16>>)>,
 ) -> Result<(usize, usize), Error> {
     let mut by_guid = BTreeMap::new();
     for asset in assets {
@@ -238,65 +239,71 @@ pub(super) fn apply(
         .as_deref()
         .map(serialized_text::material_remaps)
         .transpose();
-    match remaps {
-        Ok(Some(remaps)) => {
-            for remap in remaps {
-                let matches: Vec<_> = names
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, name)| {
-                        *name == remap.source
-                            || name
-                                .strip_prefix("fbx:")
-                                .and_then(|s| s.split_once(':'))
-                                .is_some_and(|(_, original)| original == remap.source)
-                    })
-                    .collect();
-                let mut apply_one = || -> Result<(Vec<String>, Vec<String>), Error> {
-                    let [(slot, _)] = matches.as_slice() else {
-                        return Err(Error::invalid_input("no unique original FBX material slot"));
+    if let Some((entry, slots)) = prefab {
+        material_count = apply_prefab(doc, &by_guid, model, entry, slots, strict, losses)?;
+    } else {
+        match remaps {
+            Ok(Some(remaps)) => {
+                for remap in remaps {
+                    let matches: Vec<_> = names
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, name)| {
+                            *name == remap.source
+                                || name
+                                    .strip_prefix("fbx:")
+                                    .and_then(|s| s.split_once(':'))
+                                    .is_some_and(|(_, original)| original == remap.source)
+                        })
+                        .collect();
+                    let mut apply_one = || -> Result<(Vec<String>, Vec<String>), Error> {
+                        let [(slot, _)] = matches.as_slice() else {
+                            return Err(Error::invalid_input(
+                                "no unique original FBX material slot",
+                            ));
+                        };
+                        let asset = resolve(&by_guid, remap.guid)?;
+                        if asset.format_hint != "mat" {
+                            return Err(Error::invalid_input("GUID is not a .mat asset"));
+                        }
+                        apply_material(doc, *slot as u16, asset, &by_guid, &mut cache, strict)
                     };
-                    let asset = resolve(&by_guid, remap.guid)?;
-                    if asset.format_hint != "mat" {
-                        return Err(Error::invalid_input("GUID is not a .mat asset"));
-                    }
-                    apply_material(doc, *slot as u16, asset, &by_guid, &mut cache, strict)
-                };
-                match apply_one() {
-                    Ok((remaining, missing)) => {
-                        material_count += 1;
-                        for detail in missing {
-                            loss(
-                                losses,
-                                "material_texture",
-                                format!("{} ({}): {detail}", remap.source, remap.guid),
-                            );
+                    match apply_one() {
+                        Ok((remaining, missing)) => {
+                            material_count += 1;
+                            for detail in missing {
+                                loss(
+                                    losses,
+                                    "material_texture",
+                                    format!("{} ({}): {detail}", remap.source, remap.guid),
+                                );
+                            }
+                            if !remaining.is_empty() {
+                                loss(
+                                    losses,
+                                    "material_layers",
+                                    format!(
+                                        "{} ({}): unapplied map bindings {}",
+                                        remap.source,
+                                        remap.guid,
+                                        remaining.join(", ")
+                                    ),
+                                );
+                            }
                         }
-                        if !remaining.is_empty() {
-                            loss(
-                                losses,
-                                "material_layers",
-                                format!(
-                                    "{} ({}): unapplied map bindings {}",
-                                    remap.source,
-                                    remap.guid,
-                                    remaining.join(", ")
-                                ),
-                            );
-                        }
+                        Err(error) if strict => return Err(error),
+                        Err(error) => loss(
+                            losses,
+                            "material_remap",
+                            format!("{} ({}): {}", remap.source, remap.guid, error.message),
+                        ),
                     }
-                    Err(error) if strict => return Err(error),
-                    Err(error) => loss(
-                        losses,
-                        "material_remap",
-                        format!("{} ({}): {}", remap.source, remap.guid, error.message),
-                    ),
                 }
             }
+            Ok(None) => {}
+            Err(error) if strict => return Err(Error::invalid_input(error.message)),
+            Err(error) => loss(losses, "material_remap", error.message),
         }
-        Ok(None) => {}
-        Err(error) if strict => return Err(Error::invalid_input(error.message)),
-        Err(error) => loss(losses, "material_remap", error.message),
     }
     let mut pose_count = 0;
     for asset in assets.iter().filter(|a| a.format_hint == "anim") {
@@ -347,6 +354,137 @@ pub(super) fn apply(
         }
     }
     Ok((material_count, pose_count))
+}
+
+fn apply_prefab(
+    doc: &mut MeshDocument,
+    assets: &BTreeMap<String, &PackageAsset>,
+    model: &PackageAsset,
+    entry: &str,
+    slots: &BTreeMap<ObjectId, Vec<u16>>,
+    strict: bool,
+    losses: &mut Vec<CompanionLoss>,
+) -> Result<usize, Error> {
+    let prefab = assets
+        .values()
+        .find(|a| a.pathname == entry && a.format_hint == "prefab")
+        .ok_or_else(|| Error::invalid_input(format!("unitypackage: no prefab at {entry:?}")))?;
+    let source = serialized_text::prefab_renderers(&prefab.asset_bytes)
+        .map_err(|e| Error::invalid_input(e.message))?;
+    let mut resolved = Vec::new();
+    let mut objects = BTreeSet::new();
+    let mut mesh_ids = BTreeMap::new();
+    for renderer in source {
+        if !renderer.model_guid.eq_ignore_ascii_case(&model.guid) {
+            return Err(Error::unsupported(format!(
+                "prefab object {} references another model asset",
+                renderer.object
+            )));
+        }
+        let mut matches = doc
+            .objects()
+            .iter()
+            .filter(|o| o.name == renderer.object.as_ref());
+        let object = matches
+            .next()
+            .filter(|_| matches.next().is_none())
+            .ok_or_else(|| {
+                Error::unsupported(format!(
+                    "no unique FBX object for prefab renderer {}",
+                    renderer.object
+                ))
+            })?;
+        if !objects.insert(object.id)
+            || mesh_ids
+                .insert(renderer.mesh_id, object.definition)
+                .is_some_and(|id| id != object.definition)
+        {
+            return Err(Error::unsupported(
+                "prefab has ambiguous renderer or mesh identity",
+            ));
+        }
+        let table = slots
+            .get(&object.id)
+            .ok_or_else(|| Error::unsupported("FBX object has no material table"))?;
+        if table.len() != renderer.materials.len() || table.is_empty() {
+            return Err(Error::unsupported(format!(
+                "prefab {} has {} material slots but its FBX has {}",
+                renderer.object,
+                renderer.materials.len(),
+                table.len()
+            )));
+        }
+        let mut seen = BTreeMap::new();
+        for (&old, guid) in table.iter().zip(renderer.materials) {
+            let guid = guid.ok_or_else(|| {
+                Error::unsupported(format!(
+                    "prefab {} has an unassigned material slot",
+                    renderer.object
+                ))
+            })?;
+            if seen
+                .insert(old, guid)
+                .is_some_and(|prior| !prior.eq_ignore_ascii_case(guid))
+            {
+                return Err(Error::unsupported(format!(
+                    "prefab {} splits a collapsed FBX material slot",
+                    renderer.object
+                )));
+            }
+            let asset = resolve(assets, guid)?;
+            if asset.format_hint != "mat" {
+                return Err(Error::invalid_input(
+                    "prefab material GUID is not a .mat asset",
+                ));
+            }
+            resolved.push((object.id, old, asset));
+        }
+    }
+    if objects.len() != doc.objects().len() {
+        return Err(Error::unsupported(format!(
+            "prefab has {} renderers for {} FBX objects; hierarchy projection is required",
+            objects.len(),
+            doc.objects().len()
+        )));
+    }
+    let mut cache = BTreeMap::new();
+    let mut material_by_source = BTreeMap::new();
+    for &(object, old, asset) in &resolved {
+        let key = (old, asset.guid.as_str());
+        let slot = if let Some(&slot) = material_by_source.get(&key) {
+            slot
+        } else {
+            let inherited = doc.materials()[usize::from(old)].clone();
+            let slot =
+                doc.add_material(&format!("unity:{}:{old}", asset.guid), &inherited.color)?;
+            doc.assign_texture_usage(slot, inherited.texture, TextureUsage::Base)?;
+            doc.assign_texture_usage(slot, inherited.normal_texture, TextureUsage::Normal)?;
+            let (remaining, missing) =
+                apply_material(doc, slot, asset, assets, &mut cache, strict)?;
+            for detail in missing {
+                loss(
+                    losses,
+                    "material_texture",
+                    format!("{}: {detail}", asset.pathname),
+                );
+            }
+            if !remaining.is_empty() {
+                loss(
+                    losses,
+                    "material_layers",
+                    format!(
+                        "{}: unapplied map bindings {}",
+                        asset.pathname,
+                        remaining.join(", ")
+                    ),
+                );
+            }
+            material_by_source.insert(key, slot);
+            slot
+        };
+        doc.set_material_override(object, old, Some(slot))?;
+    }
+    Ok(resolved.len())
 }
 
 fn apply_pose(

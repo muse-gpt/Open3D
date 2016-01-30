@@ -32,7 +32,7 @@ export interface ImportAssetRequest {
     readonly resources?: Record<string, Uint8Array>;
     /** PMX only: absolute asset path; sibling files beside it resolve through the filesystem resolver. */
     readonly sourcePath?: string;
-    /** FBX only: path of the FBX within an in-memory package. Resource keys are relative to the package root. */
+    /** For FBX, its path within an in-memory resource package. For Unity packages, the exact prefab path whose renderer materials should be applied. */
     readonly assetEntry?: string;
     /** PMX only: reject any missing or unsupported piece instead of producing a soft preview. */
     readonly strict?: boolean;

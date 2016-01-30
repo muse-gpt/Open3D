@@ -15,6 +15,7 @@ use data_binary_fbx::evaluate::{layer_index, millimetre_basis, world_affines};
 use data_binary_fbx::{BuildMode, ImportedDocument, ModelClass, TextureRecord, TextureSource};
 use media_types::Error;
 use media_mesh::{CornerNormal, CornerUv, MaterialAlphaMode, Mesh, MeshDocument, Morph, NormalOffset, TextureUsage, VertexOffset};
+use media_mesh::ObjectId;
 
 use crate::common::{color_hex, loss_entry_line};
 
@@ -42,6 +43,17 @@ pub fn import_fbx_asset(
     strict: bool,
     root: Option<&Path>,
     asset_entry: Option<&str>,
+) -> Result<(MeshDocument, media_mesh::ImportReport), Error> {
+    import_fbx_with_slots(bytes, resources, strict, root, asset_entry, None)
+}
+
+pub(super) fn import_fbx_with_slots(
+    bytes: &[u8],
+    resources: &BTreeMap<String, Vec<u8>>,
+    strict: bool,
+    root: Option<&Path>,
+    asset_entry: Option<&str>,
+    mut object_slots: Option<&mut BTreeMap<ObjectId, Vec<u16>>>,
 ) -> Result<(MeshDocument, media_mesh::ImportReport), Error> {
     let map = fbx_map(root, resources)?;
     let memory = MemoryResolver::from_map(map).map_err(Error::from)?;
@@ -252,7 +264,10 @@ pub fn import_fbx_asset(
         for model in models {
             let label = if model.name.trim().is_empty() { &name } else { &model.name };
             let transform = bind.filter(|(id, _)| *id == model.source_id).map_or_else(|| basis.then(&world[&model.source_id]), |(_, placement)| placement);
-            document.add_object(label, definition, transform)?;
+            let object = document.add_object(label, definition, transform)?;
+            if let Some(table) = object_slots.as_deref_mut() {
+                table.insert(object, slots.clone());
+            }
         }
         total_vertices += vertex_ids.len();
         total_faces += mesh.polygons.len();

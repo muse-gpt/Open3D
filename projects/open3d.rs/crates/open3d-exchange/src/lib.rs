@@ -173,8 +173,8 @@ pub fn import_asset_with_strictness(
     import_asset_with_entry(format, bytes, resources, strict, source_path, None)
 }
 
-/// Imports with an optional FBX entry path relative to an in-memory package.
-/// In package mode, resource keys are package-relative and disk access is disabled.
+/// Imports with an optional package-relative entry. For FBX it is the model
+/// resource path; for Unity packages it selects the exact prefab material table.
 pub fn import_asset_with_entry(
     format: AssetFormat,
     bytes: &[u8],
@@ -183,8 +183,8 @@ pub fn import_asset_with_entry(
     source_path: Option<&str>,
     asset_entry: Option<&str>,
 ) -> Result<ImportedAsset, Error> {
-    if asset_entry.is_some() && (format != AssetFormat::Fbx || source_path.is_some()) {
-        return Err(Error::invalid_input("asset entry is only supported for in-memory FBX packages"));
+    if asset_entry.is_some() && (!matches!(format, AssetFormat::Fbx | AssetFormat::UnityPackage) || format == AssetFormat::Fbx && source_path.is_some()) {
+        return Err(Error::invalid_input("asset entry requires an in-memory FBX or a Unity package"));
     }
     let resource_root = source_path.map(std::path::Path::new).and_then(|path| path.parent());
     let on_disk = |resources: &BTreeMap<String, Vec<u8>>| -> Result<BTreeMap<String, Vec<u8>>, Error> {
@@ -265,7 +265,7 @@ pub fn import_asset_with_entry(
                 AssetFormat::C4d => SceneFormat::C4d,
                 _ => unreachable!("scene dispatch only reaches the six scene formats"),
             };
-            let (document, report, scene) = scene::import_scene(scene_format, bytes, strict, resources, resource_root)?;
+            let (document, report, scene) = scene::import_scene(scene_format, bytes, strict, resources, resource_root, asset_entry)?;
             (document, report, None, None, None, Some(scene))
         }
     };
