@@ -937,6 +937,7 @@ export interface NativeBinding {
     rotationFromAxisAngle(axis: readonly [number, number, number], degrees: number): [number, number, number, number];
     /** Imports an OBJ/GLB/PMX/glTF/STL/MQO/PMD/FBX asset as a fresh document plus its report, resolving optional external resources by URI. `strict` rejects PMX/PMD/FBX shortfalls; `sourcePath` resolves sibling files on disk. */
     docPrepareVpdClip(document: string, bytes: Uint8Array, name: string): string;
+    docPrepareVmdClip(document: string, bytes: Uint8Array, name: string): string;
     docPrepareFbxClip(document: string, model: Uint8Array, action: Uint8Array, name: string, stack?: string): string;
     docImportAsset(
         format: string,

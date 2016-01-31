@@ -1,17 +1,15 @@
 //! Companion and sidecar import wiring: VRM avatar metadata, VMD motion and
 //! VPD pose documents, plus texture decoding dispatch.
 //!
-//! This module only orchestrates Boost's neutral readers. It does not evaluate
-//! a motion against a skeleton, apply a pose, render an avatar or invent a
-//! missing geometry; parsed facts are surfaced in a structured report, and every
-//! unevaluated or unsupported feature is recorded rather than dropped.
+//! Standalone companions are inspected without a model. Explicit binding can
+//! prepare a VPD pose or VMD model action for a chosen MMD rig.
 
 use std::collections::BTreeMap;
 
 use geometry::{Quat, Vec3, length3, scale3};
-use media_skeletal_animation::JointId;
+use media_skeletal_animation::{Curve, JointId};
 use media_types::Error;
-use media_mesh::{ClipRecord, ImportReport, MorphTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, WeightKey};
+use media_mesh::{ClipRecord, ImportReport, MorphTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, VmdMotion, VmdTranslationKey, VmdTranslationTrack, WeightKey};
 
 use data_binary_pmx::{BuildMode, CompanionBinding, MotionRole};
 use data_binary_vmd::VmdDocument;
@@ -169,7 +167,7 @@ pub fn import_vmd_bound(
         bone_records: document.bone_keyframes.len(),
         expression_records: document.expression_keyframes.len(),
         camera_records: document.camera_keyframes.len(),
-        duplicates: document.duplicate_expression_names,
+        duplicates: document.duplicate_bone_names.into_iter().chain(document.duplicate_expression_names).collect(),
         losses,
         frames_per_second: VMD_DEFAULT_FRAMES_PER_SECOND,
         binding,
@@ -215,7 +213,7 @@ pub fn prepare_vpd_clip(target: &str, bytes: &[u8], name: &str) -> Result<ClipRe
     let source = data_binary_vpd::import_vpd(bytes, BuildMode::Strict)
         .map_err(|error| Error::invalid_input(error.message).with_context("vpd_code", error.code.as_str()))?;
     let target = open3d_document::decode_document(target)?;
-    let mut clip = ClipRecord { fbx_motion: None, name: name.trim().into(), length: 1, window: None, loop_mode: Default::default(),
+    let mut clip = ClipRecord { fbx_motion: None, vmd_motion: None, name: name.trim().into(), length: 1, window: None, loop_mode: Default::default(),
         tracks: Vec::new(), translations: Vec::new(), morphs: Vec::new(), objects: Vec::new() };
     if target.clips().iter().any(|existing| existing.name == clip.name) {
         return Err(Error::invalid_input(format!("vpd: clip name {:?} already exists", clip.name)));
@@ -256,6 +254,89 @@ pub fn prepare_vpd_clip(target: &str, bytes: &[u8], name: &str) -> Result<ClipRe
         }
         clip.morphs.push(MorphTrack { definition: id.0, morph: morph.clone(), keys: vec![WeightKey { at: 0, weight: record.weight, ease: Default::default(), curve: None }] });
     }
+    clip.validate()?;
+    Ok(clip)
+}
+
+/// Binds the bone and expression tracks of a VMD at its native 30 fps.
+/// Cameras and nonempty light, shadow or IK blocks require a different host.
+pub fn prepare_vmd_clip(target: &str, bytes: &[u8], name: &str) -> Result<ClipRecord, Error> {
+    let source = data_binary_vmd::import_vmd(bytes, BuildMode::SoftPreview)
+        .map_err(|error| Error::invalid_input(error.message).with_context("vmd_code", error.code.as_str()))?;
+    if source.losses.soft_entries.iter().chain(&source.losses.fatal_entries).next().is_some() {
+        return Err(Error::invalid_input("VMD conflicting keys at the same name and frame"));
+    }
+    let tail = &bytes[bytes.len() - source.trailing_bytes as usize..];
+    if !source.camera_keyframes.is_empty() || !matches!(tail.len(), 0 | 4 | 8 | 12) || tail.iter().any(|&v| v != 0) {
+        return Err(Error::unsupported("VMD camera, light, self-shadow or IK/visibility sections are not supported by model binding"));
+    }
+    let document = open3d_document::decode_document(target)?;
+    let name = name.trim();
+    if document.clip(name).is_some() {
+        return Err(Error::invalid_input(format!("VMD clip {name:?} already exists")));
+    }
+    let mut bones = BTreeMap::<_, Vec<_>>::new();
+    let mut shapes = BTreeMap::<_, Vec<_>>::new();
+    let mut end = 0;
+    for key in &source.bone_keyframes {
+        bones.entry(key.name.as_str()).or_default().push(key);
+        end = end.max(key.frame);
+    }
+    for key in &source.expression_keyframes {
+        shapes.entry(key.name.as_str()).or_default().push(key);
+        end = end.max(key.frame);
+    }
+    let mut rotations = Vec::new();
+    let mut translations = Vec::new();
+    for (name, mut keys) in bones {
+        let skeleton = document.skeleton().ok_or_else(|| Error::invalid_input("VMD target has no skeleton"))?;
+        let id = skeleton.joint_by_name(name).ok_or_else(|| Error::invalid_input(format!("VMD missing bone {name:?}")))?;
+        if skeleton.joints().iter().any(|joint| joint.name.starts_with(&format!("{name} [PMX "))) {
+            return Err(Error::invalid_input(format!("VMD ambiguous bone {name:?}")));
+        }
+        let rest = Quat::from_basis(&skeleton.rest_local(id)?.m).ok_or_else(|| Error::invalid_input("VMD invalid joint basis"))?;
+        let inverse = Quat { x: -rest.x, y: -rest.y, z: -rest.z, w: rest.w };
+        keys.sort_unstable_by_key(|key| key.frame);
+        let mut turns = Vec::with_capacity(keys.len());
+        let mut offsets = Vec::with_capacity(keys.len());
+        for key in keys {
+            let mut curves = [Curve { x1: 0., y1: 0., x2: 1., y2: 1. }; 4];
+            for (axis, curve) in curves.iter_mut().enumerate() {
+                let handles = [0, 4, 8, 12].map(|i| key.interpolation[i + axis]);
+                if handles.iter().any(|&v| v > 127) {
+                    return Err(Error::invalid_input(format!("VMD invalid interpolation for {name:?} at {}", key.frame)));
+                }
+                let [x1, y1, x2, y2] = handles.map(|v| f32::from(v) / 127.);
+                *curve = Curve { x1, y1, x2, y2 };
+            }
+            let [x, y, z, w] = key.rotation;
+            let source = Quat { x: -x, y: -y, z, w }.normalize().ok_or_else(|| Error::invalid_input("VMD invalid quaternion"))?;
+            let local = inverse.mul(&source).mul(&rest);
+            let vector = [local.x, local.y, local.z];
+            let sin = length3(vector);
+            let (axis, degrees) = if sin < 1e-7 { ([1., 0., 0.], 0.) } else { (scale3(vector, sin.recip()), (2. * sin.atan2(local.w)).to_degrees()) };
+            turns.push(RotationKey { at: key.frame, axis, degrees, ease: Default::default(), curve: Some(curves[3]) });
+            let [x, y, z] = key.position;
+            offsets.push(VmdTranslationKey { at: key.frame, offset: [x, y, -z], curves: [curves[0], curves[1], curves[2]] });
+        }
+        rotations.push(RotationTrack { joint: name.into(), keys: turns });
+        translations.push(VmdTranslationTrack { joint: name.into(), keys: offsets });
+    }
+    let mut morphs = Vec::new();
+    for (name, mut keys) in shapes {
+        let duplicate = format!("{name} [PMX ");
+        let mut candidates = document.definitions().iter().flat_map(|d| d.morphs.iter().map(move |m| (d.id, &m.name)))
+            .filter(|(_, candidate)| candidate.as_str() == name || candidate.starts_with(&duplicate));
+        let Some((id, matched)) = candidates.next() else { return Err(Error::invalid_input(format!("VMD missing morph {name:?}"))); };
+        if matched != name || candidates.next().is_some() {
+            return Err(Error::invalid_input(format!("VMD ambiguous morph {name:?}")));
+        }
+        keys.sort_unstable_by_key(|key| key.frame);
+        morphs.push(MorphTrack { definition: id.0, morph: name.into(), keys: keys.into_iter().map(|key|
+            WeightKey { at: key.frame, weight: key.weight, ease: Default::default(), curve: None }).collect() });
+    }
+    let clip = ClipRecord { fbx_motion: None, vmd_motion: Some(VmdMotion { translations }), name: name.into(),
+        length: end.max(1), window: None, loop_mode: Default::default(), tracks: rotations, translations: Vec::new(), morphs, objects: Vec::new() };
     clip.validate()?;
     Ok(clip)
 }

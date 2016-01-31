@@ -3740,6 +3740,11 @@ fn doc_prepare_vpd_clip(target: String, bytes: Bytes, name: String) -> Result<St
     open3d::exchange::prepare_vpd_clip_json(&target, &bytes.0, &name).map_err(native_error)
 }
 
+#[function(js_name = "docPrepareVmdClip")]
+fn doc_prepare_vmd_clip(target: String, bytes: Bytes, name: String) -> Result<String> {
+    open3d::exchange::prepare_vmd_clip_json(&target, &bytes.0, &name).map_err(native_error)
+}
+
 /// One embedded audio asset and its measured shape.
 #[object]
 struct AudioAssetStateDto {
@@ -5236,6 +5241,7 @@ struct ClipWindowDto {
 #[object(deny_unknown_fields)]
 struct ClipDto {
     fbx_motion_json: Option<String>,
+    vmd_motion_json: Option<String>,
     name: String,
     length: i32,
     loop_mode: Option<String>,
@@ -5699,6 +5705,7 @@ fn clip_into_core(value: ClipDto) -> Result<clip::ClipDeclaration> {
     }
     Ok(clip::ClipDeclaration {
         fbx_motion: value.fbx_motion_json.as_deref().map(open3d::exchange::decode_fbx_motion).transpose().map_err(native_error)?,
+        vmd_motion: value.vmd_motion_json.as_deref().map(open3d::exchange::decode_vmd_motion).transpose().map_err(native_error)?,
         name: value.name,
         length: value.length,
         loop_mode: loop_mode_from(value.loop_mode)?,
@@ -5950,6 +5957,7 @@ register_module![
     doc_export_glb,
     doc_import_asset,
     doc_prepare_vpd_clip,
+    doc_prepare_vmd_clip,
     doc_prepare_fbx_clip,
     audio_state,
     audio_mix,

@@ -293,6 +293,9 @@ pub fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>) -> Res
     if clip.fbx_motion.is_some() {
         return Err(Error::unsupported("glb: native FBX affine motion cannot be exported as TRS tracks"));
     }
+    if clip.vmd_motion.is_some() {
+        return Err(Error::unsupported("glb: VMD independent channel curves require an explicit bake"));
+    }
     if skeleton.is_none() && !(clip.tracks.is_empty() && clip.translations.is_empty()) {
         return Err(Error::invalid_input("glb: animations need a document skeleton"));
     }
@@ -372,6 +375,9 @@ pub fn sample_typed(joints: &[JointDeclaration], clip: &ClipDeclaration, frame: 
     if clip.fbx_motion.is_some() {
         return Err(Error::unsupported("sample: use project evaluation for native FBX affine motion"));
     }
+    if clip.vmd_motion.is_some() {
+        return Err(Error::unsupported("sample: use project evaluation for native VMD motion"));
+    }
     if !frame.is_finite() {
         return Err(Error::invalid_input("sample: frame must be a finite number"));
     }
@@ -433,6 +439,7 @@ mod tests {
     fn waving(_frame: f32, loop_mode: LoopMode) -> ClipDeclaration {
         ClipDeclaration {
             fbx_motion: None,
+            vmd_motion: None,
             name: "wave".to_owned(),
             length: 12,
             loop_mode,

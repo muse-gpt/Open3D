@@ -356,6 +356,7 @@ fn an_independent_gltf_player_matches_joints_vertices_and_morphs_at_start_middle
         Command::Animation(AnimationCommand::ClipAdd {
             clip: ClipDeclaration {
                 fbx_motion: None,
+                vmd_motion: None,
                 name: "act".into(),
                 length: 4,
                 loop_mode: LoopMode::Once,
@@ -568,6 +569,7 @@ fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
         Command::Animation(AnimationCommand::ClipAdd {
             clip: ClipDeclaration {
                 fbx_motion: None,
+                vmd_motion: None,
                 name: "wink".into(),
                 length: 8,
                 loop_mode: LoopMode::Once,

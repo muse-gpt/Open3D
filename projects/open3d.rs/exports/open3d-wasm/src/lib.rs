@@ -3562,6 +3562,11 @@ fn doc_prepare_vpd_clip(target: String, bytes: Bytes, name: String) -> Result<St
     open3d::exchange::prepare_vpd_clip_json(&target, &bytes.0, &name).map_err(failure)
 }
 
+#[wasm_function(js_name = "docPrepareVmdClip")]
+fn doc_prepare_vmd_clip(target: String, bytes: Bytes, name: String) -> Result<String, String> {
+    open3d::exchange::prepare_vmd_clip_json(&target, &bytes.0, &name).map_err(failure)
+}
+
 /// One embedded audio asset and its measured shape.
 #[wasm_object]
 struct AudioAssetStateDto {
@@ -4995,6 +5000,7 @@ struct ClipWindowDto {
 #[wasm_object(deny_unknown_fields)]
 struct ClipDto {
     fbx_motion_json: Option<String>,
+    vmd_motion_json: Option<String>,
     name: String,
     length: i32,
     loop_mode: Option<String>,
@@ -5458,6 +5464,7 @@ fn clip_into_core(value: ClipDto) -> Result<clip::ClipDeclaration, String> {
     }
     Ok(clip::ClipDeclaration {
         fbx_motion: value.fbx_motion_json.as_deref().map(open3d::exchange::decode_fbx_motion).transpose().map_err(failure)?,
+        vmd_motion: value.vmd_motion_json.as_deref().map(open3d::exchange::decode_vmd_motion).transpose().map_err(failure)?,
         name: value.name,
         length: value.length,
         loop_mode: loop_mode_from(value.loop_mode)?,

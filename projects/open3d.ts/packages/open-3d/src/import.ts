@@ -407,6 +407,17 @@ export function importVpdPose(project: Project, source: ArrayBuffer | Uint8Array
     return clip;
 }
 
+/** Adds a 30 fps VMD model action to an explicitly chosen PMX project. */
+export function importVmdMotion(project: Project, source: ArrayBuffer | Uint8Array, name: string): Clip {
+    const base = project.revision;
+    const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
+    const snapshot = Buffer.from(project.save()).toString('utf8');
+    const { vmdMotion, ...record } = JSON.parse(native.docPrepareVmdClip(snapshot, bytes, name));
+    const clip: Clip = { ...record, tracks: record.tracks ?? [], vmdMotionJson: JSON.stringify(vmdMotion) };
+    project.edit([{ kind: 'clip-add', clip }], { base });
+    return clip;
+}
+
 /** Binds an original FBX action to the rig imported from its model FBX. */
 export function importFbxMotion(
     project: Project,

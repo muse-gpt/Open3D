@@ -157,7 +157,7 @@ pub fn evaluate_document(document: &MeshDocument, options: &EvaluateOptions) -> 
     let resolved = open3d_modeling::model::resolve_models(document)?;
     let document = &resolved;
     let source_fps = options.clip.as_ref().and_then(|clip| document.clip(&clip.name))
-        .and_then(|clip| clip.fbx_motion.as_ref()).map(|motion| motion.source_fps as f32);
+        .and_then(media_mesh::ClipRecord::source_fps);
     let rate = options.clip.as_ref().and_then(|clip| clip.fps).or(options.fps);
     let fps = rate.or(source_fps).unwrap_or_else(default_fps);
     if !(fps.is_finite() && fps > 0.0) {

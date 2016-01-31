@@ -652,6 +652,7 @@ mod tests {
         let weights = uniform_weights(&placed, 0, 0);
         let wave = ClipDeclaration {
             fbx_motion: None,
+            vmd_motion: None,
             name: "wave".into(),
             length: 4,
             loop_mode: LoopMode::Once,
@@ -707,6 +708,7 @@ mod tests {
         assert!(error.message.contains("not both"), "{}", error.message);
         let hop = ClipDeclaration {
             fbx_motion: None,
+            vmd_motion: None,
             name: "hop".into(),
             length: 4,
             loop_mode: LoopMode::Once,
@@ -831,6 +833,7 @@ mod tests {
         // Clicking a moving placement follows the evaluated clip frame.
         let hop = ClipDeclaration {
             fbx_motion: None,
+            vmd_motion: None,
             name: "hop".into(),
             length: 4,
             loop_mode: LoopMode::Once,

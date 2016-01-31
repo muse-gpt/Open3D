@@ -32,12 +32,23 @@ pub use companion::{
     import_vmd_bound, import_vpd, import_vpd_bound, import_vrm_sidecar, VMD_DEFAULT_FRAMES_PER_SECOND,
 };
 pub use scene::{SceneFormat, SceneReport};
-pub use companion::prepare_vpd_clip;
+pub use companion::{prepare_vmd_clip, prepare_vpd_clip};
 pub use fbx_motion::prepare_fbx_clip;
 
 /// Decodes the opaque native motion payload of a clip from a host command.
 pub fn decode_fbx_motion(json: &str) -> Result<media_mesh::FbxMotion, Error> {
     serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("fbx clip: {error}")))
+}
+
+/// Decodes a host-provided native VMD payload; the edit validates its tracks.
+pub fn decode_vmd_motion(json: &str) -> Result<media_mesh::VmdMotion, Error> {
+    serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("vmd clip: {error}")))
+}
+
+/// Wire projection of a VMD model action bound to the target snapshot.
+pub fn prepare_vmd_clip_json(target: &str, bytes: &[u8], name: &str) -> Result<String, Error> {
+    let clip = prepare_vmd_clip(target, bytes, name)?;
+    serde_json::to_string(&clip).map_err(|error| Error::invalid_input(format!("vmd clip: {error}")))
 }
 
 /// Host projection of a bound native FBX action in the clip wire format.
@@ -1075,6 +1086,7 @@ mod tests {
         assert_eq!(document.weights(definition).len(), 3);
         document.add_clip(media_mesh::ClipRecord {
             fbx_motion: None,
+            vmd_motion: None,
             name: "performance".into(), length: 2, window: None, loop_mode: Default::default(), tracks: vec![], objects: vec![],
             translations: vec![media_mesh::TranslationTrack { joint: "center".into(), keys: vec![
                 media_mesh::TranslationKey { at: 0, offset: [0.0; 3], ease: Default::default(), curve: None },
@@ -1475,6 +1487,7 @@ Connections: {
         assert_eq!(doc.definitions()[0].weights.len(), 3);
         let clip = media_mesh::ClipRecord {
             fbx_motion: None,
+            vmd_motion: None,
             name: "turn".into(), length: 2, window: None, loop_mode: Default::default(), translations: vec![], morphs: vec![], objects: vec![],
             tracks: vec![media_mesh::RotationTrack { joint: "Root".into(), keys: [0, 2].into_iter().map(|at| media_mesh::RotationKey {
                 at, axis: [0.,0.,1.], degrees: at as f32 * 45., ease: Default::default(), curve: None,
@@ -1793,6 +1806,54 @@ setAttr ".fc[0]" -type "polyFaces" f 3 0 -2 2;
         // No camera track.
         buf.extend_from_slice(&0i32.to_le_bytes());
         buf
+    }
+
+    #[test]
+    fn vmd_binds_source_clock_and_four_independent_curves() {
+        let target = import_asset(AssetFormat::Pmx, &pmx_encode_with_skeleton()).unwrap();
+        let mut bytes = vmd_fixture();
+        let mut first = bytes[54..165].to_vec();
+        first[..15].fill(0);
+        first[..6].copy_from_slice(b"center");
+        first[19..31].fill(0);
+        let mut last = first.clone();
+        last[15..19].copy_from_slice(&30i32.to_le_bytes());
+        for (i, value) in [8.0f32, 8.0, 8.0, 0.0, 0.0, 1.0, 0.0].into_iter().enumerate() {
+            last[19 + i * 4..23 + i * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        // At halfway the x-axis is t³, y is linear, z is 1-(1-t)³,
+        // and the rotation uses a separate t³. X(t) is approximately t.
+        last[47..63].copy_from_slice(&[42, 42, 42, 42, 0, 42, 127, 0, 85, 85, 85, 85, 0, 85, 127, 0]);
+        bytes[50..54].copy_from_slice(&2i32.to_le_bytes());
+        bytes.splice(54..165, last.iter().chain(&first).copied());
+        bytes[280..295].fill(0);
+        bytes[280..284].copy_from_slice(b"face");
+        let clip = prepare_vmd_clip(&target.document, &bytes, "source").unwrap();
+        assert_eq!(clip.source_fps(), Some(30.));
+        assert_eq!(clip.length, 30);
+        let mut document = decode_document(&target.document).unwrap();
+        document.add_clip(clip).unwrap();
+        let doc = decode_document(&document.to_json().unwrap()).unwrap();
+        let point = |frame, fps| {
+            let state = doc.evaluate_clip_at_rate("source", frame, fps).unwrap();
+            let joint = doc.skeleton().unwrap().joint_by_name("center").unwrap();
+            let angle = state.pose.rotation(joint).w;
+            let weight = *state.morph_weights.values().next().unwrap();
+            (state.pose.translation(joint), angle, weight)
+        };
+        assert_eq!(point(15.0, None), point(12.0, Some(24.)));
+        let (position, q_w, weight) = point(15.0, None);
+        assert!(geometry::distance3(position, [1., 4., -7.]) < 1e-4, "{position:?}");
+        assert!((q_w - (std::f32::consts::PI / 16.).cos()).abs() < 1e-4, "{q_w}");
+        assert_eq!(weight, 0.5);
+        assert_eq!(point(30.0, None).0, [8., 8., -8.]);
+        assert!(prepare_vmd_clip(&doc.to_json().unwrap(), &bytes, "source").is_err());
+        let mut missing = bytes.clone();
+        missing[54..60].copy_from_slice(b"absent");
+        assert!(prepare_vmd_clip(&target.document, &missing, "other").unwrap_err().message.contains("missing bone"));
+        let mut duplicate = bytes;
+        duplicate[69..73].fill(0);
+        assert!(prepare_vmd_clip(&target.document, &duplicate, "other").unwrap_err().message.contains("conflicting keys"));
     }
 
     #[test]

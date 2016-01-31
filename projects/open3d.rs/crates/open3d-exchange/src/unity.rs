@@ -561,6 +561,7 @@ fn apply_pose(
         loop_mode: Default::default(),
         window: None,
         fbx_motion: None,
+        vmd_motion: None,
         morphs,
         tracks: Vec::new(),
         translations: Vec::new(),

@@ -529,6 +529,7 @@ fn staged_document() -> String {
     let weights = uniform_weights(&document, 0, 0);
     let clip = ClipDeclaration {
         fbx_motion: None,
+        vmd_motion: None,
         name: "mix".into(),
         length: 8,
         loop_mode: LoopMode::Once,
@@ -676,6 +677,7 @@ fn a_clip_render_applies_every_channel_and_matches_the_pose_entry() {
     // A rotation-only stored clip and the explicit pose entry reach one picture.
     let wave = ClipDeclaration {
         fbx_motion: None,
+        vmd_motion: None,
         name: "wave".into(),
         length: 4,
         loop_mode: LoopMode::Once,

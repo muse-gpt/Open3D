@@ -219,6 +219,8 @@ export interface Clip {
     readonly name: string;
     /** Native affine payload returned by importFbxMotion. */
     readonly fbxMotionJson?: string;
+    /** Native independent translation curves returned by importVmdMotion. */
+    readonly vmdMotionJson?: string;
     /** Clip length in frames; a repeating clip returns to its first pose here. */
     readonly length: number;
     /** Hold the last key, repeat from the start, or retrace; defaults to once. */

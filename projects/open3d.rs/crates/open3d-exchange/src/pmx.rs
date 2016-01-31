@@ -10,17 +10,17 @@
 //! threshold. Parent hierarchy, linear skin and vertex morphs project into
 //! the shared evaluator. Additional PMX constraints and physics are reported.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use data_binary_pmx::{
     BoneRecord, BoneTail, BuildMode, DeformType, DisplayFrameRecord, ImageFormat, JointRecord, MaterialRecord, MemoryResolver,
-    MorphRecord, MorphType, ResourceResolver, RigidBodyRecord, normalize_uri,
+    MorphRecord, MorphType, ResourceResolver, RigidBodyRecord, SphereMode, ToonMode, normalize_uri,
 };
 use geometry::{Vec3, add3, dot3, length3, sub3, normalize3};
 use media_skeletal_animation::JointRecord as RigJoint;
 use media_types::Error;
-use media_mesh::{CornerNormal, CornerUv, DefinitionId, Influence, MaterialAlphaMode, Mesh, MeshDocument, Morph, TextureUsage, VertexId, VertexOffset, WeightedVertex};
+use media_mesh::{CornerNormal, CornerUv, DefinitionId, Influence, MaterialAlphaMode, Mesh, MeshDocument, Morph, SphereBlend, TextureUsage, ToonLayers, VertexId, VertexOffset, WeightedVertex};
 
 /// Filesystem-backed PMX resource resolver: every file under the source asset
 /// directory is keyed by its normalized package-relative URI. Path traversal
@@ -458,6 +458,8 @@ pub fn import_pmx_asset(
 
     let mut material_slots: Vec<u16> = Vec::with_capacity(imported.materials.len());
     let mut material_summaries: Vec<PmxMaterialSummary> = Vec::with_capacity(imported.materials.len());
+    let mut retained = BTreeSet::new();
+    let mut projected = BTreeSet::new();
     for material in &imported.materials {
         let name = material.name_local.trim();
         let name = if name.is_empty() { material.name_universal.trim() } else { name };
@@ -476,6 +478,30 @@ pub fn import_pmx_asset(
             if let Some(Some(texture_slot)) = texture_slots.get(material.main_texture as usize) {
                 document.assign_texture_usage(slot, Some(*texture_slot), TextureUsage::Base)?;
             }
+        }
+        let mut layer = |index: i64, code: &'static str, supported: bool| {
+            let source = imported.textures.get(index as usize)?;
+            let binding = if supported && has_alpha.get(index as usize) == Some(&Some(false)) {
+                texture_slots.get(index as usize).copied().flatten()
+            } else { None };
+            let key = (code, source.normalized_uri.clone());
+            if binding.is_some() {
+                projected.insert(key);
+            } else {
+                retained.insert(key);
+            }
+            binding
+        };
+        let sphere_mode = match material.sphere_mode {
+            SphereMode::Multiply => Some(SphereBlend::Multiply),
+            SphereMode::Additive => Some(SphereBlend::Add),
+            _ => None,
+        };
+        let sphere = layer(material.sphere_texture, "pmx.material.sphere-retained", sphere_mode.is_some()).zip(sphere_mode);
+        let ramp = layer(material.toon_texture, "pmx.material.toon-independent-retained", material.toon_mode == ToonMode::Independent);
+        document.set_material_toon_layers(slot, ToonLayers { ramp, sphere })?;
+        if sphere.is_some() || ramp.is_some() {
+            texture_warnings.push(format!("[pmx.material.toon-preview] {name}: rendered source colour layers in CPU Toon; MMD lighting and shadows are not replicated"));
         }
         material_slots.push(slot);
         material_summaries.push(material_summary(material));
@@ -498,6 +524,10 @@ pub fn import_pmx_asset(
         &vertex_ids, &imported.morphs, strict, &mut warnings)?;
     let has_extra_bones = imported.bones.iter().any(has_extra_bone_features);
     let mut losses = imported.losses.clone();
+    losses.soft_entries.retain(|entry| entry.resource_uri.as_ref().is_none_or(|uri| {
+        let key = (entry.code.as_str(), uri.clone());
+        !projected.contains(&key) || retained.contains(&key)
+    }));
     losses.unevaluated.retain(|section|
         (section.name != "bone" || !rigged || has_extra_bones)
         && (section.name != "morph" || vertex_morphs != imported.morphs.len() || vertex_morphs == 0));
@@ -534,7 +564,7 @@ pub fn import_pmx_asset(
         complete: imported.complete,
         version: imported.header.version,
         version_partial: imported.header.version_partial,
-        soft_entries: imported.losses.soft_entries.iter().map(loss_entry).collect(),
+        soft_entries: losses.soft_entries.iter().map(loss_entry).collect(),
         fatal_entries: imported.losses.fatal_entries.iter().map(loss_entry).collect(),
         unevaluated: losses
             .unevaluated
