@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 
-import { Project, importAsset, importVpdPose } from '../dist/index.js';
+import { Project, importAsset, importVmdMotion, importVpdPose } from '../dist/index.js';
 
 test('Maya ASCII imports a placed mesh through the public API and survives reopening', async () => {
     const source = new TextEncoder().encode([
@@ -299,6 +299,43 @@ test('VPD applies to the same PMX project and persists as one undoable clip', as
     assert.deepEqual(state.objects[0].vertices[0].position, [1, 0, 0]);
     assert.throws(() => importVpdPose(project, source, 'Pose'), /already exists/);
     assert.equal(project.revision, before + 1);
+    project.undo();
+    assert.deepEqual(project.current().summary().clips, []);
+});
+
+test('VMD publishes one undoable motion and samples fractional source frames after reopening', async () => {
+    const { project } = await importAsset({
+        format: 'pmx', source: encodePmx({ rigged: true }), resources: { 'tex/a.png': checkerPng() },
+    });
+    const header = Buffer.alloc(54);
+    header.write('Vocaloid Motion Data 0002', 0);
+    header.writeInt32LE(2, 50);
+    const bone = (frame, end) => {
+        const key = Buffer.alloc(111);
+        key.write('center', 0);
+        key.writeInt32LE(frame, 15);
+        for (const offset of [19, 23, 27]) key.writeFloatLE(end, offset);
+        key.writeFloatLE(1, 43);
+        key.set([42, 42, 42, 42, 0, 42, 127, 42, 85, 85, 85, 85, 0, 85, 127, 85], 47);
+        return key;
+    };
+    const vmd = Buffer.concat([header, bone(30, 8), bone(0, 0), Buffer.alloc(8)]);
+    const revision = project.revision;
+    const clip = importVmdMotion(project, vmd, 'Motion');
+    assert.equal(clip.length, 30);
+    assert.equal(project.revision, revision + 1);
+    assert.throws(() => importVmdMotion(project, vmd, 'Motion'), /already exists/);
+    assert.equal(project.revision, revision + 1);
+    const reopened = Project.open(Buffer.from(project.save()).toString('utf8'));
+    const at = (frame, fps) => reopened.evaluate({ clip: { name: clip.name, frame, fps } });
+    const state = at(15.625);
+    assert.equal(state.fps, 30);
+    const t = 15.625 / 30;
+    const expected = [8 * t ** 3, 8 * t, -8 * (1 - (1 - t) ** 3)];
+    for (const [i, coordinate] of state.objects[0].vertices[0].position.entries()) {
+        assert.ok(Math.abs(coordinate - expected[i]) < 0.02);
+    }
+    assert.deepEqual(at(12.5, 24).objects, state.objects);
     project.undo();
     assert.deepEqual(project.current().summary().clips, []);
 });
