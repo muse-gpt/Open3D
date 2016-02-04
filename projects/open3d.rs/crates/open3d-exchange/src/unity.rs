@@ -7,7 +7,7 @@ use data_binary_unitypackage::{
     serialized_text::{self, UnityMaterial},
 };
 use media_mesh::{
-    MaterialAlphaMode, MeshDocument, ObjectId, TextureUsage,
+    EmissionLayer, EmissionMode, MaterialAlphaMode, MeshDocument, ObjectId, TextureUsage,
     clip::{ClipRecord, MorphTrack, WeightKey},
 };
 use media_types::Error;
@@ -197,6 +197,35 @@ fn apply_material(
     doc.set_material_surface(slot, mode, cutoff, double_sided)?;
     for (usage, id) in mapped {
         doc.assign_texture_usage(slot, id, usage)?;
+    }
+    if src.numbers.get("_EmissionEnable").copied().unwrap_or(0.0) != 0.0 {
+        if let Some(reference) = src.textures.get("_EmissionMap") {
+            let texture = resolve(assets, reference.guid)?;
+            if texture.kind != AssetKind::Texture {
+                return Err(Error::invalid_input("_EmissionMap GUID does not point to a texture"));
+            }
+            let id = if let Some(&id) = texture_cache.get(&texture.guid) {
+                id
+            } else {
+                let id = embedded(doc, texture)?;
+                texture_cache.insert(texture.guid.clone(), id);
+                id
+            };
+            let color = src.colors.get("_EmissionColor").copied().unwrap_or([1.0; 4]);
+            let mode = match src.numbers.get("_EmissionMode").copied().unwrap_or(0.0) as i32 {
+                1 => EmissionMode::Replace,
+                2 => EmissionMode::Multiply,
+                _ => EmissionMode::Add,
+            };
+            doc.set_material_emission(slot, Some(EmissionLayer {
+                texture: id,
+                color: [color[0], color[1], color[2]],
+                strength: src.numbers.get("_Emission").copied().unwrap_or(1.0),
+                mode,
+            }))?;
+        } else if strict {
+            return Err(Error::invalid_input("_EmissionEnable is set but _EmissionMap is absent"));
+        }
     }
     let base_map = src.textures.get("_MainTex");
     let remaining = src
