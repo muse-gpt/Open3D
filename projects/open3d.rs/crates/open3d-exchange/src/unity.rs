@@ -32,12 +32,17 @@ fn resolve<'a>(
         .ok_or_else(|| Error::invalid_input(format!("absent package GUID {guid}")))
 }
 
-fn tags(shader: &str) -> Option<&str> {
+fn shader_name(shader: &str) -> Option<&str> {
     let name = shader
         .lines()
         .find_map(|line| line.trim().strip_prefix("Shader \""))?
         .split_once('"')?
         .0;
+    Some(name)
+}
+
+fn tags(shader: &str) -> Option<&str> {
+    let name = shader_name(shader)?;
     // ShaderLab source can refer to hidden lilToon variants with no RenderType
     // tag in the file. These authored variants select their forward pass.
     if name.starts_with("Hidden/lilToon") || name.starts_with("Sunao Shader/") {
@@ -190,53 +195,80 @@ fn apply_material(
         };
         mapped.push((usage, Some(id)));
     }
-    // Validate the source material and references above before replacing the
-    // FBX slot. Faces, meshes, and skinning continue using the original slot.
+    let mut emission = None;
+    let mut omitted = Vec::new();
+    if src.numbers.get("_EmissionEnable").copied().unwrap_or(0.0) != 0.0 {
+        let layer = (|| {
+            if !shader.and_then(shader_name).is_some_and(|name| name.starts_with("Sunao Shader/")) {
+                return Err(Error::unsupported("unknown Unity emission shader"));
+            }
+            for key in ["_EmissionBlink", "_EmissionScrX", "_EmissionScrY", "_EmissionAnimation", "_EmissionLighting", "_EmissionInTheDark", "_IgnoreTexAlphaE"] {
+                if src.numbers.get(key).is_some_and(|v| *v != 0.0) {
+                    return Err(Error::unsupported(format!("Sunao option {key} is not evaluated")));
+                }
+            }
+            let mode = match src.numbers.get("_EmissionMode").copied().unwrap_or(0.0) {
+                0.0 => EmissionMode::Add,
+                1.0 => EmissionMode::Relight,
+                2.0 => EmissionMode::Subtract,
+                value => return Err(Error::unsupported(format!("unknown Sunao emission mode {value}"))),
+            };
+            let mut load_map = |key: &str| {
+                let Some(reference) = src.textures.get(key) else { return Ok(None); };
+                if reference.scale != [1.0; 2] || reference.offset != [0.0; 2] {
+                    return Err(Error::unsupported(format!("{key} uses a Unity UV transform")));
+                }
+                let texture = resolve(assets, reference.guid)?;
+                if texture.kind != AssetKind::Texture {
+                    return Err(Error::invalid_input(format!("{key} GUID does not point to a texture")));
+                }
+                let id = if let Some(&id) = texture_cache.get(&texture.guid) {
+                    id
+                } else {
+                    let id = embedded(doc, texture)?;
+                    texture_cache.insert(texture.guid.clone(), id);
+                    id
+                };
+                Ok(Some(id))
+            };
+            let color = src.colors.get("_EmissionColor").copied().unwrap_or([1.0; 4]);
+            let strength = src.numbers.get("_Emission").copied().unwrap_or(1.0);
+            if !color[..3].iter().all(|v| v.is_finite() && *v >= 0.0) || !strength.is_finite() || strength < 0.0 {
+                return Err(Error::invalid_input("invalid Sunao emission color or strength"));
+            }
+            Ok(EmissionLayer {
+                texture: load_map("_EmissionMap")?,
+                mask: load_map("_EmissionMap2")?,
+                color: [color[0], color[1], color[2]],
+                strength,
+                mode,
+            })
+        })();
+        match layer {
+            Ok(layer) => emission = Some(layer),
+            Err(error) if strict => return Err(error),
+            Err(error) => omitted.push(format!("Unity emission: {}", error.message)),
+        }
+    }
+    // Resolve layers before replacing the surface, so preview can retain the
+    // base map and coverage when an unsupported emission option is present.
     doc.update_material(slot, &color_hex(base))?;
     doc.set_material_base_factor(slot, Some(base))?;
     doc.set_material_surface(slot, mode, cutoff, double_sided)?;
+    doc.set_material_emission(slot, emission)?;
     for (usage, id) in mapped {
         doc.assign_texture_usage(slot, id, usage)?;
     }
-    if src.numbers.get("_EmissionEnable").copied().unwrap_or(0.0) != 0.0 {
-        if let Some(reference) = src.textures.get("_EmissionMap") {
-            let texture = resolve(assets, reference.guid)?;
-            if texture.kind != AssetKind::Texture {
-                return Err(Error::invalid_input("_EmissionMap GUID does not point to a texture"));
-            }
-            let id = if let Some(&id) = texture_cache.get(&texture.guid) {
-                id
-            } else {
-                let id = embedded(doc, texture)?;
-                texture_cache.insert(texture.guid.clone(), id);
-                id
-            };
-            let color = src.colors.get("_EmissionColor").copied().unwrap_or([1.0; 4]);
-            let mode = match src.numbers.get("_EmissionMode").copied().unwrap_or(0.0) as i32 {
-                1 => EmissionMode::Replace,
-                2 => EmissionMode::Multiply,
-                _ => EmissionMode::Add,
-            };
-            doc.set_material_emission(slot, Some(EmissionLayer {
-                texture: id,
-                color: [color[0], color[1], color[2]],
-                strength: src.numbers.get("_Emission").copied().unwrap_or(1.0),
-                mode,
-            }))?;
-        } else if strict {
-            return Err(Error::invalid_input("_EmissionEnable is set but _EmissionMap is absent"));
-        }
-    }
     let base_map = src.textures.get("_MainTex");
-    let remaining = src
-        .textures
-        .iter()
+    let mut remaining: Vec<_> = src.textures.iter()
         .filter(|(key, value)| {
             !matches!(**key, "_MainTex" | "_BumpMap")
+                && !(emission.is_some() && matches!(**key, "_EmissionMap" | "_EmissionMap2"))
                 && !(matches!(**key, "_BaseColorMap" | "_BaseMap") && Some(*value) == base_map)
         })
         .map(|(&key, value)| format!("{key}={}", value.guid))
         .collect();
+    remaining.extend(omitted);
     Ok((remaining, missing))
 }
 
