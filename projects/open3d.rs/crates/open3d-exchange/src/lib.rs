@@ -249,9 +249,10 @@ pub fn import_asset_with_entry(
         AssetFormat::Vrm => {
             let chunks = data_binary_glb::read(bytes).map_err(|source| Error::invalid_input(source.to_string()))?;
             let json_text = chunks.json_text().map_err(|source| Error::invalid_input(source.to_string()))?;
-            let vrm = import_vrm_sidecar(json_text)?;
             let map = on_disk(resources)?;
-            let (document, report) = media_mesh::import_glb_with_resources(bytes, &map)?;
+            let (mut document, mut report, nodes) = media_mesh::import::import_glb_with_node_map(bytes, &map)?;
+            let (vrm, poses) = companion::project_vrm_expressions(json_text, &mut document, &nodes, strict)?;
+            report.animations += poses;
             (document, report, None, Some(vrm), None, None)
         }
         AssetFormat::Vmd => {
@@ -1671,6 +1672,50 @@ Connections: {
         assert_eq!(embedded.document, external.document);
         assert_eq!(embedded.vrm, external.vrm);
         assert_eq!(embedded.report.faces, 1);
+    }
+
+    #[test]
+    fn vrm10_binds_a_custom_expression_by_source_node_and_morph_index() {
+        let json = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "extensions": { "VRMC_vrm": { "specVersion": "1.0", "expressions": {
+                "custom": { "upperLip": { "morphTargetBinds": [{ "node": 2, "index": 0, "weight": 0.25 }] } },
+                "preset": { "happy": { "morphTargetBinds": [{ "node": 1, "index": 0, "weight": 0.6 }],
+                    "materialColorBinds": [{ "material": 0, "type": "color", "targetValue": [1,0,0,1] }] } }
+            } } },
+            "scenes": [{ "nodes": [0, 2, 1] }],
+            "nodes": [{ "name": "Parent" }, { "name": "Same", "mesh": 0 }, { "name": "Same", "mesh": 1 }],
+            "meshes": [
+                { "primitives": [{ "attributes": { "POSITION": 0 }, "targets": [{ "POSITION": 1 }] }] },
+                { "primitives": [{ "attributes": { "POSITION": 0 }, "targets": [{ "POSITION": 1 }] }] }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0] },
+                { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [0,0,1] }
+            ],
+            "bufferViews": [{ "buffer": 0, "byteLength": 36 }, { "buffer": 0, "byteOffset": 36, "byteLength": 36 }],
+            "buffers": [{ "byteLength": 72 }]
+        });
+        let bin: Vec<_> = [0.0f32, 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0.]
+            .into_iter().flat_map(f32::to_le_bytes).collect();
+        let make = |json: &serde_json::Value| data_binary_glb::write(json.to_string().as_bytes(), &bin).unwrap();
+        let imported = import_asset(AssetFormat::Vrm, &make(&json)).expect("VRM pose");
+        assert_eq!(imported.report.animations, 1);
+        let doc = media_mesh::MeshDocument::from_json(&imported.document).expect("reopen");
+        let pose = &doc.clips()[0];
+        assert_eq!(pose.name, "VRM:upperLip");
+        let target = doc.definitions().iter().find(|definition| definition.name == "mesh-1").unwrap();
+        assert_eq!(pose.morphs[0].definition, target.id.0);
+        assert_eq!(pose.morphs[0].keys[0].weight, 0.25);
+        assert!(imported.vrm.unwrap().losses.iter().any(|loss| loss.contains("happy") && loss.contains("material")));
+
+        let mut shared = json;
+        shared["nodes"][1]["mesh"] = serde_json::json!(1);
+        let bytes = make(&shared);
+        assert!(import_asset_with_strictness(AssetFormat::Vrm, &bytes, &BTreeMap::new(), true, None).is_err());
+        let preview = import_asset_with_strictness(AssetFormat::Vrm, &bytes, &BTreeMap::new(), false, None).unwrap();
+        assert_eq!(preview.report.animations, 0);
+        assert!(preview.vrm.unwrap().losses.iter().any(|loss| loss.contains("shares a morph definition")));
     }
 
     #[test]

@@ -408,7 +408,61 @@ pub struct VrmReport {
 
 /// Parses a VRM sidecar from the carrier glTF JSON.
 pub fn import_vrm_sidecar(json: &str) -> Result<VrmReport, Error> {
-    let document: VrmDocument = data_text_vrm::import_vrm(json)?;
+    let document = data_text_vrm::import_vrm(json)?;
+    Ok(vrm_sidecar(&document))
+}
+
+pub(super) fn project_vrm_expressions(
+    json: &str,
+    document: &mut media_mesh::MeshDocument,
+    nodes: &std::collections::HashMap<usize, media_mesh::ObjectId>,
+    strict: bool,
+) -> Result<(VrmReport, usize), Error> {
+    let source = data_text_vrm::import_vrm(json)?;
+    let mut report = vrm_sidecar(&source);
+    if strict && let Some(loss) = source.losses.iter().find(|loss| loss.contains("invalid morphTargetBinds array")) {
+        return Err(Error::invalid_input(loss));
+    }
+    let mut projected = 0;
+    if source.kind == Some(data_text_vrm::VrmKind::Vrm10) {
+        for expression in &source.expressions {
+            let name = &expression.name;
+            if expression.has_material_binds {
+                report.losses.push(format!("VRM expression {name:?}: material/texture bindings need a material animation track"));
+                continue;
+            }
+            if expression.morph_binds.is_empty() { continue; }
+            let result = (|| {
+                let mut tracks = Vec::with_capacity(expression.morph_binds.len());
+                let mut seen = std::collections::BTreeSet::new();
+                for &(node, index, weight) in &expression.morph_binds {
+                    let object = nodes.get(&node).and_then(|id| document.objects().iter().find(|object| object.id == *id))
+                        .ok_or_else(|| Error::invalid_input(format!("node {node} has no imported mesh placement")))?;
+                    if document.objects().iter().filter(|other| other.definition == object.definition).count() != 1 {
+                        return Err(Error::unsupported(format!("node {node} shares a morph definition; the instances cannot be driven separately")));
+                    }
+                    let morph = document.definition(object.definition).and_then(|definition| definition.morphs.get(index))
+                        .ok_or_else(|| Error::invalid_input(format!("node {node} has no morph {index}")))?;
+                    if !seen.insert((object.definition.0, index)) {
+                        return Err(Error::invalid_input(format!("duplicate morph {index} on node {node}")));
+                    }
+                    tracks.push(MorphTrack { definition: object.definition.0, morph: morph.name.clone(),
+                        keys: vec![WeightKey { at: 0, weight, ease: Default::default(), curve: None }] });
+                }
+                document.add_clip(ClipRecord { name: format!("VRM:{name}"), length: 1, loop_mode: Default::default(),
+                    window: None, fbx_motion: None, vmd_motion: None, morphs: tracks, tracks: Vec::new(), translations: Vec::new(), objects: Vec::new() })
+            })();
+            match result {
+                Ok(()) => projected += 1,
+                Err(error) if strict => return Err(error.with_context("vrm_expression", name.clone())),
+                Err(error) => report.losses.push(format!("VRM expression {name:?}: {}", error.message)),
+            }
+        }
+    }
+    Ok((report, projected))
+}
+
+fn vrm_sidecar(document: &VrmDocument) -> VrmReport {
     let schema = match document.kind {
         Some(data_text_vrm::VrmKind::Vrm10) => "1.0",
         Some(data_text_vrm::VrmKind::Vrm0x) => "0.x",
@@ -435,10 +489,10 @@ pub fn import_vrm_sidecar(json: &str) -> Result<VrmReport, Error> {
         })
         .collect();
     let mtoon_materials = mtoon.len();
-    Ok(VrmReport {
+    VrmReport {
         schema: schema.to_owned(),
-        name: document.meta.name,
-        authors: document.meta.authors,
+        name: document.meta.name.clone(),
+        authors: document.meta.authors.clone(),
         humanoid_bones: document.humanoid.len(),
         expressions: document.expressions.len(),
         has_look_at: document.look_at.is_some(),
@@ -448,9 +502,9 @@ pub fn import_vrm_sidecar(json: &str) -> Result<VrmReport, Error> {
         first_person,
         mtoon_materials,
         mtoon,
-        unknown_extensions: document.unknown_extensions.into_iter().collect(),
-        losses: document.losses,
-    })
+        unknown_extensions: document.unknown_extensions.iter().cloned().collect(),
+        losses: document.losses.clone(),
+    }
 }
 
 /// Decodes a companion texture through the shared image decoders.
