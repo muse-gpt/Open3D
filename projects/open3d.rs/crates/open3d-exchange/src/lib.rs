@@ -250,8 +250,8 @@ pub fn import_asset_with_entry(
             let chunks = data_binary_glb::read(bytes).map_err(|source| Error::invalid_input(source.to_string()))?;
             let json_text = chunks.json_text().map_err(|source| Error::invalid_input(source.to_string()))?;
             let map = on_disk(resources)?;
-            let (mut document, mut report, nodes) = media_mesh::import::import_glb_with_node_map(bytes, &map)?;
-            let (vrm, poses) = companion::project_vrm_expressions(json_text, &mut document, &nodes, strict)?;
+            let (mut document, mut report, source_map) = media_mesh::import::import_glb_with_source_map(bytes, &map)?;
+            let (vrm, poses) = companion::project_vrm_expressions(json_text, &mut document, &source_map, strict)?;
             report.animations += poses;
             (document, report, None, Some(vrm), None, None)
         }
@@ -1088,6 +1088,7 @@ mod tests {
         document.add_clip(media_mesh::ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: "performance".into(), length: 2, window: None, loop_mode: Default::default(), tracks: vec![], objects: vec![],
             translations: vec![media_mesh::TranslationTrack { joint: "center".into(), keys: vec![
                 media_mesh::TranslationKey { at: 0, offset: [0.0; 3], ease: Default::default(), curve: None },
@@ -1489,6 +1490,7 @@ Connections: {
         let clip = media_mesh::ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: "turn".into(), length: 2, window: None, loop_mode: Default::default(), translations: vec![], morphs: vec![], objects: vec![],
             tracks: vec![media_mesh::RotationTrack { joint: "Root".into(), keys: [0, 2].into_iter().map(|at| media_mesh::RotationKey {
                 at, axis: [0.,0.,1.], degrees: at as f32 * 45., ease: Default::default(), curve: None,
@@ -1681,12 +1683,19 @@ Connections: {
             "extensions": { "VRMC_vrm": { "specVersion": "1.0", "expressions": {
                 "custom": { "upperLip": { "morphTargetBinds": [{ "node": 2, "index": 0, "weight": 0.25 }] } },
                 "preset": { "happy": { "morphTargetBinds": [{ "node": 1, "index": 0, "weight": 0.6 }],
-                    "materialColorBinds": [{ "material": 0, "type": "color", "targetValue": [1,0,0,1] }] } }
+                    "materialColorBinds": [{ "material": 0, "type": "color", "targetValue": [1,0,0,0.5] },
+                        { "material": 0, "type": "emissionColor", "targetValue": [0,0.25,0.5,0] }],
+                    "textureTransformBinds": [{ "material": 0, "offset": [0.25,0.125] }] },
+                    "blink": { "textureTransformBinds": [{ "material": 0, "scale": [0.5,0.25] }] } }
             } } },
             "scenes": [{ "nodes": [0, 2, 1] }],
             "nodes": [{ "name": "Parent" }, { "name": "Same", "mesh": 0 }, { "name": "Same", "mesh": 1 }],
+            "materials": [{ "name": "default", "pbrMetallicRoughness": {
+                "baseColorFactor": [0.4793202,0.4793202,0.5088813,1]
+            }, "emissiveFactor": [0.1,0.2,0.3],
+            "extensions": { "KHR_materials_emissive_strength": { "emissiveStrength": 2 } } }],
             "meshes": [
-                { "primitives": [{ "attributes": { "POSITION": 0 }, "targets": [{ "POSITION": 1 }] }] },
+                { "primitives": [{ "attributes": { "POSITION": 0 }, "material": 0, "targets": [{ "POSITION": 1 }] }] },
                 { "primitives": [{ "attributes": { "POSITION": 0 }, "targets": [{ "POSITION": 1 }] }] }
             ],
             "accessors": [
@@ -1700,21 +1709,45 @@ Connections: {
             .into_iter().flat_map(f32::to_le_bytes).collect();
         let make = |json: &serde_json::Value| data_binary_glb::write(json.to_string().as_bytes(), &bin).unwrap();
         let imported = import_asset(AssetFormat::Vrm, &make(&json)).expect("VRM pose");
-        assert_eq!(imported.report.animations, 1);
+        assert_eq!(imported.report.animations, 3);
         let doc = media_mesh::MeshDocument::from_json(&imported.document).expect("reopen");
-        let pose = &doc.clips()[0];
+        let pose = doc.clip("VRM:upperLip").unwrap();
         assert_eq!(pose.name, "VRM:upperLip");
         let target = doc.definitions().iter().find(|definition| definition.name == "mesh-1").unwrap();
         assert_eq!(pose.morphs[0].definition, target.id.0);
         assert_eq!(pose.morphs[0].keys[0].weight, 0.25);
-        assert!(imported.vrm.unwrap().losses.iter().any(|loss| loss.contains("happy") && loss.contains("material")));
+        let happy = doc.clip("VRM:happy").unwrap();
+        let slot = usize::from(happy.material_poses[0].slot);
+        // Explicit material 0 must not alias the carrier's implicit default.
+        assert_ne!(slot, 0);
+        assert_eq!(doc.materials()[slot].emission.unwrap().strength, 2.0);
+        let acted = doc.evaluated_view(&doc.evaluate_clip("VRM:happy", 0.0).unwrap()).unwrap();
+        let surface = &acted.materials()[slot];
+        assert_eq!(surface.base_color_factor, Some([1., 0., 0., 0.5]));
+        assert_eq!(surface.emission.unwrap().color, [0., 0.25, 0.5]);
+        assert_eq!(surface.emission.unwrap().strength, 2.0);
+        assert_eq!(surface.uv_transform.unwrap().apply([0.125, 0.5]), [0.375, 0.375]);
+        assert_ne!(doc.materials()[slot].base_color_factor, surface.base_color_factor);
+        assert_eq!(doc.materials()[slot].uv_transform, None);
+        let blink = doc.clip("VRM:blink").unwrap();
+        assert!(blink.morphs.is_empty());
+        assert_eq!(blink.material_poses[0].uv_transform.unwrap().apply([0.125, 0.5]), [0.0625, 0.875]);
+        assert!(open3d_animation::skeletal::glb_animation(happy, None).unwrap_err().message.contains("material pose"));
+
+        let mut bad = json.clone();
+        bad["extensions"]["VRMC_vrm"]["expressions"]["preset"]["happy"]["materialColorBinds"][0]["material"] = serde_json::json!(99);
+        let bytes = make(&bad);
+        assert!(import_asset_with_strictness(AssetFormat::Vrm, &bytes, &BTreeMap::new(), true, None).is_err());
+        let preview = import_asset_with_strictness(AssetFormat::Vrm, &bytes, &BTreeMap::new(), false, None).unwrap();
+        assert_eq!(preview.report.animations, 2);
+        assert!(preview.vrm.unwrap().losses.iter().any(|loss| loss.contains("happy") && loss.contains("material 99")));
 
         let mut shared = json;
         shared["nodes"][1]["mesh"] = serde_json::json!(1);
         let bytes = make(&shared);
         assert!(import_asset_with_strictness(AssetFormat::Vrm, &bytes, &BTreeMap::new(), true, None).is_err());
         let preview = import_asset_with_strictness(AssetFormat::Vrm, &bytes, &BTreeMap::new(), false, None).unwrap();
-        assert_eq!(preview.report.animations, 0);
+        assert_eq!(preview.report.animations, 1);
         assert!(preview.vrm.unwrap().losses.iter().any(|loss| loss.contains("shares a morph definition")));
     }
 

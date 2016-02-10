@@ -173,6 +173,7 @@ pub fn prepare_fbx_clip(
         length: motion.frame_extent()?,
         fbx_motion: Some(motion),
         vmd_motion: None,
+        material_poses: Vec::new(),
         window: None,
         loop_mode: Default::default(),
         tracks: vec![],

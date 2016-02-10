@@ -5465,6 +5465,7 @@ fn clip_into_core(value: ClipDto) -> Result<clip::ClipDeclaration, String> {
     Ok(clip::ClipDeclaration {
         fbx_motion: value.fbx_motion_json.as_deref().map(open3d::exchange::decode_fbx_motion).transpose().map_err(failure)?,
         vmd_motion: value.vmd_motion_json.as_deref().map(open3d::exchange::decode_vmd_motion).transpose().map_err(failure)?,
+        material_poses: Vec::new(),
         name: value.name,
         length: value.length,
         loop_mode: loop_mode_from(value.loop_mode)?,

@@ -290,6 +290,9 @@ pub fn ik_typed(request: &InverseKinematicsRequest) -> Result<InverseKinematicsS
 /// convention the pose protocol uses; the file wants local quaternions, so the
 /// conversion happens here once and the evaluator stays untouched.
 pub fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>) -> Result<media_mesh::model_exchange::BinaryGltfAnimation, Error> {
+    if !clip.material_poses.is_empty() {
+        return Err(Error::unsupported("glb: material pose clips cannot be exported as core glTF animation"));
+    }
     if clip.fbx_motion.is_some() {
         return Err(Error::unsupported("glb: native FBX affine motion cannot be exported as TRS tracks"));
     }
@@ -381,6 +384,9 @@ pub fn sample_typed(joints: &[JointDeclaration], clip: &ClipDeclaration, frame: 
     if !frame.is_finite() {
         return Err(Error::invalid_input("sample: frame must be a finite number"));
     }
+    if !clip.material_poses.is_empty() {
+        return Err(Error::unsupported("sample: use project evaluation for material pose clips"));
+    }
     if !clip.translations.is_empty() || !clip.objects.is_empty() || !clip.morphs.is_empty() {
         // The answer is a pose, so a clip that also moves joints, placements or
         // shape keys would lose that part silently. It belongs in `exportGlb`.
@@ -440,6 +446,7 @@ mod tests {
         ClipDeclaration {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: "wave".to_owned(),
             length: 12,
             loop_mode,

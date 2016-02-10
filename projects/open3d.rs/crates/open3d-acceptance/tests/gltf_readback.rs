@@ -357,6 +357,7 @@ fn an_independent_gltf_player_matches_joints_vertices_and_morphs_at_start_middle
             clip: ClipDeclaration {
                 fbx_motion: None,
                 vmd_motion: None,
+                material_poses: Vec::new(),
                 name: "act".into(),
                 length: 4,
                 loop_mode: LoopMode::Once,
@@ -570,6 +571,7 @@ fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
             clip: ClipDeclaration {
                 fbx_motion: None,
                 vmd_motion: None,
+                material_poses: Vec::new(),
                 name: "wink".into(),
                 length: 8,
                 loop_mode: LoopMode::Once,

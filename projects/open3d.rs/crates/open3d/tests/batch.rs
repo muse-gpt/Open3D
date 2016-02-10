@@ -218,6 +218,7 @@ fn a_clip_moves_a_joint_and_a_shape_key_through_the_export() {
     let clip = ClipDeclaration {
         fbx_motion: None,
         vmd_motion: None,
+        material_poses: Vec::new(),
         name: "nod".into(),
         length: 4,
         loop_mode: LoopMode::Once,
@@ -291,6 +292,7 @@ fn a_clip_is_stored_in_the_document_and_exported_by_name() {
     let clip = ClipDeclaration {
         fbx_motion: None,
         vmd_motion: None,
+        material_poses: Vec::new(),
         name: "nod".into(),
         length: 4,
         loop_mode: LoopMode::Once,

@@ -653,6 +653,7 @@ mod tests {
         let wave = ClipDeclaration {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: "wave".into(),
             length: 4,
             loop_mode: LoopMode::Once,
@@ -709,6 +710,7 @@ mod tests {
         let hop = ClipDeclaration {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: "hop".into(),
             length: 4,
             loop_mode: LoopMode::Once,
@@ -834,6 +836,7 @@ mod tests {
         let hop = ClipDeclaration {
             fbx_motion: None,
             vmd_motion: None,
+            material_poses: Vec::new(),
             name: "hop".into(),
             length: 4,
             loop_mode: LoopMode::Once,

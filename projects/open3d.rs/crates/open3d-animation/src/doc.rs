@@ -50,7 +50,7 @@ pub struct RenderClip {
 pub fn pose_document(document: &MeshDocument, request: &RenderPose) -> Result<MeshDocument, Error> {
     let (skeleton, pose) = crate::skeletal::posed(&request.skeleton, request.clamp)?;
     let state = media_mesh::EvaluatedState {
-        affine_world: None,
+        material_poses: Vec::new(), affine_world: None,
         skeleton: Some(skeleton),
         pose,
         object_offsets: BTreeMap::new(),
@@ -169,7 +169,7 @@ pub fn evaluate_document(document: &MeshDocument, options: &EvaluateOptions) -> 
             let (skeleton, solved) = crate::skeletal::posed(&pose.skeleton, pose.clamp)?;
             (
                 media_mesh::EvaluatedState {
-                    affine_world: None,
+                    material_poses: Vec::new(), affine_world: None,
                     skeleton: Some(skeleton),
                     pose: solved,
                     object_offsets: BTreeMap::new(),
@@ -182,7 +182,7 @@ pub fn evaluate_document(document: &MeshDocument, options: &EvaluateOptions) -> 
         (None, None) => {
             let skeleton = document.skeleton().cloned();
             let pose = skeleton.as_ref().map_or_else(media_skeletal_animation::Pose::default, media_skeletal_animation::Pose::rest);
-            (media_mesh::EvaluatedState { affine_world: None, skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }, None)
+            (media_mesh::EvaluatedState { material_poses: Vec::new(), affine_world: None, skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }, None)
         }
     };
     let view = document.evaluated_view(&state)?;
@@ -274,7 +274,7 @@ pub fn subject_document(
                 let skeleton = document.skeleton().cloned();
                 let pose = skeleton.as_ref().map_or_else(media_skeletal_animation::Pose::default, media_skeletal_animation::Pose::rest);
                 let state = media_mesh::EvaluatedState {
-                    affine_world: None,
+                    material_poses: Vec::new(), affine_world: None,
                     skeleton,
                     pose,
                     object_offsets: BTreeMap::new(),
@@ -319,7 +319,7 @@ pub fn check_document(document: &MeshDocument, options: &CheckOptions) -> Result
         (Some(pose), None) => {
             let (skeleton, solved) = crate::skeletal::posed(&pose.skeleton, pose.clamp)?;
             media_mesh::EvaluatedState {
-                affine_world: None,
+                material_poses: Vec::new(), affine_world: None,
                 skeleton: Some(skeleton),
                 pose: solved,
                 object_offsets: BTreeMap::new(),
@@ -330,7 +330,7 @@ pub fn check_document(document: &MeshDocument, options: &CheckOptions) -> Result
         (None, None) => {
             let skeleton = document.skeleton().cloned();
             let pose = skeleton.as_ref().map_or_else(media_skeletal_animation::Pose::default, media_skeletal_animation::Pose::rest);
-            media_mesh::EvaluatedState { affine_world: None, skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }
+            media_mesh::EvaluatedState { material_poses: Vec::new(), affine_world: None, skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }
         }
     };
     let tolerance = options.rest_tolerance_mm.unwrap_or(0.01);

@@ -309,3 +309,33 @@ test('GLB material factors, MASK cutoffs, double-sided culling and BLEND layers 
     });
     assert.deepEqual(renderMaterial(blend.project.current()).pixel(16, 16), [188, 0, 188, 255], 'half red blends over blue in linear space');
 });
+
+test('a VRM material-only pose changes colour and pick coverage after reopening', async () => {
+    const plane = templateQuad();
+    const source = mutateGlb(Buffer.from(plane.current().exportGlb()), (json) => {
+        const material = json.meshes[0].primitives[0].material;
+        json.materials[material].alphaMode = 'MASK';
+        json.materials[material].pbrMetallicRoughness.baseColorFactor = [1, 0, 0, 1];
+        const pose = color => ({ materialColorBinds: [{ material, type: 'color', targetValue: color }] });
+        json.extensions = { VRMC_vrm: { specVersion: '1.0', expressions: { preset: {
+            happy: pose([0, 1, 0, 1]), blink: pose([1, 0, 0, 0]),
+        } } } };
+    });
+    const imported = await importAsset({ format: 'vrm', source });
+    assert.equal(imported.report.animations, 2);
+    const project = Project.open(Buffer.from(imported.project.save()).toString("utf8"));
+    const document = project.current();
+    const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 40 } };
+    const bounds = { camera, width: 32, height: 32 };
+    const render = clip => decodePng(document.render({ ...bounds, clip, passes: ['material'], shade }).png('material')).pixel(16, 16);
+    const pick = clip => document.pick({ ...bounds, clip, x: 16, y: 16 }).hit;
+    const happy = { name: 'VRM:happy', frame: 0 }, blink = { name: 'VRM:blink', frame: 0 };
+    assert.deepEqual(render(undefined), [255, 0, 0, 255]);
+    assert.deepEqual(render(happy), [0, 255, 0, 255]);
+    assert.deepEqual(render(blink), [3, 5, 7, 255]);
+    assert.ok(pick(undefined));
+    assert.equal(pick(happy).object, pick(undefined).object);
+    assert.equal(pick(happy).material, pick(undefined).material);
+    assert.equal(pick(blink), null);
+    assert.deepEqual(render(undefined), [255, 0, 0, 255]);
+});

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use geometry::{Quat, Vec3, length3, scale3};
 use media_skeletal_animation::{Curve, JointId};
 use media_types::Error;
-use media_mesh::{ClipRecord, ImportReport, MorphTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, VmdMotion, VmdTranslationKey, VmdTranslationTrack, WeightKey};
+use media_mesh::{ClipRecord, ImportReport, MaterialPose, MaterialUvTransform, MorphTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, VmdMotion, VmdTranslationKey, VmdTranslationTrack, WeightKey};
 
 use data_binary_pmx::{BuildMode, CompanionBinding, MotionRole};
 use data_binary_vmd::VmdDocument;
@@ -213,7 +213,7 @@ pub fn prepare_vpd_clip(target: &str, bytes: &[u8], name: &str) -> Result<ClipRe
     let source = data_binary_vpd::import_vpd(bytes, BuildMode::Strict)
         .map_err(|error| Error::invalid_input(error.message).with_context("vpd_code", error.code.as_str()))?;
     let target = open3d_document::decode_document(target)?;
-    let mut clip = ClipRecord { fbx_motion: None, vmd_motion: None, name: name.trim().into(), length: 1, window: None, loop_mode: Default::default(),
+    let mut clip = ClipRecord { fbx_motion: None, vmd_motion: None, material_poses: Vec::new(), name: name.trim().into(), length: 1, window: None, loop_mode: Default::default(),
         tracks: Vec::new(), translations: Vec::new(), morphs: Vec::new(), objects: Vec::new() };
     if target.clips().iter().any(|existing| existing.name == clip.name) {
         return Err(Error::invalid_input(format!("vpd: clip name {:?} already exists", clip.name)));
@@ -335,7 +335,7 @@ pub fn prepare_vmd_clip(target: &str, bytes: &[u8], name: &str) -> Result<ClipRe
         morphs.push(MorphTrack { definition: id.0, morph: name.into(), keys: keys.into_iter().map(|key|
             WeightKey { at: key.frame, weight: key.weight, ease: Default::default(), curve: None }).collect() });
     }
-    let clip = ClipRecord { fbx_motion: None, vmd_motion: Some(VmdMotion { translations }), name: name.into(),
+    let clip = ClipRecord { fbx_motion: None, vmd_motion: Some(VmdMotion { translations }), material_poses: Vec::new(), name: name.into(),
         length: end.max(1), window: None, loop_mode: Default::default(), tracks: rotations, translations: Vec::new(), morphs, objects: Vec::new() };
     clip.validate()?;
     Ok(clip)
@@ -415,28 +415,29 @@ pub fn import_vrm_sidecar(json: &str) -> Result<VrmReport, Error> {
 pub(super) fn project_vrm_expressions(
     json: &str,
     document: &mut media_mesh::MeshDocument,
-    nodes: &std::collections::HashMap<usize, media_mesh::ObjectId>,
+    source_map: &media_mesh::import::GltfSourceMap,
     strict: bool,
 ) -> Result<(VrmReport, usize), Error> {
     let source = data_text_vrm::import_vrm(json)?;
     let mut report = vrm_sidecar(&source);
-    if strict && let Some(loss) = source.losses.iter().find(|loss| loss.contains("invalid morphTargetBinds array")) {
-        return Err(Error::invalid_input(loss));
-    }
     let mut projected = 0;
     if source.kind == Some(data_text_vrm::VrmKind::Vrm10) {
         for expression in &source.expressions {
             let name = &expression.name;
-            if expression.has_material_binds {
-                report.losses.push(format!("VRM expression {name:?}: material/texture bindings need a material animation track"));
+            if !expression.invalid_binding && expression.morph_binds.is_empty()
+                && expression.material_colors.is_empty() && expression.texture_transforms.is_empty()
+            {
                 continue;
             }
-            if expression.morph_binds.is_empty() { continue; }
             let result = (|| {
+                if expression.invalid_binding {
+                    return Err(Error::invalid_input("invalid VRM expression binding array"));
+                }
+                let material_poses = vrm_material_poses(expression, source_map)?;
                 let mut tracks = Vec::with_capacity(expression.morph_binds.len());
                 let mut seen = std::collections::BTreeSet::new();
                 for &(node, index, weight) in &expression.morph_binds {
-                    let object = nodes.get(&node).and_then(|id| document.objects().iter().find(|object| object.id == *id))
+                    let object = source_map.nodes.get(&node).and_then(|id| document.objects().iter().find(|object| object.id == *id))
                         .ok_or_else(|| Error::invalid_input(format!("node {node} has no imported mesh placement")))?;
                     if document.objects().iter().filter(|other| other.definition == object.definition).count() != 1 {
                         return Err(Error::unsupported(format!("node {node} shares a morph definition; the instances cannot be driven separately")));
@@ -450,7 +451,7 @@ pub(super) fn project_vrm_expressions(
                         keys: vec![WeightKey { at: 0, weight, ease: Default::default(), curve: None }] });
                 }
                 document.add_clip(ClipRecord { name: format!("VRM:{name}"), length: 1, loop_mode: Default::default(),
-                    window: None, fbx_motion: None, vmd_motion: None, morphs: tracks, tracks: Vec::new(), translations: Vec::new(), objects: Vec::new() })
+                    window: None, fbx_motion: None, vmd_motion: None, material_poses, morphs: tracks, tracks: Vec::new(), translations: Vec::new(), objects: Vec::new() })
             })();
             match result {
                 Ok(()) => projected += 1,
@@ -460,6 +461,40 @@ pub(super) fn project_vrm_expressions(
         }
     }
     Ok((report, projected))
+}
+
+fn vrm_material_poses(
+    expression: &data_text_vrm::Expression,
+    source_map: &media_mesh::import::GltfSourceMap,
+) -> Result<Vec<MaterialPose>, Error> {
+    let mut poses = BTreeMap::<u16, MaterialPose>::new();
+    let slot_for = |material: usize| {
+        source_map.materials.get(material).copied()
+            .ok_or_else(|| Error::invalid_input(format!("source material {material} does not exist")))
+    };
+    for (material, channel, rgba) in &expression.material_colors {
+        let slot = slot_for(*material)?;
+        let pose = poses.entry(slot).or_insert(MaterialPose { slot, base_color: None, emission_color: None, uv_transform: None });
+        let duplicate = match channel.as_str() {
+            "color" => pose.base_color.replace(*rgba).is_some(),
+            "emissionColor" if !source_map.unlit_materials.contains(material) => pose.emission_color.replace([rgba[0], rgba[1], rgba[2]]).is_some(),
+            _ => return Err(Error::unsupported(format!("material {material} expression channel {channel:?} has no supported shader input"))),
+        };
+        if duplicate {
+            return Err(Error::invalid_input(format!("duplicate {channel:?} binding on source material {material}")));
+        }
+    }
+    for &(material, scale, offset) in &expression.texture_transforms {
+        let slot = slot_for(material)?;
+        if source_map.unsupported_uv_materials.contains(&material) {
+            return Err(Error::unsupported(format!("material {material} expression cannot use its authored UV layout")));
+        }
+        let pose = poses.entry(slot).or_insert(MaterialPose { slot, base_color: None, emission_color: None, uv_transform: None });
+        if pose.uv_transform.replace(MaterialUvTransform::from_top_left(scale, offset)).is_some() {
+            return Err(Error::invalid_input(format!("duplicate UV binding on source material {material}")));
+        }
+    }
+    Ok(poses.into_values().collect())
 }
 
 fn vrm_sidecar(document: &VrmDocument) -> VrmReport {
