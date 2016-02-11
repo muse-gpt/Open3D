@@ -552,7 +552,9 @@ pub fn decode_texture(uri: &str, bytes: &[u8]) -> Result<media_image::Bitmap, Er
     // actual memory shows up as an allocation failure rather than a 1 MP
     // rejection. Streaming / on-demand decode remains a future host concern.
     let limits = media_image::DecodeLimits::unbounded();
-    let extension = std::path::Path::new(uri)
+    // Asset references can use either separator, including Blender's // prefix mixed with Windows separators.
+    let filename = uri.rsplit(['/', '\\']).next().unwrap_or_default();
+    let extension = std::path::Path::new(filename)
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or_default()

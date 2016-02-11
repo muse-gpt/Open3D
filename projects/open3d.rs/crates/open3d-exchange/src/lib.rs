@@ -2091,6 +2091,14 @@ setAttr ".fc[0]" -type "polyFaces" f 3 0 -2 2;
     }
 
     #[test]
+    fn texture_dispatch_decodes_tga_through_blender_mixed_separators() {
+        // Uncompressed 1x1, 24-bit BGR TGA, top-left origin.
+        let bytes = [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 32, 30, 20, 10];
+        let bitmap = decode_texture(r"//tex\eye.TGA", &bytes).expect("Blender's path still names a TGA");
+        assert_eq!((bitmap.width, bitmap.height, bitmap.rgba.as_slice()), (1, 1, [10, 20, 30, 255].as_slice()));
+    }
+
+    #[test]
     fn texture_dispatch_routes_raster_formats_to_shared_decoders() {
         // Empty bytes must reach the format decoder and fail with a stable
         // decoder error rather than a wrong-signature or an empty bitmap.
