@@ -530,6 +530,8 @@ fn staged_document() -> String {
     let clip = ClipDeclaration {
         fbx_motion: None,
         vmd_motion: None,
+        timed_motion: None,
+        binary_expression: false,
         material_poses: Vec::new(),
         name: "mix".into(),
         length: 8,
@@ -679,6 +681,8 @@ fn a_clip_render_applies_every_channel_and_matches_the_pose_entry() {
     let wave = ClipDeclaration {
         fbx_motion: None,
         vmd_motion: None,
+        timed_motion: None,
+        binary_expression: false,
         material_poses: Vec::new(),
         name: "wave".into(),
         length: 4,

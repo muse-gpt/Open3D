@@ -221,6 +221,8 @@ export interface Clip {
     readonly fbxMotionJson?: string;
     /** Native independent translation curves returned by importVmdMotion. */
     readonly vmdMotionJson?: string;
+    /** Bound motion retaining source seconds, returned by importVrmaMotion. */
+    readonly timedMotionJson?: string;
     /** Clip length in frames; a repeating clip returns to its first pose here. */
     readonly length: number;
     /** Hold the last key, repeat from the start, or retrace; defaults to once. */

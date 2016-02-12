@@ -45,6 +45,18 @@ pub fn decode_vmd_motion(json: &str) -> Result<media_mesh::VmdMotion, Error> {
     serde_json::from_str(json).map_err(|error| Error::invalid_input(format!("vmd clip: {error}")))
 }
 
+/// Prepares a VRM Animation take and loss report for a target snapshot.
+pub fn prepare_vrma_clip_json(target: &str, bytes: &[u8], name: &str, take: usize, strict: bool) -> Result<String, Error> {
+    let doc = decode_document(target)?;
+    let prepared = media_mesh::vrma::prepare_vrma(&doc, bytes, name, take, strict)?;
+    serde_json::to_string(&prepared).map_err(|err| Error::invalid_input(format!("VRMA: {err}")))
+}
+
+/// Decodes a prepared time-based clip payload; the edit transaction validates its targets.
+pub fn decode_timed_motion(json: &str) -> Result<media_mesh::TimedMotion, Error> {
+    serde_json::from_str(json).map_err(|err| Error::invalid_input(format!("timed motion: {err}")))
+}
+
 /// Wire projection of a VMD model action bound to the target snapshot.
 pub fn prepare_vmd_clip_json(target: &str, bytes: &[u8], name: &str) -> Result<String, Error> {
     let clip = prepare_vmd_clip(target, bytes, name)?;
@@ -1088,6 +1100,8 @@ mod tests {
         document.add_clip(media_mesh::ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: "performance".into(), length: 2, window: None, loop_mode: Default::default(), tracks: vec![], objects: vec![],
             translations: vec![media_mesh::TranslationTrack { joint: "center".into(), keys: vec![
@@ -1490,6 +1504,8 @@ Connections: {
         let clip = media_mesh::ClipRecord {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: "turn".into(), length: 2, window: None, loop_mode: Default::default(), translations: vec![], morphs: vec![], objects: vec![],
             tracks: vec![media_mesh::RotationTrack { joint: "Root".into(), keys: [0, 2].into_iter().map(|at| media_mesh::RotationKey {

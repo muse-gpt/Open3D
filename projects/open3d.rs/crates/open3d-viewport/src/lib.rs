@@ -653,6 +653,8 @@ mod tests {
         let wave = ClipDeclaration {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: "wave".into(),
             length: 4,
@@ -710,6 +712,8 @@ mod tests {
         let hop = ClipDeclaration {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: "hop".into(),
             length: 4,
@@ -836,6 +840,8 @@ mod tests {
         let hop = ClipDeclaration {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: "hop".into(),
             length: 4,

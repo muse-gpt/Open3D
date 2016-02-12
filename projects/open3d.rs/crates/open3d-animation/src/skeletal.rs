@@ -290,6 +290,7 @@ pub fn ik_typed(request: &InverseKinematicsRequest) -> Result<InverseKinematicsS
 /// convention the pose protocol uses; the file wants local quaternions, so the
 /// conversion happens here once and the evaluator stays untouched.
 pub fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>) -> Result<media_mesh::model_exchange::BinaryGltfAnimation, Error> {
+    if clip.timed_motion.is_some() { return Err(Error::unsupported("glb: bound timed motion requires an explicit bake")); }
     if !clip.material_poses.is_empty() {
         return Err(Error::unsupported("glb: material pose clips cannot be exported as core glTF animation"));
     }
@@ -375,6 +376,7 @@ pub struct SampleResult {
 
 /// Samples a keyed clip at one frame and answers the turns it produced.
 pub fn sample_typed(joints: &[JointDeclaration], clip: &ClipDeclaration, frame: f32, clamp: bool) -> Result<SampleResult, Error> {
+    if clip.timed_motion.is_some() { return Err(Error::unsupported("sample: use project evaluation for timed motion")); }
     if clip.fbx_motion.is_some() {
         return Err(Error::unsupported("sample: use project evaluation for native FBX affine motion"));
     }
@@ -446,6 +448,8 @@ mod tests {
         ClipDeclaration {
             fbx_motion: None,
             vmd_motion: None,
+            timed_motion: None,
+            binary_expression: false,
             material_poses: Vec::new(),
             name: "wave".to_owned(),
             length: 12,

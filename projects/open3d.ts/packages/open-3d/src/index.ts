@@ -157,7 +157,8 @@ export type {
     CompanionBindingSummary,
     CompanionConflict,
 } from './import.js';
-export { importAsset, importFbxMotion, importVmdMotion, importVpdPose } from './import.js';
+export { importAsset, importFbxMotion, importVmdMotion, importVpdPose, importVrmaMotion } from './import.js';
+export type { VrmaMotionResult } from './import.js';
 export type {
     Clip,
     ClipCurve,

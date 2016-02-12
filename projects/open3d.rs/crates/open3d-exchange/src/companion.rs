@@ -213,7 +213,7 @@ pub fn prepare_vpd_clip(target: &str, bytes: &[u8], name: &str) -> Result<ClipRe
     let source = data_binary_vpd::import_vpd(bytes, BuildMode::Strict)
         .map_err(|error| Error::invalid_input(error.message).with_context("vpd_code", error.code.as_str()))?;
     let target = open3d_document::decode_document(target)?;
-    let mut clip = ClipRecord { fbx_motion: None, vmd_motion: None, material_poses: Vec::new(), name: name.trim().into(), length: 1, window: None, loop_mode: Default::default(),
+    let mut clip = ClipRecord { fbx_motion: None, vmd_motion: None, timed_motion: None, binary_expression: false, material_poses: Vec::new(), name: name.trim().into(), length: 1, window: None, loop_mode: Default::default(),
         tracks: Vec::new(), translations: Vec::new(), morphs: Vec::new(), objects: Vec::new() };
     if target.clips().iter().any(|existing| existing.name == clip.name) {
         return Err(Error::invalid_input(format!("vpd: clip name {:?} already exists", clip.name)));
@@ -335,7 +335,7 @@ pub fn prepare_vmd_clip(target: &str, bytes: &[u8], name: &str) -> Result<ClipRe
         morphs.push(MorphTrack { definition: id.0, morph: name.into(), keys: keys.into_iter().map(|key|
             WeightKey { at: key.frame, weight: key.weight, ease: Default::default(), curve: None }).collect() });
     }
-    let clip = ClipRecord { fbx_motion: None, vmd_motion: Some(VmdMotion { translations }), material_poses: Vec::new(), name: name.into(),
+    let clip = ClipRecord { fbx_motion: None, vmd_motion: Some(VmdMotion { translations }), timed_motion: None, binary_expression: false, material_poses: Vec::new(), name: name.into(),
         length: end.max(1), window: None, loop_mode: Default::default(), tracks: rotations, translations: Vec::new(), morphs, objects: Vec::new() };
     clip.validate()?;
     Ok(clip)
@@ -422,6 +422,23 @@ pub(super) fn project_vrm_expressions(
     let mut report = vrm_sidecar(&source);
     let mut projected = 0;
     if source.kind == Some(data_text_vrm::VrmKind::Vrm10) {
+        if let Some(skeleton) = document.skeleton() {
+            let mut humanoid = BTreeMap::new();
+            let mut joints = std::collections::BTreeSet::new();
+            for bone in &source.humanoid {
+                let entry = bone.node.and_then(|node| source_map.joints.get(&node))
+                    .and_then(|&id| skeleton.joint(media_skeletal_animation::JointId(id)));
+                let Some(joint) = entry else {
+                    report.losses.push(format!("VRM humanoid bone {:?} has no imported joint", bone.bone));
+                    continue;
+                };
+                if humanoid.contains_key(&bone.bone) || !joints.insert(joint.id) {
+                    return Err(Error::invalid_input(format!("VRM humanoid repeats {:?} or its joint", bone.bone)));
+                }
+                humanoid.insert(bone.bone.clone(), joint.name.clone());
+            }
+            document.set_humanoid(humanoid)?;
+        }
         for expression in &source.expressions {
             let name = &expression.name;
             if !expression.invalid_binding && expression.morph_binds.is_empty()
@@ -451,7 +468,7 @@ pub(super) fn project_vrm_expressions(
                         keys: vec![WeightKey { at: 0, weight, ease: Default::default(), curve: None }] });
                 }
                 document.add_clip(ClipRecord { name: format!("VRM:{name}"), length: 1, loop_mode: Default::default(),
-                    window: None, fbx_motion: None, vmd_motion: None, material_poses, morphs: tracks, tracks: Vec::new(), translations: Vec::new(), objects: Vec::new() })
+                    window: None, fbx_motion: None, vmd_motion: None, timed_motion: None, binary_expression: expression.is_binary, material_poses, morphs: tracks, tracks: Vec::new(), translations: Vec::new(), objects: Vec::new() })
             })();
             match result {
                 Ok(()) => projected += 1,

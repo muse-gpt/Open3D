@@ -418,6 +418,32 @@ export function importVmdMotion(project: Project, source: ArrayBuffer | Uint8Arr
     return clip;
 }
 
+/** A committed take and any source channels that were not evaluated. */
+export interface VrmaMotionResult {
+    readonly clip: Clip;
+    readonly warnings: readonly string[];
+}
+
+/** Adds an independent VRM Animation 1.0 action to an imported VRM 1.0 project. */
+export function importVrmaMotion(
+    project: Project,
+    source: Uint8Array | ArrayBuffer,
+    options: { readonly name: string; readonly take?: number; readonly strict?: boolean },
+): VrmaMotionResult {
+    const take = options.take ?? 0;
+    if (!Number.isInteger(take) || take < 0 || take > 0xffff_ffff) {
+        throw new Error('invalid_input: VRMA take must be a nonnegative 32-bit integer');
+    }
+    const base = project.revision;
+    const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
+    const snapshot = Buffer.from(project.save()).toString('utf8');
+    const result = JSON.parse(native.docPrepareVrmaClip(snapshot, bytes, options.name, take, options.strict ?? false));
+    const { timedMotion, ...record } = result.clip;
+    const clip: Clip = { ...record, tracks: [], timedMotionJson: JSON.stringify(timedMotion) };
+    project.edit([{ kind: 'clip-add', clip }], { base });
+    return { clip, warnings: result.warnings };
+}
+
 /** Binds an original FBX action to the rig imported from its model FBX. */
 export function importFbxMotion(
     project: Project,

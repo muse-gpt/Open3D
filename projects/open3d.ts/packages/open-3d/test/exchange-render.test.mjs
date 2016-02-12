@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deflateSync, inflateSync } from 'node:zlib';
 
-import { Project, importAsset } from '../dist/index.js';
+import { Project, importAsset, importVrmaMotion } from '../dist/index.js';
 
 function crc32(bytes) {
     let value = 0xffffffff;
@@ -310,9 +310,9 @@ test('GLB material factors, MASK cutoffs, double-sided culling and BLEND layers 
     assert.deepEqual(renderMaterial(blend.project.current()).pixel(16, 16), [188, 0, 188, 255], 'half red blends over blue in linear space');
 });
 
-test('a VRM material-only pose changes colour and pick coverage after reopening', async () => {
+function vrmMaterialPlane() {
     const plane = templateQuad();
-    const source = mutateGlb(Buffer.from(plane.current().exportGlb()), (json) => {
+    return mutateGlb(Buffer.from(plane.current().exportGlb()), (json) => {
         const material = json.meshes[0].primitives[0].material;
         json.materials[material].alphaMode = 'MASK';
         json.materials[material].pbrMetallicRoughness.baseColorFactor = [1, 0, 0, 1];
@@ -321,7 +321,10 @@ test('a VRM material-only pose changes colour and pick coverage after reopening'
             happy: pose([0, 1, 0, 1]), blink: pose([1, 0, 0, 0]),
         } } } };
     });
-    const imported = await importAsset({ format: 'vrm', source });
+}
+
+test('a VRM material-only pose changes colour and pick coverage after reopening', async () => {
+    const imported = await importAsset({ format: 'vrm', source: vrmMaterialPlane() });
     assert.equal(imported.report.animations, 2);
     const project = Project.open(Buffer.from(imported.project.save()).toString("utf8"));
     const document = project.current();
@@ -338,4 +341,48 @@ test('a VRM material-only pose changes colour and pick coverage after reopening'
     assert.equal(pick(happy).material, pick(undefined).material);
     assert.equal(pick(blink), null);
     assert.deepEqual(render(undefined), [255, 0, 0, 255]);
+});
+
+test('a native VRMA action preserves cubic seconds and one undoable material performance', async () => {
+    // Zero endpoints and opposing tangents give w(t) = 4t(1-t). Linear
+    // fallback would leave the surface unchanged at every sample.
+    const binary = Buffer.alloc(80);
+    [0, 1, ...[0, 0, 4, -4, 0, 0].flatMap(x => [x, 0, 0])].forEach((x, i) => binary.writeFloatLE(x, 4 * i));
+    const action = buildGlb({
+        asset: { version: '2.0' }, nodes: [{}], scenes: [{ nodes: [0] }], scene: 0,
+        extensionsUsed: ['VRMC_vrm_animation'],
+        extensions: { VRMC_vrm_animation: { specVersion: '1.0', expressions: { preset: { happy: { node: 0 } } } } },
+        buffers: [{ byteLength: binary.length }],
+        bufferViews: [{ buffer: 0, byteLength: 8 }, { buffer: 0, byteOffset: 8, byteLength: 72 }],
+        accessors: [
+            { bufferView: 0, componentType: 5126, count: 2, type: 'SCALAR', min: [0], max: [1] },
+            { bufferView: 1, componentType: 5126, count: 6, type: 'VEC3' },
+        ],
+        animations: [{ samplers: [{ input: 0, output: 1, interpolation: 'CUBICSPLINE' }],
+            channels: [{ sampler: 0, target: { node: 0, path: 'translation' } }] }],
+    }, binary);
+    const { project } = await importAsset({ format: 'vrm', source: vrmMaterialPlane() });
+    const name = 'timed smile';
+    const revision = project.revision;
+    assert.throws(() => importVrmaMotion(project, action, { name, take: 1 }), /no take/);
+    assert.equal(project.revision, revision);
+    const result = importVrmaMotion(project, action, { name, strict: true });
+    assert.equal(result.clip.length, 30);
+    assert.deepEqual(result.warnings, []);
+    assert.equal(project.revision, revision + 1);
+    project.undo();
+    assert.throws(() => project.evaluate({ clip: { name, frame: 0 } }), /no clip/);
+    project.redo();
+
+    const reopened = Project.open(Buffer.from(project.save()).toString('utf8'));
+    const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 40 } };
+    function pixel(frame, fps) {
+        const image = reopened.render({ camera, width: 32, height: 32, passes: ['material'], shade, clip: { name, frame, fps } });
+        return decodePng(image.png('material')).pixel(16, 16);
+    }
+    assert.deepEqual(pixel(0, 24), [255, 0, 0, 255]);
+    assert.deepEqual(pixel(6, 24), [137, 225, 0, 255]); // sRGB readback of linear [0.25, 0.75, 0]
+    assert.deepEqual(pixel(7.5, 30), pixel(6, 24));
+    assert.deepEqual(pixel(12, 24), [0, 255, 0, 255]);
+    assert.deepEqual(pixel(24, 24), [255, 0, 0, 255]);
 });

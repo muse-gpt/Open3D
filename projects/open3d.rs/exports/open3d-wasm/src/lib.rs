@@ -3551,6 +3551,11 @@ fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportRe
 }
 
 /// Prepares a native FBX action for its imported target rig.
+#[wasm_function(js_name = "docPrepareVrmaClip")]
+fn doc_prepare_vrma_clip(target: String, bytes: Bytes, name: String, take: u32, strict: bool) -> Result<String, String> {
+    open3d::exchange::prepare_vrma_clip_json(&target, &bytes.0, &name, take as usize, strict).map_err(failure)
+}
+
 #[wasm_function(js_name = "docPrepareFbxClip")]
 fn doc_prepare_fbx_clip(target: String, model: Bytes, action: Bytes, name: String, stack: Option<String>) -> Result<String, String> {
     open3d::exchange::prepare_fbx_clip_json(&target, &model.0, &action.0, &name, stack.as_deref()).map_err(failure)
@@ -5001,6 +5006,7 @@ struct ClipWindowDto {
 struct ClipDto {
     fbx_motion_json: Option<String>,
     vmd_motion_json: Option<String>,
+    timed_motion_json: Option<String>,
     name: String,
     length: i32,
     loop_mode: Option<String>,
@@ -5465,6 +5471,8 @@ fn clip_into_core(value: ClipDto) -> Result<clip::ClipDeclaration, String> {
     Ok(clip::ClipDeclaration {
         fbx_motion: value.fbx_motion_json.as_deref().map(open3d::exchange::decode_fbx_motion).transpose().map_err(failure)?,
         vmd_motion: value.vmd_motion_json.as_deref().map(open3d::exchange::decode_vmd_motion).transpose().map_err(failure)?,
+        timed_motion: value.timed_motion_json.as_deref().map(open3d::exchange::decode_timed_motion).transpose().map_err(failure)?,
+        binary_expression: false,
         material_poses: Vec::new(),
         name: value.name,
         length: value.length,
