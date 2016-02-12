@@ -433,7 +433,7 @@ pub(super) fn project_vrm_expressions(
                 if expression.invalid_binding {
                     return Err(Error::invalid_input("invalid VRM expression binding array"));
                 }
-                let material_poses = vrm_material_poses(expression, source_map)?;
+                let material_poses = vrm_material_poses(expression, source_map, document)?;
                 let mut tracks = Vec::with_capacity(expression.morph_binds.len());
                 let mut seen = std::collections::BTreeSet::new();
                 for &(node, index, weight) in &expression.morph_binds {
@@ -466,6 +466,7 @@ pub(super) fn project_vrm_expressions(
 fn vrm_material_poses(
     expression: &data_text_vrm::Expression,
     source_map: &media_mesh::import::GltfSourceMap,
+    document: &media_mesh::MeshDocument,
 ) -> Result<Vec<MaterialPose>, Error> {
     let mut poses = BTreeMap::<u16, MaterialPose>::new();
     let slot_for = |material: usize| {
@@ -474,8 +475,9 @@ fn vrm_material_poses(
     };
     for (material, channel, rgba) in &expression.material_colors {
         let slot = slot_for(*material)?;
-        let pose = poses.entry(slot).or_insert(MaterialPose { slot, base_color: None, emission_color: None, uv_transform: None });
+        let pose = poses.entry(slot).or_insert(MaterialPose { slot, base_color: None, emission_color: None, shade_color: None, uv_transform: None });
         let duplicate = match channel.as_str() {
+            "shadeColor" if document.materials()[usize::from(slot)].mtoon.is_some() => pose.shade_color.replace([rgba[0], rgba[1], rgba[2]]).is_some(),
             "color" => pose.base_color.replace(*rgba).is_some(),
             "emissionColor" if !source_map.unlit_materials.contains(material) => pose.emission_color.replace([rgba[0], rgba[1], rgba[2]]).is_some(),
             _ => return Err(Error::unsupported(format!("material {material} expression channel {channel:?} has no supported shader input"))),
@@ -489,7 +491,7 @@ fn vrm_material_poses(
         if source_map.unsupported_uv_materials.contains(&material) {
             return Err(Error::unsupported(format!("material {material} expression cannot use its authored UV layout")));
         }
-        let pose = poses.entry(slot).or_insert(MaterialPose { slot, base_color: None, emission_color: None, uv_transform: None });
+        let pose = poses.entry(slot).or_insert(MaterialPose { slot, base_color: None, emission_color: None, shade_color: None, uv_transform: None });
         if pose.uv_transform.replace(MaterialUvTransform::from_top_left(scale, offset)).is_some() {
             return Err(Error::invalid_input(format!("duplicate UV binding on source material {material}")));
         }

@@ -1684,7 +1684,8 @@ Connections: {
                 "custom": { "upperLip": { "morphTargetBinds": [{ "node": 2, "index": 0, "weight": 0.25 }] } },
                 "preset": { "happy": { "morphTargetBinds": [{ "node": 1, "index": 0, "weight": 0.6 }],
                     "materialColorBinds": [{ "material": 0, "type": "color", "targetValue": [1,0,0,0.5] },
-                        { "material": 0, "type": "emissionColor", "targetValue": [0,0.25,0.5,0] }],
+                        { "material": 0, "type": "emissionColor", "targetValue": [0,0.25,0.5,0] },
+                        { "material": 0, "type": "shadeColor", "targetValue": [0.25,0.5,0.75,1] }],
                     "textureTransformBinds": [{ "material": 0, "offset": [0.25,0.125] }] },
                     "blink": { "textureTransformBinds": [{ "material": 0, "scale": [0.5,0.25] }] } }
             } } },
@@ -1693,7 +1694,8 @@ Connections: {
             "materials": [{ "name": "default", "pbrMetallicRoughness": {
                 "baseColorFactor": [0.4793202,0.4793202,0.5088813,1]
             }, "emissiveFactor": [0.1,0.2,0.3],
-            "extensions": { "KHR_materials_emissive_strength": { "emissiveStrength": 2 } } }],
+            "extensions": { "KHR_materials_unlit": {}, "KHR_materials_emissive_strength": { "emissiveStrength": 2 },
+                "VRMC_materials_mtoon": { "specVersion": "1.0", "shadeColorFactor": [0.1,0.2,0.3], "shadingToonyFactor": 1 } } }],
             "meshes": [
                 { "primitives": [{ "attributes": { "POSITION": 0 }, "material": 0, "targets": [{ "POSITION": 1 }] }] },
                 { "primitives": [{ "attributes": { "POSITION": 0 }, "targets": [{ "POSITION": 1 }] }] }
@@ -1725,6 +1727,8 @@ Connections: {
         let surface = &acted.materials()[slot];
         assert_eq!(surface.base_color_factor, Some([1., 0., 0., 0.5]));
         assert_eq!(surface.emission.unwrap().color, [0., 0.25, 0.5]);
+        assert_eq!(surface.mtoon.unwrap().shade_color, [0.25, 0.5, 0.75]);
+        assert_eq!(doc.materials()[slot].mtoon.unwrap().shade_color, [0.1, 0.2, 0.3]);
         assert_eq!(surface.emission.unwrap().strength, 2.0);
         assert_eq!(surface.uv_transform.unwrap().apply([0.125, 0.5]), [0.375, 0.375]);
         assert_ne!(doc.materials()[slot].base_color_factor, surface.base_color_factor);
