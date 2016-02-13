@@ -1102,6 +1102,7 @@ mod tests {
             vmd_motion: None,
             timed_motion: None,
             binary_expression: false,
+            expression_overrides: None,
             material_poses: Vec::new(),
             name: "performance".into(), length: 2, window: None, loop_mode: Default::default(), tracks: vec![], objects: vec![],
             translations: vec![media_mesh::TranslationTrack { joint: "center".into(), keys: vec![
@@ -1506,6 +1507,7 @@ Connections: {
             vmd_motion: None,
             timed_motion: None,
             binary_expression: false,
+            expression_overrides: None,
             material_poses: Vec::new(),
             name: "turn".into(), length: 2, window: None, loop_mode: Default::default(), translations: vec![], morphs: vec![], objects: vec![],
             tracks: vec![media_mesh::RotationTrack { joint: "Root".into(), keys: [0, 2].into_iter().map(|at| media_mesh::RotationKey {

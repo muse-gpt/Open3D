@@ -450,6 +450,7 @@ mod tests {
             vmd_motion: None,
             timed_motion: None,
             binary_expression: false,
+            expression_overrides: None,
             material_poses: Vec::new(),
             name: "wave".to_owned(),
             length: 12,

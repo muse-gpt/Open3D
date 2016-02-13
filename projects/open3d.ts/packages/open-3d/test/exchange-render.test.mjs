@@ -438,3 +438,31 @@ test('MToon rim and MatCap colors follow a VRMA action without changing coverage
     assert.ok(hit(undefined));
     assert.deepEqual(hit({ name: clip.name, frame: 6, fps: 24 }), hit(undefined));
 });
+
+test('a VRMA action blends two VRM expressions on a shared material after reopening', async () => {
+    const target = mutateGlb(vrmMaterialPlane(), json => {
+        const { happy, blink } = json.extensions.VRMC_vrm.expressions.preset;
+        happy.overrideBlink = 'blend';
+        blink.materialColorBinds[0].targetValue = [0, 0, 1, 1];
+    });
+    const action = mutateGlb(cubicSmileAction(), json => {
+        json.nodes.push({});
+        json.scenes[0].nodes.push(1);
+        json.extensions.VRMC_vrm_animation.expressions.preset.blink = { node: 1 };
+        json.animations[0].channels.push({ sampler: 0, target: { node: 1, path: 'translation' } });
+    });
+    const { project } = await importAsset({ format: 'vrm', source: target, strict: true });
+    const { clip } = importVrmaMotion(project, action, { name: 'smile and blink', strict: true });
+    const doc = Project.open(Buffer.from(project.save()).toString('utf8')).current();
+    const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 40 } };
+    const render = frame => doc.render({ camera, width: 33, height: 33, shade, passes: ['material', 'objectId'],
+        clip: { name: clip.name, frame, fps: 24 } });
+    const rest = render(0), mixed = render(6), peak = render(12);
+    const pixel = image => decodePng(image.png('material')).pixel(16, 16);
+    assert.deepEqual(pixel(rest), [255, 0, 0, 255]);
+    // At t=.25, happy=.75 and blink=.75*(1-.75)=.1875. The shared
+    // material is [1-.75-.1875,.75,.1875] in linear RGB.
+    assert.deepEqual(pixel(mixed), [71, 225, 120, 255]);
+    assert.deepEqual(pixel(peak), [0, 255, 0, 255]);
+    assert.deepEqual(mixed.png('objectId'), rest.png('objectId'));
+});

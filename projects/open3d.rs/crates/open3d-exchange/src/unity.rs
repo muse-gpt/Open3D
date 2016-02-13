@@ -625,6 +625,7 @@ fn apply_pose(
         vmd_motion: None,
         timed_motion: None,
         binary_expression: false,
+        expression_overrides: None,
         material_poses: Vec::new(),
         morphs,
         tracks: Vec::new(),

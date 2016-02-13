@@ -175,6 +175,7 @@ pub fn prepare_fbx_clip(
         vmd_motion: None,
         timed_motion: None,
         binary_expression: false,
+        expression_overrides: None,
         material_poses: Vec::new(),
         window: None,
         loop_mode: Default::default(),

@@ -5473,6 +5473,7 @@ fn clip_into_core(value: ClipDto) -> Result<clip::ClipDeclaration, String> {
         vmd_motion: value.vmd_motion_json.as_deref().map(open3d::exchange::decode_vmd_motion).transpose().map_err(failure)?,
         timed_motion: value.timed_motion_json.as_deref().map(open3d::exchange::decode_timed_motion).transpose().map_err(failure)?,
         binary_expression: false,
+        expression_overrides: None,
         material_poses: Vec::new(),
         name: value.name,
         length: value.length,
