@@ -492,9 +492,13 @@ fn vrm_material_poses(
     };
     for (material, channel, rgba) in &expression.material_colors {
         let slot = slot_for(*material)?;
-        let pose = poses.entry(slot).or_insert(MaterialPose { slot, base_color: None, emission_color: None, shade_color: None, uv_transform: None });
+        let pose = poses.entry(slot).or_insert(MaterialPose { slot, ..Default::default() });
+        let mtoon = document.materials()[usize::from(slot)].mtoon;
+        let rgb = [rgba[0], rgba[1], rgba[2]];
         let duplicate = match channel.as_str() {
-            "shadeColor" if document.materials()[usize::from(slot)].mtoon.is_some() => pose.shade_color.replace([rgba[0], rgba[1], rgba[2]]).is_some(),
+            "shadeColor" if mtoon.is_some() => pose.shade_color.replace(rgb).is_some(),
+            "rimColor" if mtoon.is_some() => pose.rim_color.replace(rgb).is_some(),
+            "matcapColor" if mtoon.and_then(|m| m.rim).and_then(|r| r.matcap).is_some() => pose.matcap_color.replace(rgb).is_some(),
             "color" => pose.base_color.replace(*rgba).is_some(),
             "emissionColor" if !source_map.unlit_materials.contains(material) => pose.emission_color.replace([rgba[0], rgba[1], rgba[2]]).is_some(),
             _ => return Err(Error::unsupported(format!("material {material} expression channel {channel:?} has no supported shader input"))),
@@ -508,7 +512,7 @@ fn vrm_material_poses(
         if source_map.unsupported_uv_materials.contains(&material) {
             return Err(Error::unsupported(format!("material {material} expression cannot use its authored UV layout")));
         }
-        let pose = poses.entry(slot).or_insert(MaterialPose { slot, base_color: None, emission_color: None, shade_color: None, uv_transform: None });
+        let pose = poses.entry(slot).or_insert(MaterialPose { slot, ..Default::default() });
         if pose.uv_transform.replace(MaterialUvTransform::from_top_left(scale, offset)).is_some() {
             return Err(Error::invalid_input(format!("duplicate UV binding on source material {material}")));
         }

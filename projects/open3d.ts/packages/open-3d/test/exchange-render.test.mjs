@@ -343,12 +343,12 @@ test('a VRM material-only pose changes colour and pick coverage after reopening'
     assert.deepEqual(render(undefined), [255, 0, 0, 255]);
 });
 
-test('a native VRMA action preserves cubic seconds and one undoable material performance', async () => {
+function cubicSmileAction() {
     // Zero endpoints and opposing tangents give w(t) = 4t(1-t). Linear
     // fallback would leave the surface unchanged at every sample.
     const binary = Buffer.alloc(80);
     [0, 1, ...[0, 0, 4, -4, 0, 0].flatMap(x => [x, 0, 0])].forEach((x, i) => binary.writeFloatLE(x, 4 * i));
-    const action = buildGlb({
+    return buildGlb({
         asset: { version: '2.0' }, nodes: [{}], scenes: [{ nodes: [0] }], scene: 0,
         extensionsUsed: ['VRMC_vrm_animation'],
         extensions: { VRMC_vrm_animation: { specVersion: '1.0', expressions: { preset: { happy: { node: 0 } } } } },
@@ -361,6 +361,10 @@ test('a native VRMA action preserves cubic seconds and one undoable material per
         animations: [{ samplers: [{ input: 0, output: 1, interpolation: 'CUBICSPLINE' }],
             channels: [{ sampler: 0, target: { node: 0, path: 'translation' } }] }],
     }, binary);
+}
+
+test('a native VRMA action preserves cubic seconds and one undoable material performance', async () => {
+    const action = cubicSmileAction();
     const { project } = await importAsset({ format: 'vrm', source: vrmMaterialPlane() });
     const name = 'timed smile';
     const revision = project.revision;
@@ -385,4 +389,52 @@ test('a native VRMA action preserves cubic seconds and one undoable material per
     assert.deepEqual(pixel(7.5, 30), pixel(6, 24));
     assert.deepEqual(pixel(12, 24), [0, 255, 0, 255]);
     assert.deepEqual(pixel(24, 24), [255, 0, 0, 255]);
+});
+
+test('MToon rim and MatCap colors follow a VRMA action without changing coverage', async () => {
+    const plane = templateQuad({ texture: onePixelPng([255, 255, 255, 0]) });
+    const glb = Buffer.from(plane.current().exportGlb());
+    const carrier = (matcap = true) => mutateGlb(glb, json => {
+        const material = json.meshes[0].primitives[0].material;
+        const record = json.materials[material];
+        const matcapTexture = record.pbrMetallicRoughness.baseColorTexture;
+        delete record.pbrMetallicRoughness.baseColorTexture;
+        record.pbrMetallicRoughness.baseColorFactor = [0, 0, 0, 1];
+        record.alphaMode = 'MASK';
+        record.extensions = { VRMC_materials_mtoon: { specVersion: '1.0', matcapFactor: [0, 0, 0],
+            parametricRimFresnelPowerFactor: 1, parametricRimLiftFactor: 0.5,
+            ...(matcap ? { matcapTexture } : {}),
+        } };
+        json.extensions = { VRMC_vrm: { specVersion: '1.0', expressions: { preset: { happy: {
+            materialColorBinds: [{ material, type: 'rimColor', targetValue: [1, 0, 0, 0] },
+                { material, type: 'matcapColor', targetValue: [0, 1, 0, 0] }],
+        } } } } };
+    });
+    await assert.rejects(importAsset({ format: 'vrm', source: carrier(false), strict: true }), /matcapColor/);
+    const preview = await importAsset({ format: 'vrm', source: carrier(false), strict: false });
+    assert.equal(preview.report.animations, 0, 'no partial preset when one channel cannot bind');
+    assert.ok(preview.vrm.losses.some(loss => loss.includes('matcapColor')));
+
+    const { project } = await importAsset({ format: 'vrm', source: carrier(), strict: true });
+    const { clip } = importVrmaMotion(project, cubicSmileAction(), { name: 'pulse', strict: true });
+    const doc = Project.open(Buffer.from(project.save()).toString('utf8')).current();
+    const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 40 } };
+    const opts = { camera, width: 33, height: 33 };
+    const render = clip => doc.render({ ...opts, shade, clip, passes: ['toon', 'objectId'] });
+    const center = image => decodePng(image.png('toon')).pixel(16, 16);
+    const rest = render(undefined);
+    const posed = render({ name: 'VRM:happy', frame: 0 });
+    const sampled = render({ name: clip.name, frame: 6, fps: 24 });
+    // Facing normal: the red rim multiplier is 0.5, and the white MatCap samples one.
+    assert.deepEqual(center(rest), [0, 0, 0, 255]);
+    assert.deepEqual(center(posed), [188, 255, 0, 255]);
+    assert.deepEqual(center(sampled), [165, 225, 0, 255]); // linear [0.375, 0.75, 0]
+    assert.deepEqual(center(render({ name: clip.name, frame: 7.5, fps: 30 })), center(sampled));
+    assert.deepEqual(center(render({ name: clip.name, frame: 24, fps: 24 })), center(rest));
+    assert.deepEqual(center(render(undefined)), center(rest));
+    assert.deepEqual(posed.png('objectId'), rest.png('objectId'));
+    assert.deepEqual(sampled.png('objectId'), rest.png('objectId'));
+    const hit = clip => doc.pick({ ...opts, x: 16, y: 16, clip }).hit;
+    assert.ok(hit(undefined));
+    assert.deepEqual(hit({ name: clip.name, frame: 6, fps: 24 }), hit(undefined));
 });
