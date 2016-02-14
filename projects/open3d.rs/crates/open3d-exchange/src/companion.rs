@@ -439,6 +439,14 @@ pub(super) fn project_vrm_expressions(
             }
             document.set_humanoid(humanoid)?;
         }
+        if let Some(look_at) = &source.look_at {
+            match (look_at.kind.as_deref(), look_at.range_maps) {
+                (Some("expression"), Some(maps)) => document.set_expression_gaze(maps)?,
+                (Some("expression"), None) if strict => return Err(Error::invalid_input("invalid VRM lookAt range map")),
+                (Some("expression"), None) => {}, // Already reported by the parser.
+                _ => report.losses.push("VRM bone lookAt is not evaluated".into()),
+            }
+        }
         for expression in &source.expressions {
             let name = &expression.name;
             if !expression.invalid_binding && expression.morph_binds.is_empty()
