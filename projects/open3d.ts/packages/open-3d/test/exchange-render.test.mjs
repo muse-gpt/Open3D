@@ -466,3 +466,37 @@ test('a VRMA action blends two VRM expressions on a shared material after reopen
     assert.deepEqual(pixel(peak), [0, 255, 0, 255]);
     assert.deepEqual(mixed.png('objectId'), rest.png('objectId'));
 });
+
+test('VRM 0.x drives its mesh instances and reports an incomplete legacy expression atomically', async () => {
+    const plane = Buffer.from(templateQuad().current().exportGlb());
+    // Share the source mesh between two placements. The legacy binding targets the mesh,
+    // so both placements must move. Bind strength is a percentage, not a fraction.
+    const { json, binary: bin } = parseGlb(plane);
+    const meshNode = json.nodes.findIndex(n => n.mesh !== undefined);
+    json.nodes.push({ mesh: json.nodes[meshNode].mesh, name: 'second instance', translation: [0.05, 0, 0] });
+    json.scenes[json.scene ?? 0].nodes.push(json.nodes.length - 1);
+    const primitive = json.meshes[json.nodes[meshNode].mesh].primitives[0];
+    const count = json.accessors[primitive.attributes.POSITION].count;
+    const delta = Buffer.alloc(count * 12);
+    for (let i = 0; i < count; i++) delta.writeFloatLE(0.01, i * 12 + 4);
+    json.bufferViews.push({ buffer: 0, byteOffset: bin.length, byteLength: delta.length });
+    json.accessors.push({ bufferView: json.bufferViews.length - 1, componentType: 5126, count, type: 'VEC3', min: [0, 0.01, 0], max: [0, 0.01, 0] });
+    primitive.targets = [{ POSITION: json.accessors.length - 1 }];
+    json.buffers[0].byteLength = bin.length + delta.length;
+    const pose = { name: 'Blink', presetName: 'blink', binds: [{ mesh: json.nodes[meshNode].mesh, index: 0, weight: 35 }] };
+    json.extensions = { VRM: { specVersion: '0.0', blendShapeMaster: { blendShapeGroups: [pose] } } };
+    const bytes = () => buildGlb(json, Buffer.concat([bin, delta]));
+    const project = (await importAsset({ format: 'vrm', source: bytes(), strict: true })).project;
+    const doc = Project.open(Buffer.from(project.save()).toString('utf8'));
+    const rest = doc.evaluate(), state = doc.evaluate({ clip: { name: 'VRM:Blink', frame: 0 } });
+    assert.equal(rest.objects.length, 2);
+    for (let i = 0; i < 2; i++) {
+        const shift = state.objects[i].vertices[0].position[1] - rest.objects[i].vertices[0].position[1];
+        assert.ok(Math.abs(shift - 3.5) < 0.001);
+    }
+    pose.materialValues = [{ materialName: 'a material', propertyName: '_Color', targetValue: [0, 1, 0, 1] }];
+    await assert.rejects(importAsset({ format: 'vrm', source: bytes(), strict: true }), /material property animation/);
+    const preview = await importAsset({ format: 'vrm', source: bytes(), strict: false });
+    assert.equal(preview.report.animations, 0);
+    assert.match(preview.vrm.losses.join('\n'), /material property animation/);
+});

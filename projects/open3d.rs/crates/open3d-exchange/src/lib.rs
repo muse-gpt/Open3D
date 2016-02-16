@@ -262,8 +262,9 @@ pub fn import_asset_with_entry(
             let chunks = data_binary_glb::read(bytes).map_err(|source| Error::invalid_input(source.to_string()))?;
             let json_text = chunks.json_text().map_err(|source| Error::invalid_input(source.to_string()))?;
             let map = on_disk(resources)?;
-            let (mut document, mut report, source_map) = media_mesh::import::import_glb_with_source_map(bytes, &map)?;
-            let (vrm, poses) = companion::project_vrm_expressions(json_text, &mut document, &source_map, strict)?;
+            let source = data_text_vrm::import_vrm(json_text)?;
+            let (mut document, mut report, source_map) = media_mesh::import::import_vrm_carrier(bytes, &map, &source, strict)?;
+            let (vrm, poses) = companion::project_vrm_expressions(&source, &mut document, &source_map, strict)?;
             report.animations += poses;
             (document, report, None, Some(vrm), None, None)
         }

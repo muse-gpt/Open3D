@@ -413,13 +413,12 @@ pub fn import_vrm_sidecar(json: &str) -> Result<VrmReport, Error> {
 }
 
 pub(super) fn project_vrm_expressions(
-    json: &str,
+    source: &VrmDocument,
     document: &mut media_mesh::MeshDocument,
     source_map: &media_mesh::import::GltfSourceMap,
     strict: bool,
 ) -> Result<(VrmReport, usize), Error> {
-    let source = data_text_vrm::import_vrm(json)?;
-    let mut report = vrm_sidecar(&source);
+    let mut report = vrm_sidecar(source);
     let mut projected = 0;
     if source.kind == Some(data_text_vrm::VrmKind::Vrm10) {
         if let Some(skeleton) = document.skeleton() {
@@ -447,43 +446,58 @@ pub(super) fn project_vrm_expressions(
                 _ => report.losses.push("VRM bone lookAt is not evaluated".into()),
             }
         }
-        for expression in &source.expressions {
-            let name = &expression.name;
-            if !expression.invalid_binding && expression.morph_binds.is_empty()
-                && expression.material_colors.is_empty() && expression.texture_transforms.is_empty()
-                && expression.overrides == Default::default()
-            {
-                continue;
+    }
+    for expression in &source.expressions {
+        let name = &expression.name;
+        if !expression.invalid_binding && !expression.legacy_material_animation && expression.legacy_morph_binds.is_empty() && expression.morph_binds.is_empty()
+            && expression.material_colors.is_empty() && expression.texture_transforms.is_empty()
+            && expression.overrides == Default::default()
+        {
+            continue;
+        }
+        let result = (|| {
+            if expression.invalid_binding {
+                return Err(Error::invalid_input("invalid VRM expression binding array"));
             }
-            let result = (|| {
-                if expression.invalid_binding {
-                    return Err(Error::invalid_input("invalid VRM expression binding array"));
-                }
-                let material_poses = vrm_material_poses(expression, source_map, document)?;
-                let mut tracks = Vec::with_capacity(expression.morph_binds.len());
-                let mut seen = std::collections::BTreeSet::new();
-                for &(node, index, weight) in &expression.morph_binds {
-                    let object = source_map.nodes.get(&node).and_then(|id| document.objects().iter().find(|object| object.id == *id))
-                        .ok_or_else(|| Error::invalid_input(format!("node {node} has no imported mesh placement")))?;
-                    if document.objects().iter().filter(|other| other.definition == object.definition).count() != 1 {
-                        return Err(Error::unsupported(format!("node {node} shares a morph definition; the instances cannot be driven separately")));
-                    }
-                    let morph = document.definition(object.definition).and_then(|definition| definition.morphs.get(index))
-                        .ok_or_else(|| Error::invalid_input(format!("node {node} has no morph {index}")))?;
-                    if !seen.insert((object.definition.0, index)) {
-                        return Err(Error::invalid_input(format!("duplicate morph {index} on node {node}")));
-                    }
-                    tracks.push(MorphTrack { definition: object.definition.0, morph: morph.name.clone(),
-                        keys: vec![WeightKey { at: 0, weight, ease: Default::default(), curve: None }] });
-                }
-                document.add_clip(ClipRecord { name: format!("VRM:{name}"), length: 1, loop_mode: Default::default(),
-                    window: None, fbx_motion: None, vmd_motion: None, timed_motion: None, binary_expression: expression.is_binary, expression_overrides: Some(expression.overrides), material_poses, morphs: tracks, tracks: Vec::new(), translations: Vec::new(), objects: Vec::new() })
-            })();
-            match result {
-                Ok(()) => projected += 1,
-                Err(error) if strict => return Err(error.with_context("vrm_expression", name.clone())),
-                Err(error) => report.losses.push(format!("VRM expression {name:?}: {}", error.message)),
+            let material_poses = vrm_material_poses(expression, source_map, document)?;
+            if expression.legacy_material_animation {
+                return Err(Error::unsupported("VRM 0.x material property animation"));
             }
+            let mut tracks = Vec::with_capacity(expression.morph_binds.len() + expression.legacy_morph_binds.len());
+            let mut seen = std::collections::BTreeSet::new();
+            for &(mesh, index, weight) in &expression.legacy_morph_binds {
+                let definition = source_map.meshes.get(mesh).copied().flatten()
+                    .ok_or_else(|| Error::invalid_input(format!("source mesh {mesh} has no imported definition")))?;
+                let morph = document.definition(definition).and_then(|d| d.morphs.get(index))
+                    .ok_or_else(|| Error::invalid_input(format!("source mesh {mesh} has no morph {index}")))?;
+                if !seen.insert((definition.0, index)) {
+                    return Err(Error::invalid_input(format!("duplicate morph {index} on source mesh {mesh}")));
+                }
+                // VRM 0.x targets a mesh, so all placements of its definition share this expression.
+                tracks.push(MorphTrack { definition: definition.0, morph: morph.name.clone(),
+                    keys: vec![WeightKey { at: 0, weight, ease: Default::default(), curve: None }] });
+            }
+            for &(node, index, weight) in &expression.morph_binds {
+                let object = source_map.nodes.get(&node).and_then(|id| document.objects().iter().find(|object| object.id == *id))
+                    .ok_or_else(|| Error::invalid_input(format!("node {node} has no imported mesh placement")))?;
+                if document.objects().iter().filter(|other| other.definition == object.definition).count() != 1 {
+                    return Err(Error::unsupported(format!("node {node} shares a morph definition; the instances cannot be driven separately")));
+                }
+                let morph = document.definition(object.definition).and_then(|definition| definition.morphs.get(index))
+                    .ok_or_else(|| Error::invalid_input(format!("node {node} has no morph {index}")))?;
+                if !seen.insert((object.definition.0, index)) {
+                    return Err(Error::invalid_input(format!("duplicate morph {index} on node {node}")));
+                }
+                tracks.push(MorphTrack { definition: object.definition.0, morph: morph.name.clone(),
+                    keys: vec![WeightKey { at: 0, weight, ease: Default::default(), curve: None }] });
+            }
+            document.add_clip(ClipRecord { name: format!("VRM:{name}"), length: 1, loop_mode: Default::default(),
+                window: None, fbx_motion: None, vmd_motion: None, timed_motion: None, binary_expression: expression.is_binary, expression_overrides: (source.kind == Some(data_text_vrm::VrmKind::Vrm10)).then_some(expression.overrides), material_poses, morphs: tracks, tracks: Vec::new(), translations: Vec::new(), objects: Vec::new() })
+        })();
+        match result {
+            Ok(()) => projected += 1,
+            Err(error) if strict => return Err(error.with_context("vrm_expression", name.clone())),
+            Err(error) => report.losses.push(format!("VRM expression {name:?}: {}", error.message)),
         }
     }
     Ok((report, projected))
