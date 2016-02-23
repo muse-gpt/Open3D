@@ -1696,6 +1696,81 @@ Connections: {
     }
 
     #[test]
+    fn legacy_material_expression_resolves_exact_source_name_and_is_atomic() {
+        let (carrier, _) = vrm_glb_carrier(true);
+        let carrier = data_binary_glb::read(&carrier).unwrap();
+        let mut json: serde_json::Value = serde_json::from_slice(carrier.json).unwrap();
+        json["materials"] = serde_json::json!([{ "name": "Face" }]);
+        json["meshes"][0]["primitives"][0]["material"] = serde_json::json!(0);
+        json["extensions"]["VRM"] = serde_json::json!({
+            "specVersion":"0.0", "materialProperties":[{"name":"Face","shader":"VRM/MToon",
+                "floatProperties":{"_OutlineWidthMode":1,"_OutlineWidth":0.1},
+                "vectorProperties":{"_MainTex":[0.125,0.25,1.25,1.5]}}],
+            "blendShapeMaster":{"blendShapeGroups":[{"name":"Tint","materialValues":[
+                {"materialName":"Face","propertyName":"_Color","targetValue":[0.5,0.25,1,0.75]},
+                {"materialName":"Face","propertyName":"_EmissionColor","targetValue":[2,0.125,0,1]},
+                {"materialName":"Face","propertyName":"_OutlineColor","targetValue":[0,1,0,1]},
+                {"materialName":"Face","propertyName":"_MainTex_ST_S","targetValue":[0.5,0,0.375,0]},
+                {"materialName":"Face","propertyName":"_MainTex_ST_T","targetValue":[0,2,0,-0.25]}
+            ]}]}
+        });
+        let make = |json: &serde_json::Value| data_binary_glb::write(json.to_string().as_bytes(), carrier.binary.unwrap()).unwrap();
+        let imported = import_asset_with_strictness(AssetFormat::Vrm, &make(&json), &BTreeMap::new(), true, None).unwrap();
+        let doc = media_mesh::MeshDocument::from_json(&imported.document).unwrap();
+        let clip = doc.clip("VRM:Tint").unwrap();
+        let slot = usize::from(clip.material_poses[0].slot);
+        let state = doc.evaluate_clip("VRM:Tint", 0.).unwrap();
+        let pose = doc.evaluated_view(&state).unwrap();
+        let surface = &pose.materials()[slot];
+        let [r,g,b,a] = surface.linear_base_color();
+        assert!((r - 0.21404114).abs() < 1e-6 && (g - 0.05087609).abs() < 1e-6);
+        assert_eq!((b, a), (1.0, 0.75));
+        assert_eq!(surface.emission.unwrap().color, [2., 0.125, 0.]);
+        assert_eq!(surface.mtoon.unwrap().outline.unwrap().color, [0., 1., 0.]);
+        assert_eq!(surface.uv_transform.unwrap().apply([0.25, 0.75]), [0.5, 1.25]);
+        assert_ne!(doc.materials()[slot].linear_base_color(), surface.linear_base_color());
+        assert_ne!(doc.materials()[slot].uv_transform, surface.uv_transform);
+
+        let mut bad = json.clone();
+        bad["materials"].as_array_mut().unwrap().push(serde_json::json!({ "name": "Face" }));
+        let bytes = make(&bad);
+        let import = |strict| import_asset_with_strictness(AssetFormat::Vrm, &bytes, &BTreeMap::new(), strict, None);
+        assert!(import(true).err().unwrap().message.contains("ambiguous"));
+        let preview = import(false).unwrap();
+        assert_eq!(preview.report.animations, 0);
+        assert!(preview.vrm.unwrap().losses.iter().any(|loss| loss.contains("Tint") && loss.contains("ambiguous")));
+        assert!(media_mesh::MeshDocument::from_json(&preview.document).unwrap().clip("VRM:Tint").is_none());
+
+        let mut partial = json;
+        let binds = partial["extensions"]["VRM"]["blendShapeMaster"]["blendShapeGroups"][0]["materialValues"].as_array_mut().unwrap();
+        binds.pop();
+        let imported = import_asset(AssetFormat::Vrm, &make(&partial)).unwrap();
+        let textureless = media_mesh::MeshDocument::from_json(&imported.document).unwrap();
+        let uv = textureless.clip("VRM:Tint").unwrap().material_poses[0].uv_transform.unwrap();
+        let rest_uv = textureless.materials()[slot].uv_transform.unwrap();
+        assert_eq!(rest_uv.apply([0.25, 0.25]), [0.4375, 0.625]);
+        assert_eq!(uv.apply([0.25, 0.25]), [0.5, 0.625]);
+
+        partial["images"] = serde_json::json!([{ "uri": "mask.png" }]);
+        partial["textures"] = serde_json::json!([{ "source": 0 }]);
+        partial["extensions"]["VRM"]["materialProperties"][0]["textureProperties"] =
+            serde_json::json!({"_MainTex":0,"_OutlineWidthTexture":0});
+        let resources = BTreeMap::from([("mask.png".to_owned(), pmx_png_stub())]);
+        let imported = import_asset_with_resources(AssetFormat::Vrm, &make(&partial), &resources).unwrap();
+        let textured = media_mesh::MeshDocument::from_json(&imported.document).unwrap();
+        let posed = textured.evaluated_view(&textured.evaluate_clip("VRM:Tint", 0.).unwrap()).unwrap();
+        for (material, expected_uv) in [(&textured.materials()[slot], rest_uv), (&posed.materials()[slot], uv)] {
+            let mask = material.mtoon.unwrap().outline.unwrap().mask.unwrap();
+            assert!(mask.legacy_red);
+            assert_eq!(material.texture, Some(mask.texture));
+            assert_eq!(material.uv_transform, Some(expected_uv));
+            // Outline mask transforms use top-left UV: v=.75 corresponds to bottom-left v=.25.
+            let [u, v] = mask.transform.apply([0.25, 0.75]);
+            assert_eq!([u, 1.0 - v], expected_uv.apply([0.25, 0.25]));
+        }
+    }
+
+    #[test]
     fn vrm10_binds_a_custom_expression_by_source_node_and_morph_index() {
         let json = serde_json::json!({
             "asset": { "version": "2.0" },

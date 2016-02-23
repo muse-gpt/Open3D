@@ -449,7 +449,7 @@ pub(super) fn project_vrm_expressions(
     }
     for expression in &source.expressions {
         let name = &expression.name;
-        if !expression.invalid_binding && !expression.legacy_material_animation && expression.legacy_morph_binds.is_empty() && expression.morph_binds.is_empty()
+        if !expression.invalid_binding && expression.legacy_material_values.is_empty() && expression.legacy_morph_binds.is_empty() && expression.morph_binds.is_empty()
             && expression.material_colors.is_empty() && expression.texture_transforms.is_empty()
             && expression.overrides == Default::default()
         {
@@ -459,10 +459,11 @@ pub(super) fn project_vrm_expressions(
             if expression.invalid_binding {
                 return Err(Error::invalid_input("invalid VRM expression binding array"));
             }
-            let material_poses = vrm_material_poses(expression, source_map, document)?;
-            if expression.legacy_material_animation {
-                return Err(Error::unsupported("VRM 0.x material property animation"));
-            }
+            let material_poses = if source.kind == Some(data_text_vrm::VrmKind::Vrm0x) {
+                media_mesh::import::legacy_material_poses(&expression.legacy_material_values, source_map, document)?
+            } else {
+                vrm_material_poses(expression, source_map, document)?
+            };
             let mut tracks = Vec::with_capacity(expression.morph_binds.len() + expression.legacy_morph_binds.len());
             let mut seen = std::collections::BTreeSet::new();
             for &(mesh, index, weight) in &expression.legacy_morph_binds {
@@ -521,6 +522,7 @@ fn vrm_material_poses(
         let duplicate = match channel.as_str() {
             "shadeColor" if mtoon.is_some() => pose.shade_color.replace(rgb).is_some(),
             "rimColor" if mtoon.is_some() => pose.rim_color.replace(rgb).is_some(),
+            "outlineColor" if mtoon.and_then(|m| m.outline).is_some() => pose.outline_color.replace(rgb).is_some(),
             "matcapColor" if mtoon.and_then(|m| m.rim).and_then(|r| r.matcap).is_some() => pose.matcap_color.replace(rgb).is_some(),
             "color" => pose.base_color.replace(*rgba).is_some(),
             "emissionColor" if !source_map.unlit_materials.contains(material) => pose.emission_color.replace([rgba[0], rgba[1], rgba[2]]).is_some(),

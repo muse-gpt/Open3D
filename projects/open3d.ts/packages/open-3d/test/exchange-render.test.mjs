@@ -495,8 +495,17 @@ test('VRM 0.x drives its mesh instances and reports an incomplete legacy express
         assert.ok(Math.abs(shift - 3.5) < 0.001);
     }
     pose.materialValues = [{ materialName: 'a material', propertyName: '_Color', targetValue: [0, 1, 0, 1] }];
-    await assert.rejects(importAsset({ format: 'vrm', source: bytes(), strict: true }), /material property animation/);
+    const missing = /legacy material "a material" does not exist/;
+    await assert.rejects(importAsset({ format: 'vrm', source: bytes(), strict: true }), missing);
     const preview = await importAsset({ format: 'vrm', source: bytes(), strict: false });
     assert.equal(preview.report.animations, 0);
-    assert.match(preview.vrm.losses.join('\n'), /material property animation/);
+    assert.match(preview.vrm.losses.join('\n'), missing);
+
+    json.materials[primitive.material ??= 0].name = 'a material';
+    json.extensions.VRM.materialProperties = json.materials.map(material => ({ name: material.name, shader: 'VRM/MToon' }));
+    const combined = await importAsset({ format: 'vrm', source: bytes(), strict: true });
+    const saved = Buffer.from(combined.project.save()).toString('utf8');
+    const stored = JSON.parse(saved).clips.find(clip => clip.name === 'VRM:Blink');
+    assert.deepEqual(stored.materialPoses[0].baseColor, [0, 1, 0, 1]);
+    assert.deepEqual(Project.open(saved).evaluate({ clip: { name: 'VRM:Blink', frame: 0 } }).objects, state.objects);
 });
