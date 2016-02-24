@@ -1,8 +1,9 @@
-use data_binary_maya::{MayaDocument, MayaNode};
+use data_binary_maya::{MayaDiffuseSurface, MayaDocument, MayaNode};
 use geometry::{Affine3, Mat3, Quat};
 use media_mesh::{CornerUv, ImportReport, Mesh, MeshDocument};
 use media_types::Error;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 fn parent<'a>(
     o: &MayaNode,
@@ -50,8 +51,124 @@ fn world(
     Ok(a)
 }
 
+/// Companion keys already come from the host. An absolute source path can only
+/// be supplied explicitly as an exact key; it is never opened on disk.
+struct Resources<'a> {
+    explicit: &'a BTreeMap<String, Vec<u8>>,
+    relative: BTreeMap<String, &'a [u8]>,
+    root: Option<&'a Path>,
+}
+
+impl<'a> Resources<'a> {
+    fn new(explicit: &'a BTreeMap<String, Vec<u8>>, root: Option<&'a Path>) -> Result<Self, Error> {
+        let mut relative = BTreeMap::new();
+        for (key, bytes) in explicit {
+            if let Ok(uri) = data_binary_asset::normalize_uri("maya", key) {
+                if relative.insert(uri, bytes.as_slice()).is_some() {
+                    return Err(Error::invalid_input(format!(
+                        "maya: duplicate normalized companion {key:?}"
+                    )));
+                }
+            }
+        }
+        Ok(Self {
+            explicit,
+            relative,
+            root,
+        })
+    }
+
+    fn read(&self, source: &str) -> Result<std::borrow::Cow<'_, [u8]>, Error> {
+        let missing = || Error::invalid_input(format!("maya: missing companion {source:?}"));
+        if let Ok(uri) = data_binary_asset::normalize_uri("maya", source) {
+            if let Some(bytes) = self.relative.get(&uri) {
+                return Ok(std::borrow::Cow::Borrowed(bytes));
+            }
+            let root = self.root.ok_or_else(missing)?;
+            let root = root.canonicalize().map_err(|_| missing())?;
+            let file = root.join(uri).canonicalize().map_err(|_| missing())?;
+            if !file.starts_with(&root) {
+                return Err(Error::invalid_input(format!(
+                    "maya: companion {source:?} points outside the asset directory"
+                )));
+            }
+            std::fs::read(file)
+                .map(std::borrow::Cow::Owned)
+                .map_err(|_| missing())
+        } else {
+            let path = Path::new(source);
+            let windows_drive = source
+                .as_bytes()
+                .get(1..3)
+                .is_some_and(|p| p[0] == b':' && matches!(p[1], b'/' | b'\\'));
+            if !(path.is_absolute() || windows_drive || source.starts_with("\\\\")) {
+                return Err(missing());
+            }
+            self.explicit
+                .get(source)
+                .map(|bytes| std::borrow::Cow::Borrowed(bytes.as_slice()))
+                .ok_or_else(missing)
+        }
+    }
+}
+
+fn attach_base_texture(
+    doc: &mut MeshDocument,
+    slot: u16,
+    texture: &MayaNode,
+    resources: &Resources<'_>,
+    cache: &mut BTreeMap<String, u16>,
+) -> Result<(), Error> {
+    let path = texture.file_uri.as_deref().ok_or_else(|| {
+        Error::invalid_input(format!(
+            "maya: file node {:?} has no texture path",
+            texture.name
+        ))
+    })?;
+    let key = data_binary_asset::normalize_uri("maya", path).unwrap_or_else(|_| path.to_owned());
+    let id = if let Some(id) = cache.get(&key) {
+        *id
+    } else {
+        let input = resources.read(path)?;
+        let bitmap = crate::decode_texture(path, &input)?;
+        let png = data_binary_png::encode_png(bitmap.width, bitmap.height, &bitmap.rgba)
+            .map_err(|error| Error::invalid_input(format!("maya: {path}: {error}")))?;
+        let id = doc.add_texture(&key, "image/png", png)?;
+        cache.insert(key, id);
+        id
+    };
+    doc.assign_texture(slot, Some(id))
+}
+
+fn project_surface(
+    doc: &mut MeshDocument,
+    surface: MayaDiffuseSurface<'_>,
+    resources: &Resources<'_>,
+    cache: &mut BTreeMap<String, u16>,
+    strict: bool,
+    warnings: &mut Vec<String>,
+) -> Result<u16, Error> {
+    let slot = doc.add_material(
+        &format!("{} [maya:{}]", surface.shader.name, surface.group),
+        "#bcbcbc",
+    )?;
+    let [r, g, b] = surface.factor;
+    doc.set_material_base_factor(slot, Some([r, g, b, 1.0]))?;
+    if let Some(source) = surface.texture {
+        if let Err(error) = attach_base_texture(doc, slot, source, resources, cache) {
+            if strict {
+                return Err(error);
+            }
+            warnings.push(format!("maya: {}: {}", surface.shader.name, error.message));
+        }
+    }
+    Ok(slot)
+}
+
 pub(crate) fn assemble(
     source: &MayaDocument,
+    resources: &BTreeMap<String, Vec<u8>>,
+    root: Option<&Path>,
     strict: bool,
     warnings: &mut Vec<String>,
 ) -> Result<(MeshDocument, ImportReport), Error> {
@@ -91,6 +208,8 @@ pub(crate) fn assemble(
         }
     }
     let mut slots = BTreeMap::new();
+    let resources = Resources::new(resources, root)?;
+    let mut images = BTreeMap::new();
     let scale = source.millimetres;
     let basis = if source.z_up {
         Affine3 {
@@ -148,22 +267,39 @@ pub(crate) fn assemble(
         let mut mesh = Mesh::new();
         let ids: Vec<_> = cage.vertices.iter().map(|v| mesh.add_vertex(*v)).collect();
         let mut uv = Vec::new();
-        let mat = if o.material_refs.len() == 1 {
-            let slot = o.material_refs[0];
-            if let Some(s) = slots.get(&slot) {
-                Some(*s)
+        let mat = match source.diffuse_surface(o) {
+            Ok(Some(surface)) => Some(if let Some(&slot) = slots.get(&surface.group) {
+                slot
             } else {
-                let label = source
-                    .nodes
-                    .get(slot as usize)
-                    .map(|n| n.name.as_str())
-                    .unwrap_or("material");
-                let s = doc.add_material(&format!("{label} [maya:{slot}]"), "#bcbcbc")?;
-                slots.insert(slot, s);
-                Some(s)
+                let slot =
+                    project_surface(&mut doc, surface, &resources, &mut images, strict, warnings)?;
+                slots.insert(surface.group, slot);
+                slot
+            }),
+            Err(reason) => {
+                let message = format!("maya: {} surface omitted: {reason}", o.name);
+                if strict {
+                    return Err(Error::unsupported(message));
+                }
+                warnings.push(message);
+                None
             }
-        } else {
-            None
+            Ok(None) if o.material_refs.len() == 1 => {
+                let slot = o.material_refs[0];
+                if let Some(s) = slots.get(&slot) {
+                    Some(*s)
+                } else {
+                    let label = source
+                        .nodes
+                        .get(slot as usize)
+                        .map(|n| n.name.as_str())
+                        .unwrap_or("material");
+                    let s = doc.add_material(&format!("{label} [maya:{slot}]"), "#bcbcbc")?;
+                    slots.insert(slot, s);
+                    Some(s)
+                }
+            }
+            Ok(None) => None,
         };
         for (i, face) in cage.faces.iter().enumerate() {
             let face: Vec<_> = face.iter().map(|&v| ids[v as usize]).collect();
@@ -221,7 +357,7 @@ pub(crate) fn assemble(
         faces,
         uv_corners,
         joints: 0,
-        textures: 0,
+        textures: doc.textures().len(),
         animations: 0,
         warnings: warnings.clone(),
     };

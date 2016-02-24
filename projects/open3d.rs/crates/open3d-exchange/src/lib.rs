@@ -1913,6 +1913,50 @@ setAttr ".fc[0]" -type "polyFaces" f 3 0 -2 2;
     }
 
     #[test]
+    fn maya_ascii_diffuse_follows_the_exact_whole_mesh_binding() {
+        let source = r#"//Maya ASCII 2023 scene
+createNode mesh -n "surface";
+setAttr ".vt[0:2]" -type "float3" 0 0 0 1 0 0 0 1 0;
+setAttr ".ed[0:2]" 0 1 0 2 1 0 2 0 0;
+setAttr ".fc[0]" -type "polyFaces" f 3 0 -2 2;
+createNode shadingEngine -n "faceSG";
+createNode phong -n "facePhong";
+setAttr ".dc" 0.5;
+setAttr ".c" -type "float3" 0.1 0.2 0.3;
+createNode file -n "faceFile";
+setAttr ".ftn" -type "string" "X:/original/paint/face.png";
+connectAttr "surface.iog[0]" "faceSG.dsm[0]";
+connectAttr "facePhong.oc" "faceSG.ss";
+connectAttr "faceFile.oc" "facePhong.c";
+"#;
+        let resources = BTreeMap::from([("X:/original/paint/face.png".to_owned(), pmx_png_stub())]);
+        let read = |text: &str, resources: &BTreeMap<String, Vec<u8>>, strict| {
+            import_asset_with_strictness(AssetFormat::MayaAscii, text.as_bytes(), resources, strict, None)
+        };
+        let imported = read(source, &resources, true).unwrap();
+        assert_eq!((imported.report.objects, imported.report.faces, imported.report.textures), (1, 1, 1));
+        let doc = media_mesh::MeshDocument::from_json(&imported.document).unwrap();
+        let mesh = &doc.definitions()[0].mesh;
+        let face = mesh.faces().next().unwrap();
+        let material = &doc.materials()[usize::from(face.material)];
+        assert_eq!(material.linear_base_color(), [0.5, 0.5, 0.5, 1.]);
+        assert_eq!(material.texture, Some(0));
+
+        let basename = BTreeMap::from([("face.png".to_owned(), pmx_png_stub())]);
+        let missing = read(source, &basename, true).err().unwrap();
+        assert!(missing.message.contains("X:/original/paint/face.png"));
+        let preview = read(source, &basename, false).unwrap();
+        assert_eq!(preview.report.textures, 0);
+        assert!(preview.report.warnings.iter().any(|w| w.contains("missing companion")));
+
+        let component = source.replace("surface.iog[0]", "surface.iog[0].og[2]");
+        let preview = read(&component, &resources, false).unwrap();
+        assert_eq!((preview.report.faces, preview.report.textures), (1, 0));
+        assert!(preview.report.warnings.iter().any(|w| w.contains("component or nonzero-instance")));
+        assert!(read(&component, &resources, true).is_err());
+    }
+
+    #[test]
     fn scene_dispatch_does_not_panic_on_foreign_bytes() {
         let bytes = vec![0u8; 16];
         for format in [AssetFormat::Max, AssetFormat::C4d, AssetFormat::MayaBinary] {

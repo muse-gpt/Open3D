@@ -156,7 +156,7 @@ pub fn import_scene(
     bytes: &[u8],
     strict: bool,
     resources: &BTreeMap<String, Vec<u8>>,
-    _root: Option<&Path>,
+    root: Option<&Path>,
     asset_entry: Option<&str>,
 ) -> Result<(MeshDocument, media_mesh::ImportReport, SceneReport), Error> {
     let mode = if strict {
@@ -217,7 +217,7 @@ pub fn import_scene(
             }
             let mut warnings: Vec<_> = losses.iter().map(loss_line).collect();
             let existing = warnings.len();
-            let (mesh, imported) = crate::maya::assemble(&doc, strict, &mut warnings)?;
+            let (mesh, imported) = crate::maya::assemble(&doc, resources, root, strict, &mut warnings)?;
             losses.extend(
                 warnings
                     .into_iter()
