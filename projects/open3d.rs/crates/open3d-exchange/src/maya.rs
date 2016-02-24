@@ -230,8 +230,8 @@ pub(crate) fn assemble(
         .iter()
         .filter(|n| n.kind == "mesh" && !n.intermediate)
     {
-        let cage = if let Some(m) = o.mesh.as_ref() {
-            m
+        let cage_node = if o.mesh.is_some() {
+            o
         } else {
             let mut alternatives = source
                 .nodes
@@ -239,7 +239,7 @@ pub(crate) fn assemble(
                 .filter(|n| {
                     n.kind == "mesh" && n.intermediate && n.parent.is_some() && n.parent == o.parent
                 })
-                .filter_map(|n| n.mesh.as_ref());
+                .filter(|n| n.mesh.is_some());
             let Some(first) = alternatives.next() else {
                 missing += 1;
                 continue;
@@ -256,6 +256,7 @@ pub(crate) fn assemble(
             warnings.push(format!("maya: {} uses its unique intermediate authoring cage; deformation history not evaluated",o.name));
             first
         };
+        let cage = cage_node.mesh.as_ref().expect("filtered for saved mesh");
         let (w, visible) = match world(o, &names, &mut saved, &mut BTreeSet::new()) {
             Ok(value) => value,
             Err(e) if !strict => {
@@ -267,39 +268,64 @@ pub(crate) fn assemble(
         let mut mesh = Mesh::new();
         let ids: Vec<_> = cage.vertices.iter().map(|v| mesh.add_vertex(*v)).collect();
         let mut uv = Vec::new();
-        let mat = match source.diffuse_surface(o) {
-            Ok(Some(surface)) => Some(if let Some(&slot) = slots.get(&surface.group) {
-                slot
-            } else {
-                let slot =
-                    project_surface(&mut doc, surface, &resources, &mut images, strict, warnings)?;
-                slots.insert(surface.group, slot);
-                slot
-            }),
+        let groups = match source.face_shading_groups(o, cage_node) {
+            Ok(groups) => groups,
             Err(reason) => {
                 let message = format!("maya: {} surface omitted: {reason}", o.name);
                 if strict {
                     return Err(Error::unsupported(message));
                 }
                 warnings.push(message);
-                None
+                vec![None; cage.faces.len()]
             }
-            Ok(None) if o.material_refs.len() == 1 => {
-                let slot = o.material_refs[0];
-                if let Some(s) = slots.get(&slot) {
-                    Some(*s)
-                } else {
-                    let label = source
-                        .nodes
-                        .get(slot as usize)
-                        .map(|n| n.name.as_str())
-                        .unwrap_or("material");
-                    let s = doc.add_material(&format!("{label} [maya:{slot}]"), "#bcbcbc")?;
-                    slots.insert(slot, s);
-                    Some(s)
+        };
+        let mut group_slots = BTreeMap::new();
+        for group in groups.iter().flatten().copied().collect::<BTreeSet<_>>() {
+            let slot = if let Some(&slot) = slots.get(&group) {
+                slot
+            } else {
+                match source.diffuse_surface(group) {
+                    Ok(surface) => {
+                        let slot = project_surface(
+                            &mut doc,
+                            surface,
+                            &resources,
+                            &mut images,
+                            strict,
+                            warnings,
+                        )?;
+                        slots.insert(group, slot);
+                        slot
+                    }
+                    Err(reason) => {
+                        let message =
+                            format!("maya: {} shading group {group} omitted: {reason}", o.name);
+                        if strict {
+                            return Err(Error::unsupported(message));
+                        }
+                        warnings.push(message);
+                        continue;
+                    }
                 }
+            };
+            group_slots.insert(group, slot);
+        }
+        let legacy_slot = if o.material_refs.len() == 1 && groups.iter().all(Option::is_none) {
+            let raw_slot = o.material_refs[0];
+            if let Some(&slot) = slots.get(&raw_slot) {
+                Some(slot)
+            } else {
+                let label = source
+                    .nodes
+                    .get(raw_slot as usize)
+                    .map(|n| n.name.as_str())
+                    .unwrap_or("material");
+                let slot = doc.add_material(&format!("{label} [maya:{raw_slot}]"), "#bcbcbc")?;
+                slots.insert(raw_slot, slot);
+                Some(slot)
             }
-            Ok(None) => None,
+        } else {
+            None
         };
         for (i, face) in cage.faces.iter().enumerate() {
             let face: Vec<_> = face.iter().map(|&v| ids[v as usize]).collect();
@@ -311,7 +337,10 @@ pub(crate) fn assemble(
                 continue;
             }
             let f = mesh.add_face(&face)?;
-            if let Some(m) = mat {
+            if let Some(m) = groups[i]
+                .and_then(|group| group_slots.get(&group).copied())
+                .or(legacy_slot)
+            {
                 mesh.set_material(f, m)?;
             }
             if let Some(coordinates) = cage.uvs.get(i) {

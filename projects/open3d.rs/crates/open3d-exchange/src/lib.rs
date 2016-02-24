@@ -1952,7 +1952,7 @@ connectAttr "faceFile.oc" "facePhong.c";
         let component = source.replace("surface.iog[0]", "surface.iog[0].og[2]");
         let preview = read(&component, &resources, false).unwrap();
         assert_eq!((preview.report.faces, preview.report.textures), (1, 0));
-        assert!(preview.report.warnings.iter().any(|w| w.contains("component or nonzero-instance")));
+        assert!(preview.report.warnings.iter().any(|w| w.contains("missing or ambiguous mesh object-group identity")));
         assert!(read(&component, &resources, true).is_err());
     }
 
