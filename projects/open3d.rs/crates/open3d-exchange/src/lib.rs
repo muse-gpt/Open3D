@@ -14,6 +14,7 @@ mod fbx_motion;
 mod fbx_skin;
 mod max;
 mod maya;
+mod maya_skin;
 mod pmd;
 mod pmx;
 mod scene;
@@ -1954,6 +1955,78 @@ connectAttr "faceFile.oc" "facePhong.c";
         assert_eq!((preview.report.faces, preview.report.textures), (1, 0));
         assert!(preview.report.warnings.iter().any(|w| w.contains("missing or ambiguous mesh object-group identity")));
         assert!(read(&component, &resources, true).is_err());
+    }
+
+    #[test]
+    fn maya_ascii_binds_shared_joints_across_parts_and_isolates_bad_cages() {
+        let part = |parent_t: &str, cage: &str, skin: &str, drawn: &str, extra: &str, w0: &str| format!(
+            "createNode transform -n \"{parent_t}\";\n\
+             createNode mesh -n \"{cage}\" -p \"{parent_t}\";\nsetAttr \".io\" yes;\n\
+             setAttr \".vt[0:2]\" -type \"float3\" 0 0 0 1 0 0 0 1 0;\n\
+             setAttr \".ed[0:2]\" 0 1 0 2 1 0 2 0 0;\n\
+             setAttr \".fc[0]\" -type \"polyFaces\" f 3 0 -2 2;\n\
+             createNode skinCluster -n \"{skin}\";\n{extra}\
+             setAttr \".gm\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1;\n\
+             setAttr \".pm[0]\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 -10 0 1;\n\
+             setAttr \".pm[1]\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 -20 0 1;\n\
+             setAttr \".wl[0:2].w\" {w0};\n\
+             createNode mesh -n \"{drawn}\" -p \"{parent_t}\";\n\
+             connectAttr \"{cage}.o\" \"{skin}.ip[0].ig\";\n\
+             connectAttr \"{skin}.og[0]\" \"{drawn}.i\";\n\
+             connectAttr \"ja.wm\" \"{skin}.ma[0]\";\n\
+             connectAttr \"jb.wm\" \"{skin}.ma[1]\";\n"
+        );
+        let source = format!(
+            "//Maya ASCII 2023 scene\n\
+             createNode joint -n \"ja\";\n\
+             setAttr \".bps\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 10 0 1;\n\
+             createNode joint -n \"jb\" -p \"ja\";\n\
+             setAttr \".bps\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 20 0 1;\n"
+        ) + &part("t1", "cage1", "skinA", "drawn1", "setAttr \".skm\" -1;\n", "1 0 1 2 0 0.5 1 0.5 1 1 1")
+            + &part("t2", "cage2", "skinB", "drawn2", "", "2 0 0.25 1 0.75 1 0 1 1 1 1");
+
+        let read = |text: &str, strict: bool| {
+            import_asset_with_strictness(AssetFormat::MayaAscii, text.as_bytes(), &BTreeMap::new(), strict, None)
+        };
+        let imported = read(&source, true).expect("both parts bind in strict mode");
+        assert_eq!((imported.report.objects, imported.report.joints), (2, 2));
+        let doc = media_mesh::MeshDocument::from_json(&imported.document).unwrap();
+        let records = doc.skeleton_records();
+        let ja = records.iter().position(|j| j.name == "ja").unwrap() as u32;
+        let jb = records.iter().position(|j| j.name == "jb").unwrap() as u32;
+        assert_eq!(records[jb as usize].head, [0., 200., 0.]);
+        for def in doc.definitions() {
+            let weights = doc.weights(def.id);
+            assert_eq!(weights.len(), 3);
+        }
+        let d1 = doc.definitions().iter().find(|d| d.name.starts_with("drawn1 ")).unwrap();
+        let w1 = doc.weights(d1.id);
+        assert_eq!(w1[0].influences[0].joint, ja);
+        assert_eq!(w1[2].influences[0].joint, jb);
+
+        let split_at = source.find("createNode skinCluster -n \"skinB\";").unwrap();
+        let split_at = split_at + source[split_at..].find("setAttr \".gm\"").unwrap();
+        let mut gm_bad = source.clone().into_bytes();
+        let target = b"setAttr \".gm\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1;";
+        let repl = b"setAttr \".gm\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 5 0 0 1;";
+        gm_bad.splice(split_at..split_at + target.len(), repl.iter().copied());
+        let gm_bad = String::from_utf8(gm_bad).unwrap();
+        let soft = read(&gm_bad, false).expect("soft keeps valid part");
+        assert_eq!(soft.report.objects, 2);
+        let sdoc = media_mesh::MeshDocument::from_json(&soft.document).unwrap();
+        let s_d1 = sdoc.definitions().iter().find(|d| d.name.starts_with("drawn1 ")).unwrap();
+        let s_d2 = sdoc.definitions().iter().find(|d| d.name.starts_with("drawn2 ")).unwrap();
+        assert!(!sdoc.weights(s_d1.id).is_empty());
+        assert!(sdoc.weights(s_d2.id).is_empty());
+        assert!(soft.report.warnings.iter().any(|w| w.contains("geometry bind matrix disagrees")));
+        assert!(read(&gm_bad, true).is_err());
+
+        let nonlinear = source.replace(
+            "createNode skinCluster -n \"skinA\";\nsetAttr \".skm\" -1;",
+            "createNode skinCluster -n \"skinA\";\nsetAttr \".skm\" 1;",
+        );
+        assert!(read(&nonlinear, false).is_ok());
+        assert!(read(&nonlinear, true).is_err());
     }
 
     #[test]

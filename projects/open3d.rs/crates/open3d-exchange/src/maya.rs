@@ -5,7 +5,7 @@ use media_types::Error;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-fn parent<'a>(
+pub(crate) fn parent<'a>(
     o: &MayaNode,
     names: &BTreeMap<String, Option<&'a MayaNode>>,
 ) -> Option<&'a MayaNode> {
@@ -35,12 +35,7 @@ fn world(
             o.parent, o.name
         )));
     }
-    let tr = o.transform.clone().unwrap_or_default();
-    let local = Affine3::translate(tr.translation.unwrap_or([0.; 3]))
-        .then(&Affine3::from_quat(Quat::from_euler_xyz(
-            tr.rotation.unwrap_or([0.; 3]),
-        )))
-        .then(&Affine3::scale(tr.scale.unwrap_or([1.; 3])));
+    let local = local(o);
     let (p, v) = parent(o, names)
         .map(|n| world(n, names, saved, active))
         .transpose()?
@@ -49,6 +44,15 @@ fn world(
     active.remove(&o.index);
     saved.insert(o.index, a);
     Ok(a)
+}
+
+pub(crate) fn local(o: &MayaNode) -> Affine3 {
+    let tr = o.transform.clone().unwrap_or_default();
+    Affine3::translate(tr.translation.unwrap_or([0.; 3]))
+        .then(&Affine3::from_quat(Quat::from_euler_xyz(
+            tr.rotation.unwrap_or([0.; 3]),
+        )))
+        .then(&Affine3::scale(tr.scale.unwrap_or([1.; 3])))
 }
 
 /// Companion keys already come from the host. An absolute source path can only
@@ -225,6 +229,8 @@ pub(crate) fn assemble(
     let mut saved = BTreeMap::new();
     let mut skipped = 0;
     let mut missing = 0;
+    let mut rig = crate::maya_skin::Rig::default();
+    let mut pending_weights = Vec::new();
     for o in source
         .nodes
         .iter()
@@ -248,12 +254,6 @@ pub(crate) fn assemble(
                 missing += 1;
                 continue;
             }
-            if strict {
-                return Err(Error::unsupported(
-                    "maya: evaluated shape requires construction history",
-                ));
-            }
-            warnings.push(format!("maya: {} uses its unique intermediate authoring cage; deformation history not evaluated",o.name));
             first
         };
         let cage = cage_node.mesh.as_ref().expect("filtered for saved mesh");
@@ -264,6 +264,28 @@ pub(crate) fn assemble(
                 continue;
             }
             Err(e) => return Err(e),
+        };
+        let skin = match source.linear_binding(o, cage_node) {
+            Ok(Some(skin)) => {
+                let name = skin.cluster.name.clone();
+                rig.bind_part(source, &names, skin, w)
+                    .map(Some)
+                    .map_err(|reason| format!("{name}: {reason}"))
+            }
+            Ok(None) if o.index == cage_node.index => Ok(None),
+            Ok(None) => Err("intermediate cage has no supported skin binding".into()),
+            Err(reason) => Err(reason.into()),
+        };
+        let weights = match skin {
+            Ok(weights) => weights,
+            Err(reason) => {
+                let message = format!("maya: {} kept as static cage: {reason}", o.name);
+                if strict {
+                    return Err(Error::unsupported(message));
+                }
+                warnings.push(message);
+                None
+            }
         };
         let mut mesh = Mesh::new();
         let ids: Vec<_> = cage.vertices.iter().map(|v| mesh.add_vertex(*v)).collect();
@@ -362,6 +384,9 @@ pub(crate) fn assemble(
         uv_corners += uv.len();
         let label = format!("{} [maya:{}]", o.name, o.index);
         let d = doc.add_definition(&label, mesh)?;
+        if let Some(weights) = weights {
+            pending_weights.push((d, weights));
+        }
         let id = doc.add_object(&label, d, basis.then(&w))?;
         if !visible {
             doc.set_object_visible(id, false)?;
@@ -378,6 +403,13 @@ pub(crate) fn assemble(
     if faces == 0 {
         return Err(Error::invalid_input("maya: no placed polygon geometry"));
     }
+    let joints = rig.records(source, basis).map_err(Error::unsupported)?;
+    if !joints.is_empty() {
+        doc.set_skeleton(&joints)?;
+        for (definition, weights) in pending_weights {
+            doc.set_weights(definition, weights)?;
+        }
+    }
     let out = ImportReport {
         definitions: doc.definitions().len(),
         objects: doc.objects().len(),
@@ -385,7 +417,7 @@ pub(crate) fn assemble(
         vertices,
         faces,
         uv_corners,
-        joints: 0,
+        joints: joints.len(),
         textures: doc.textures().len(),
         animations: 0,
         warnings: warnings.clone(),

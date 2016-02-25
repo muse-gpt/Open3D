@@ -989,7 +989,7 @@ fn run_modeling_neutral(document: &mut MeshDocument, command: &ModelingCommand) 
             let options = media_mesh::AutoWeightOptions {
                 bias: *bias,
                 power: *power,
-                max_influences: max_influences.map(|value| value as usize).unwrap_or(media_mesh::MAX_INFLUENCES),
+                max_influences: max_influences.map(|value| value as usize).unwrap_or(media_mesh::MAX_AUTO_INFLUENCES),
                 threshold: threshold.unwrap_or(0.0),
                 max_distance: *max_distance,
                 locked: locked.iter().flatten().map(|id| media_mesh::VertexId(*id)).collect(),

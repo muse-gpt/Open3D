@@ -211,7 +211,11 @@ pub fn import_scene(
             for section in &doc.losses.unevaluated {
                 losses.push(CompanionLoss {
                     code: format!("maya.unevaluated.{}", section.name),
-                    message: section.reason.clone(),
+                    message: if section.name == "skeleton" {
+                        "Supported linear bind frames are imported; Maya control rigs and IK are not evaluated".into()
+                    } else {
+                        section.reason.clone()
+                    },
                     soft: true,
                 });
             }
