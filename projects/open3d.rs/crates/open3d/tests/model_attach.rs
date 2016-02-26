@@ -215,7 +215,7 @@ fn invalid_attachments_are_refused_whole_and_keep_the_old_revision() {
     let error = project
         .apply(
             &[
-                Command::Modeling(ModelingCommand::MaterialUpdate { slot: 0, color: "#ff0000".into() }),
+                Command::Modeling(ModelingCommand::MaterialUpdate { slot: 0, color: Some("#ff0000".into()), metallic_factor: None, roughness_factor: None, normal_scale: None }),
                 Command::Modeling(ModelingCommand::AttachModel {
                     child: "plate".into(),
                     host: "host".into(),

@@ -509,3 +509,108 @@ test('VRM 0.x drives its mesh instances and reports an incomplete legacy express
     assert.deepEqual(stored.materialPoses[0].baseColor, [0, 1, 0, 1]);
     assert.deepEqual(Project.open(saved).evaluate({ clip: { name: 'VRM:Blink', frame: 0 } }).objects, state.objects);
 });
+
+const materialPngHex = (document) => {
+    const image = document.render({
+        camera: { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 40 } },
+        width: 32,
+        height: 32,
+        passes: ['material'],
+        shade,
+    });
+    return Buffer.from(image.png('material')).toString('hex');
+};
+
+test('GLB scalar metallic and roughness factors reach the slot, shading and exported glTF', async () => {
+    const baseColor = [0.6, 0.4, 0.3, 1];
+    const noFactors = await importMutated(templateQuad(), (json) => {
+        json.materials[0].pbrMetallicRoughness.baseColorFactor = baseColor;
+        delete json.materials[0].pbrMetallicRoughness.metallicFactor;
+        delete json.materials[0].pbrMetallicRoughness.roughnessFactor;
+    });
+    const noFactorsDoc = noFactors.project.current();
+    assert.equal(JSON.parse(noFactorsDoc.text).materials.at(-1).metallicFactor, undefined);
+    const unitFactorsMapped = await importMutated(templateQuad({ texture: onePixelPng([255, 128, 128, 255]) }), (json) => {
+        json.materials[0].pbrMetallicRoughness = {
+            baseColorFactor: baseColor,
+            metallicRoughnessTexture: { index: 0 },
+        };
+        json.materials[0].normalTexture = { index: 0, scale: 1 };
+    });
+    const unitFactorsBoth = await importMutated(templateQuad({ texture: onePixelPng([255, 128, 128, 255]) }), (json) => {
+        json.materials[0].pbrMetallicRoughness = {
+            baseColorFactor: baseColor,
+            metallicRoughnessTexture: { index: 0 },
+            metallicFactor: 1,
+            roughnessFactor: 1,
+        };
+        json.materials[0].normalTexture = { index: 0, scale: 1 };
+    });
+    assert.equal(
+        materialPngHex(unitFactorsBoth.project.current()),
+        materialPngHex(unitFactorsMapped.project.current()),
+        'factors of 1.0 multiply texture G/B and normal scale unchanged',
+    );
+    const shinyMetal = await importMutated(templateQuad(), (json) => {
+        json.materials[0].pbrMetallicRoughness.baseColorFactor = baseColor;
+        json.materials[0].pbrMetallicRoughness.metallicFactor = 0.8;
+        json.materials[0].pbrMetallicRoughness.roughnessFactor = 0.15;
+    });
+    const doc = shinyMetal.project.current();
+    const slot = JSON.parse(doc.text).materials.at(-1);
+    assert.ok(Math.abs(slot.metallicFactor - 0.8) < 1e-6, `metallicFactor stored (${slot.metallicFactor})`);
+    assert.ok(Math.abs(slot.roughnessFactor - 0.15) < 1e-6, `roughnessFactor stored (${slot.roughnessFactor})`);
+    assert.notEqual(materialPngHex(doc), materialPngHex(noFactorsDoc), 'scalar metallic darkens diffuse and adds highlight without an MR texture');
+
+    const exported = parseGlb(doc.exportGlb()).json;
+    const exportedMat = exported.materials.find((m) => m.pbrMetallicRoughness && Math.abs(m.pbrMetallicRoughness.metallicFactor - 0.8) < 1e-6);
+    assert.ok(exportedMat, 'GLB export preserves metallicFactor instead of forcing 0');
+    assert.ok(Math.abs(exportedMat.pbrMetallicRoughness.roughnessFactor - 0.15) < 1e-6, 'GLB export preserves roughnessFactor instead of forcing 0.9');
+    const reimported = await importAsset({ format: 'glb', source: doc.exportGlb() });
+    const reimportedMats = JSON.parse(reimported.project.current().text).materials;
+    assert.ok(reimportedMats.some((m) => Math.abs((m.metallicFactor ?? -1) - 0.8) < 1e-6));
+});
+
+test('GLB metallicRoughnessTexture multiplies scalar factors and normalTexture.scale scales perturbation', async () => {
+    // MR texel: roughness G=0.5, metallic B=0.5. Effective metallic is texel.b * metallicFactor.
+    const mrFull = await importMutated(templateQuad({ texture: onePixelPng([255, 128, 128, 255]) }), (json) => {
+        json.materials[0].pbrMetallicRoughness = {
+            baseColorFactor: [0.5, 0.5, 0.5, 1],
+            metallicRoughnessTexture: { index: 0 },
+            metallicFactor: 1,
+            roughnessFactor: 1,
+        };
+        json.materials[0].normalTexture = { index: 0, scale: 0 };
+    });
+    const mrZeroMetal = await importMutated(templateQuad({ texture: onePixelPng([255, 128, 128, 255]) }), (json) => {
+        json.materials[0].pbrMetallicRoughness = {
+            baseColorFactor: [0.5, 0.5, 0.5, 1],
+            metallicRoughnessTexture: { index: 0 },
+            metallicFactor: 0,
+            roughnessFactor: 1,
+        };
+        json.materials[0].normalTexture = { index: 0, scale: 0 };
+    });
+    assert.notEqual(
+        materialPngHex(mrFull.project.current()),
+        materialPngHex(mrZeroMetal.project.current()),
+        'MR map B channel is multiplied by metallicFactor (0 kills specular metallic response, 1 keeps half)',
+    );
+
+    const normalPng = onePixelPng([250, 128, 200, 255]);
+    const plain = await importMutated(templateQuad({ texture: normalPng }), (json) => {
+        delete json.materials[0].pbrMetallicRoughness.baseColorTexture;
+    });
+    const scaleZero = await importMutated(templateQuad({ texture: normalPng }), (json) => {
+        delete json.materials[0].pbrMetallicRoughness.baseColorTexture;
+        json.materials[0].normalTexture = { index: 0, scale: 0 };
+    });
+    const scaleFull = await importMutated(templateQuad({ texture: normalPng }), (json) => {
+        delete json.materials[0].pbrMetallicRoughness.baseColorTexture;
+        json.materials[0].normalTexture = { index: 0, scale: 1 };
+    });
+    assert.equal(materialPngHex(scaleZero.project.current()), materialPngHex(plain.project.current()), 'normalTexture.scale=0 produces an unperturbed normal');
+    assert.notEqual(materialPngHex(scaleFull.project.current()), materialPngHex(scaleZero.project.current()), 'normalTexture.scale=1 perturbs the normal');
+    const exportedNormal = parseGlb(scaleZero.project.current().exportGlb()).json;
+    assert.equal(exportedNormal.materials[0].normalTexture.scale, 0, 'GLB export preserves normalTexture.scale=0');
+});

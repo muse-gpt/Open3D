@@ -28,7 +28,7 @@ fn a_cross_domain_failure_leaves_revision_snapshot_and_history_untouched() {
     let error = project
         .apply(
             &[
-                Command::Modeling(ModelingCommand::MaterialUpdate { slot: 1, color: "#ff0000".into() }),
+                Command::Modeling(ModelingCommand::MaterialUpdate { slot: 1, color: Some("#ff0000".into()), metallic_factor: None, roughness_factor: None, normal_scale: None }),
                 Command::Audio(AudioCommand::AudioClipMove { track: "missing".into(), clip: "clip".into(), start_frame: 0 }),
             ],
             Some(1),
@@ -49,7 +49,7 @@ fn a_cross_domain_failure_leaves_revision_snapshot_and_history_untouched() {
 
     // The original base is still accepted for a legal retry.
     let retried = project
-        .apply(&[Command::Modeling(ModelingCommand::MaterialUpdate { slot: 1, color: "#ff0000".into() })], Some(1))
+        .apply(&[Command::Modeling(ModelingCommand::MaterialUpdate { slot: 1, color: Some("#ff0000".into()), metallic_factor: None, roughness_factor: None, normal_scale: None })], Some(1))
         .expect("the original base retries");
     assert_eq!(retried.revision, 2);
     assert_eq!(project.summary().expect("summary").materials[1].color, "#ff0000");

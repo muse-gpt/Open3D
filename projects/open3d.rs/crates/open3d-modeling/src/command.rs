@@ -444,12 +444,18 @@ pub enum ModelingCommand {
         /// Base colour string.
         color: String,
     },
-    /// Updates one existing material slot's base colour.
+    /// Updates one existing material slot's base colour and PBR scalar factors.
     MaterialUpdate {
         /// Slot index.
         slot: u16,
-        /// New base colour string.
-        color: String,
+        /// New base colour string; `None` keeps the current colour.
+        color: Option<String>,
+        /// Scalar metallic factor in `[0, 1]`; `None` keeps the current factor.
+        metallic_factor: Option<f32>,
+        /// Scalar roughness factor in `[0, 1]`; `None` keeps the current factor.
+        roughness_factor: Option<f32>,
+        /// Tangent-space normal map XY strength; `None` keeps the current strength.
+        normal_scale: Option<f32>,
     },
     /// Embeds a texture.
     TextureAdd {

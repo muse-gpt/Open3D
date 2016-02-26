@@ -43,7 +43,7 @@ fn place_at(name: &str, definition: u32, translation: [f32; 3]) -> Command {
 }
 
 fn color(slot: u16, hex: &str) -> Command {
-    modeling(ModelingCommand::MaterialUpdate { slot, color: hex.to_owned() })
+    modeling(ModelingCommand::MaterialUpdate { slot, color: Some(hex.to_owned()), metallic_factor: None, roughness_factor: None, normal_scale: None })
 }
 
 /// A twenty-millimetre square filling the frame, with one quad and optional atlas.

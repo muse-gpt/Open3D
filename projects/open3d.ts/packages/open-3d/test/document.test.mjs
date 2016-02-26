@@ -892,6 +892,33 @@ test('a normal map and a metallic-roughness map reach the material pass', () => 
     }
 });
 
+test('material-update patches PBR factors atomically and validates ranges', () => {
+    const base = crate();
+    const doc = base.edit([{ kind: 'add-material', name: 'metal', color: '#808080' }]).document;
+    const original = JSON.parse(doc.text).materials[1];
+    assert.equal(original.metallicFactor, undefined);
+
+    const patched = doc.edit([{ kind: 'material-update', slot: 1, metallicFactor: 0.7, roughnessFactor: 0.25, normalScale: 0.5 }]);
+    const after = JSON.parse(patched.document.text).materials[1];
+    assert.ok(Math.abs(after.metallicFactor - 0.7) < 1e-6);
+    assert.ok(Math.abs(after.roughnessFactor - 0.25) < 1e-6);
+    assert.ok(Math.abs(after.normalScale - 0.5) < 1e-6);
+    assert.equal(after.color, '#808080', 'PBR-only update keeps the slot colour');
+    assert.equal(patched.results[0].color, '#808080');
+    assert.equal(patched.document.revision, doc.revision + 1, 'PBR-only batch advances revision');
+
+    const partial = patched.document.edit([{ kind: 'material-update', slot: 1, roughnessFactor: 0.6 }]);
+    const afterPartial = JSON.parse(partial.document.text).materials[1];
+    assert.ok(Math.abs(afterPartial.metallicFactor - 0.7) < 1e-6, 'omitted metallicFactor keeps previous value');
+    assert.ok(Math.abs(afterPartial.roughnessFactor - 0.6) < 1e-6);
+    assert.ok(Math.abs(afterPartial.normalScale - 0.5) < 1e-6);
+
+    assert.throws(() => partial.document.edit([{ kind: 'material-update', slot: 1, color: '#ff0000', metallicFactor: 2 }]), /metallic|invalid/i);
+    const still = JSON.parse(partial.document.text).materials[1];
+    assert.equal(still.color, '#808080', 'failed colour+PBR batch leaves colour untouched');
+    assert.ok(Math.abs(still.roughnessFactor - 0.6) < 1e-6);
+});
+
 test('a bones pass draws a declared bone through the body', () => {
     const document = crate();
     const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 2000 } };

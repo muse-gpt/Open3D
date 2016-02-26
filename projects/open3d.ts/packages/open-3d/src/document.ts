@@ -403,8 +403,14 @@ export type Command =
           readonly kind: 'material-update';
           /** Existing material slot index. */
           readonly slot: number;
-          /** New base colour. */
-          readonly color: string;
+          /** New base colour; omit to keep the current colour. */
+          readonly color?: string;
+          /** Scalar metallic factor in `[0, 1]` multiplying any metallic-roughness map and driving specular; omit to keep. */
+          readonly metallicFactor?: number;
+          /** Scalar roughness factor in `[0, 1]` multiplying any metallic-roughness map and driving specular; omit to keep. */
+          readonly roughnessFactor?: number;
+          /** Tangent-space normal map XY strength; omit to keep. */
+          readonly normalScale?: number;
       }
     | {
           readonly kind: 'skeleton-set';

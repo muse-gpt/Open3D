@@ -1180,7 +1180,13 @@ enum CommandDto {
     Mirror { definition: u32, axis: String, tolerance: Option<f32> },
     Weld { definition: u32, tolerance: f32 },
     AddMaterial { name: String, color: String },
-    MaterialUpdate { slot: u16, color: String },
+    MaterialUpdate {
+        slot: u16,
+        color: Option<String>,
+        metallic_factor: Option<f32>,
+        roughness_factor: Option<f32>,
+        normal_scale: Option<f32>,
+    },
     SkeletonSet { joints: Vec<JointRecordDto> },
     SkeletonClear,
     TextureAdd { name: String, media_type: Option<String>, data: String },
@@ -1775,7 +1781,9 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand, String> {
         }
         CommandDto::Weld { definition, tolerance } => CoreCommand::Modeling(ModelingCommand::Weld { definition, tolerance }),
         CommandDto::AddMaterial { name, color } => CoreCommand::Modeling(ModelingCommand::AddMaterial { name, color }),
-        CommandDto::MaterialUpdate { slot, color } => CoreCommand::Modeling(ModelingCommand::MaterialUpdate { slot, color }),
+        CommandDto::MaterialUpdate { slot, color, metallic_factor, roughness_factor, normal_scale } => {
+            CoreCommand::Modeling(ModelingCommand::MaterialUpdate { slot, color, metallic_factor, roughness_factor, normal_scale })
+        }
         CommandDto::SkeletonSet { joints } => CoreCommand::Animation(AnimationCommand::SkeletonSet {
             joints: joints.into_iter().map(joint_record_into_core).collect::<Result<Vec<_>, String>>()?,
         }),

@@ -730,10 +730,24 @@ fn run_modeling_neutral(document: &mut MeshDocument, command: &ModelingCommand) 
             let slot = document.add_material(name, color)?;
             Ok(ModelingResult::AddMaterial(MaterialResult { slot, name: name.clone(), color: color.clone() }))
         }
-        ModelingCommand::MaterialUpdate { slot, color } => {
-            document.update_material(*slot, color)?;
-            let name = document.materials().get(*slot as usize).map_or_else(String::new, |material| material.name.clone());
-            Ok(ModelingResult::MaterialUpdate(MaterialResult { slot: *slot, name, color: color.clone() }))
+        ModelingCommand::MaterialUpdate { slot, color, metallic_factor, roughness_factor, normal_scale } => {
+            let (old_metallic, old_roughness, old_normal) = match document.materials().get(usize::from(*slot)) {
+                Some(existing) => (existing.metallic_factor, existing.roughness_factor, existing.normal_scale),
+                None => (None, None, None),
+            };
+            document.set_material_pbr_factors(
+                *slot,
+                (*metallic_factor).or(old_metallic),
+                (*roughness_factor).or(old_roughness),
+                (*normal_scale).or(old_normal),
+            )?;
+            if let Some(color) = color {
+                document.update_material(*slot, color)?;
+            }
+            let entry = document.materials().get(usize::from(*slot));
+            let name = entry.map_or_else(String::new, |material| material.name.clone());
+            let color = entry.map_or_else(String::new, |material| material.color.clone());
+            Ok(ModelingResult::MaterialUpdate(MaterialResult { slot: *slot, name, color }))
         }
         ModelingCommand::TextureAdd { name, media_type, data } => {
             let bytes = media_mesh::base64::decode(data)
@@ -1268,7 +1282,7 @@ mod tests {
             ModelingResult::AddMaterial(result) => result.slot,
             other => panic!("unexpected result {other:?}"),
         };
-        let updated = run(&added.document, &[ModelingCommand::MaterialUpdate { slot, color: "#336699".into() }]);
+        let updated = run(&added.document, &[ModelingCommand::MaterialUpdate { slot, color: Some("#336699".into()), metallic_factor: None, roughness_factor: None, normal_scale: None }]);
         match &updated.results[0] {
             ModelingResult::MaterialUpdate(result) => {
                 assert_eq!(result.slot, slot);
@@ -1280,7 +1294,7 @@ mod tests {
         let summary = summary_typed(&updated.document).expect("summary");
         assert_eq!(summary.counts.materials, 2, "updating keeps the existing slot");
         assert!(summary.materials.iter().any(|material| material.name == "brass" && material.color == "#336699"));
-        let refused = try_apply(&updated.document, &[ModelingCommand::MaterialUpdate { slot: 9, color: "#112233".into() }], None);
+        let refused = try_apply(&updated.document, &[ModelingCommand::MaterialUpdate { slot: 9, color: Some("#112233".into()), metallic_factor: None, roughness_factor: None, normal_scale: None }], None);
         assert!(refused.is_err(), "an unknown slot is refused");
     }
 
