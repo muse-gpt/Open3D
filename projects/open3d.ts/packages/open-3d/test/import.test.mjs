@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 
-import { Project, importAsset, importVmdMotion, importVpdPose } from '../dist/index.js';
+import { Project, importAsset, importBvhMotion, importVmdMotion, importVpdPose } from '../dist/index.js';
 
 test('Maya ASCII imports a placed mesh through the public API and survives reopening', async () => {
     const source = new TextEncoder().encode([
@@ -338,6 +338,89 @@ test('VMD publishes one undoable motion and samples fractional source frames aft
     assert.deepEqual(at(12.5, 24).objects, state.objects);
     project.undo();
     assert.deepEqual(project.current().summary().clips, []);
+});
+
+const sampleBvh = () => Buffer.from([
+    'HIERARCHY',
+    'ROOT center',
+    '{',
+    '    OFFSET 0 0 0',
+    '    CHANNELS 6 Xposition Yposition Zposition Yrotation Xrotation Zrotation',
+    '    JOINT extra',
+    '    {',
+    '        OFFSET 10 0 0',
+    '        CHANNELS 3 Xrotation Yrotation Zrotation',
+    '        End Site',
+    '        {',
+    '            OFFSET 5 0 0',
+    '        }',
+    '    }',
+    '}',
+    'MOTION',
+    'Frames: 3',
+    'Frame Time: 0.25',
+    '0 100 0 0 0 0   0 0 0',
+    '4 110 0 0 90 0   0 0 90',
+    '0 120 -6 0 0 180   0 0 0',
+    '',
+].join('\n'));
+
+test('BVH motion imports through the public API with scaled root offsets and survives reopening', async () => {
+    const { project } = await importAsset({
+        format: 'pmx', source: encodePmx({ rigged: true }), resources: { 'tex/a.png': checkerPng() },
+    });
+    const before = project.revision;
+    const result = importBvhMotion(project, sampleBvh(), { name: 'BvhWalk', positionScale: 2 });
+    assert.equal(project.revision, before + 1);
+    assert.equal(result.frameCount, 3);
+    assert.ok(Math.abs(result.sourceFps - 4) < 1e-5);
+    assert.deepEqual(result.unboundJoints, ['extra']);
+    assert.ok(result.warnings.length >= 1);
+    assert.equal(result.clip.length, Math.ceil((3 * 0.25) * 30));
+
+    assert.throws(() => importBvhMotion(project, sampleBvh(), { name: 'BvhWalk' }), /already exists/);
+    assert.equal(project.revision, before + 1);
+
+    const reopened = Project.open(Buffer.from(project.save()).toString('utf8'));
+    const at = (frame) => reopened.evaluate({ clip: { name: 'BvhWalk', frame, fps: result.sourceFps } });
+    const h0 = at(0).joints.find((j) => j.name === 'center').head;
+    const h1 = at(1).joints.find((j) => j.name === 'center').head;
+    const delta = h1.map((v, i) => v - h0[i]);
+    assert.ok(Math.hypot(...delta.map((v, i) => v - [8, 20, 0][i])) < 0.05, `root delta ${delta}`);
+
+    project.undo();
+    assert.equal(project.current().summary().clips.length, 0);
+    project.redo();
+    assert.equal(project.current().summary().clips.length, 1);
+    const afterRedo = Project.open(Buffer.from(project.save()).toString('utf8')).evaluate({ clip: { name: 'BvhWalk', frame: 1, fps: result.sourceFps } });
+    const redoHead = afterRedo.joints.find((j) => j.name === 'center').head;
+    assert.ok(Math.hypot(...redoHead.map((v, i) => v - h1[i])) < 1e-4);
+});
+
+test('BVH motion rejects bad maps, scales and strict warnings without touching the project', async () => {
+    const { project } = await importAsset({
+        format: 'pmx', source: encodePmx({ rigged: true }), resources: { 'tex/a.png': checkerPng() },
+    });
+    const revision = project.revision;
+    for (const positionScale of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 1e6]) {
+        assert.throws(() => importBvhMotion(project, sampleBvh(), { name: 'Bad', positionScale }), /positionScale/);
+    }
+    assert.throws(() => importBvhMotion(project, sampleBvh(), { name: 'Bad', jointMap: {} }), /jointMap is empty/);
+    assert.throws(() => importBvhMotion(project, sampleBvh(), { name: 'Bad', jointMap: { missing: 'center' } }), /unknown BVH joint/);
+    assert.throws(() => importBvhMotion(project, sampleBvh(), { name: 'Bad', jointMap: { center: 'missingBone' } }), /unknown target joint/);
+    assert.throws(
+        () => importBvhMotion(project, sampleBvh(), { name: 'Bad', jointMap: { center: 'center', extra: 'center' } }),
+        /more than one BVH joint/,
+    );
+    assert.throws(() => importBvhMotion(project, sampleBvh(), { name: 'Bad', strict: true }), /unbound/);
+    assert.throws(() => importBvhMotion(project, sampleBvh(), { name: 'Bad', jointMap: { center: 'center' }, strict: true }), /unbound/);
+    assert.throws(() => importBvhMotion(project, Buffer.from('not bvh'), { name: 'Bad' }), /BVH|invalid/i);
+    assert.equal(project.revision, revision);
+    assert.deepEqual(project.current().summary().clips, []);
+
+    const mapped = importBvhMotion(project, sampleBvh(), { name: 'MappedOnly', jointMap: { center: 'center' } });
+    assert.equal(mapped.unboundJoints.length, 1);
+    assert.equal(project.current().summary().clips.length, 1);
 });
 
 function crc32(bytes) {

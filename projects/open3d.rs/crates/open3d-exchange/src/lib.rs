@@ -8,6 +8,7 @@
 
 mod common;
 mod blend;
+mod bvh;
 mod companion;
 mod fbx;
 mod fbx_motion;
@@ -35,6 +36,7 @@ pub use companion::{
 pub use scene::{SceneFormat, SceneReport};
 pub use companion::{prepare_vmd_clip, prepare_vpd_clip};
 pub use fbx_motion::prepare_fbx_clip;
+pub use bvh::{PreparedBvhMotion, prepare_bvh_clip_json, prepare_bvh_motion};
 
 /// Decodes the opaque native motion payload of a clip from a host command.
 pub fn decode_fbx_motion(json: &str) -> Result<media_mesh::FbxMotion, Error> {

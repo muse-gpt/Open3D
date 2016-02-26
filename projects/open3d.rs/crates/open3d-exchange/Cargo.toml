@@ -13,6 +13,7 @@ open3d-types = { path = "../open3d-types" }
 open3d-document = { path = "../open3d-document" }
 open3d-modeling = { path = "../open3d-modeling" }
 open3d-animation = { path = "../open3d-animation" }
+data-text-bvh = { workspace = true }
 geometry = { workspace = true }
 media-mesh = { workspace = true }
 media-skeletal-animation = { workspace = true }

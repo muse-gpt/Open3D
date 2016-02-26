@@ -3734,6 +3734,27 @@ fn doc_prepare_vrma_clip(target: String, bytes: Bytes, name: String, take: u32, 
     open3d::exchange::prepare_vrma_clip_json(&target, &bytes.0, &name, take as usize, strict).map_err(native_error)
 }
 
+/// Prepares a BVH motion retargeted onto the target's skeleton.
+#[function(js_name = "docPrepareBvhClip")]
+fn doc_prepare_bvh_clip(
+    target: String,
+    bytes: Bytes,
+    name: String,
+    joint_map: Option<String>,
+    position_scale: Option<f64>,
+    strict: bool,
+) -> Result<String> {
+    open3d::exchange::prepare_bvh_clip_json(
+        &target,
+        &bytes.0,
+        &name,
+        joint_map.as_deref(),
+        position_scale,
+        strict,
+    )
+    .map_err(native_error)
+}
+
 /// Prepares a native FBX action for its imported target rig.
 #[function(js_name = "docPrepareFbxClip")]
 fn doc_prepare_fbx_clip(target: String, model: Bytes, action: Bytes, name: String, stack: Option<String>) -> Result<String> {
@@ -5970,6 +5991,7 @@ register_module![
     doc_prepare_vpd_clip,
     doc_prepare_vmd_clip,
     doc_prepare_vrma_clip,
+    doc_prepare_bvh_clip,
     doc_prepare_fbx_clip,
     audio_state,
     audio_mix,

@@ -444,6 +444,53 @@ export function importVrmaMotion(
     return { clip, warnings: result.warnings };
 }
 
+/** BVH action retargeted onto an existing project's skeleton. */
+export interface BvhMotionResult {
+    readonly clip: Clip;
+    readonly warnings: readonly string[];
+    readonly unboundJoints: readonly string[];
+    readonly frameCount: number;
+    readonly sourceFps: number;
+}
+
+/**
+ * Binds a BVH action onto an existing project skeleton in Rust.
+ *
+ * Rotation channels compose in their exact `CHANNELS` order into BVH world
+ * rotations and apply as world-space deltas over each mapped target joint's
+ * rest world orientation. Omit `jointMap` to match joint names exactly, or pass
+ * a non-empty `{ bvhJoint: targetJoint }` map for cross-naming binding (e.g. Daz
+ * `hip`/`lThigh` onto FBX `Hips`/`LeftUpperLeg`). Only the root's position
+ * channels are retargeted, offset from source frame 0 and scaled by
+ * `positionScale` (auto-estimated from root rest height when omitted). Non-strict
+ * mode records unbound joints and skipped non-root positions in `warnings` and
+ * `unboundJoints`; `strict` rejects them.
+ */
+export function importBvhMotion(
+    project: Project,
+    source: Uint8Array | ArrayBuffer,
+    options: { readonly name: string; readonly jointMap?: Readonly<Record<string, string>>; readonly positionScale?: number; readonly strict?: boolean },
+): BvhMotionResult {
+    if (options.positionScale !== undefined && (!Number.isFinite(options.positionScale) || options.positionScale <= 0)) {
+        throw new Error('invalid_input: BVH positionScale must be a finite positive number');
+    }
+    const base = project.revision;
+    const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
+    const jointMapJson = options.jointMap === undefined ? undefined : JSON.stringify(options.jointMap);
+    const snapshot = Buffer.from(project.save()).toString('utf8');
+    const result = JSON.parse(native.docPrepareBvhClip(snapshot, bytes, options.name, jointMapJson, options.positionScale, options.strict ?? false));
+    const { timedMotion, ...record } = result.clip;
+    const clip: Clip = { ...record, tracks: [], timedMotionJson: JSON.stringify(timedMotion) };
+    project.edit([{ kind: 'clip-add', clip }], { base });
+    return {
+        clip,
+        warnings: result.warnings,
+        unboundJoints: result.unboundJoints,
+        frameCount: result.frameCount,
+        sourceFps: result.sourceFps,
+    };
+}
+
 /** Binds an original FBX action to the rig imported from its model FBX. */
 export function importFbxMotion(
     project: Project,
