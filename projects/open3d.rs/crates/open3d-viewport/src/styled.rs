@@ -53,6 +53,9 @@ struct ResolvedMap<'a> {
 /// Per-slot resolved styles and maps shared by every pass.
 struct SlotRender<'a> {
     style: MaterialStyle,
+    roughness_factor: Option<f32>,
+    metallic_factor: Option<f32>,
+    normal_scale: f32,
     base: Option<ResolvedMap<'a>>,
     normal: Option<ResolvedMap<'a>>,
     metallic_roughness: Option<ResolvedMap<'a>>,
@@ -118,6 +121,9 @@ impl<'a> Scene<'a> {
                 };
                 SlotRender {
                     style,
+                    roughness_factor: slot.roughness_factor,
+                    metallic_factor: slot.metallic_factor,
+                    normal_scale: slot.normal_scale.unwrap_or(1.0),
                     base: resolve(TextureUsageStyle::Base),
                     normal: resolve(TextureUsageStyle::Normal),
                     metallic_roughness: resolve(TextureUsageStyle::MetallicRoughness),
@@ -446,8 +452,8 @@ fn surface_sample(
             let along_v = cross3(normal, along_u);
             let tilted = add3(
                 add3(
-                    scale3(along_u, texel[0] / 255.0 * 2.0 - 1.0),
-                    scale3(along_v, texel[1] / 255.0 * 2.0 - 1.0),
+                    scale3(along_u, (texel[0] / 255.0 * 2.0 - 1.0) * slot.normal_scale),
+                    scale3(along_v, (texel[1] / 255.0 * 2.0 - 1.0) * slot.normal_scale),
                 ),
                 scale3(normal, texel[2] / 255.0 * 2.0 - 1.0),
             );
@@ -467,18 +473,24 @@ fn surface_sample(
     if let (Some(uv), Some(map)) = (uv, slot.metallic_roughness.as_ref())
         && let Some(texel) = sample_bitmap(map.bitmap, &map.binding, uv)
     {
-        roughness = Some((texel[1] / 255.0).clamp(0.04, 1.0));
-        metallic = Some((texel[2] / 255.0).clamp(0.0, 1.0));
+        roughness = Some((texel[1] / 255.0 * slot.roughness_factor.unwrap_or(1.0)).clamp(0.04, 1.0));
+        metallic = Some((texel[2] / 255.0 * slot.metallic_factor.unwrap_or(1.0)).clamp(0.0, 1.0));
     }
     if let (Some(uv), Some(map)) = (uv, slot.roughness.as_ref())
         && let Some(texel) = sample_bitmap(map.bitmap, &map.binding, uv)
     {
-        roughness = Some(channel_value(texel, map.binding.channel, 'r').clamp(0.04, 1.0));
+        roughness = Some((channel_value(texel, map.binding.channel, 'r') * slot.roughness_factor.unwrap_or(1.0)).clamp(0.04, 1.0));
     }
     if let (Some(uv), Some(map)) = (uv, slot.metallic.as_ref())
         && let Some(texel) = sample_bitmap(map.bitmap, &map.binding, uv)
     {
-        metallic = Some(channel_value(texel, map.binding.channel, 'r'));
+        metallic = Some((channel_value(texel, map.binding.channel, 'r') * slot.metallic_factor.unwrap_or(1.0)).clamp(0.0, 1.0));
+    }
+    if roughness.is_none() && let Some(factor) = slot.roughness_factor {
+        roughness = Some(factor.clamp(0.04, 1.0));
+    }
+    if metallic.is_none() && let Some(factor) = slot.metallic_factor {
+        metallic = Some(factor.clamp(0.0, 1.0));
     }
     let mut protect = 0.0;
     if let (Some(uv), Some(map)) = (uv, slot.face_protect.as_ref())
@@ -612,8 +624,8 @@ fn shade_material(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &Slo
     let intensity = scene.ambient + (1.0 - scene.ambient) * facing;
     let mut rgb = [sample.base[0] * intensity, sample.base[1] * intensity, sample.base[2] * intensity];
     let metallic = sample.metallic.unwrap_or(0.0);
-    let roughness = sample.roughness;
-    if let Some(roughness) = roughness {
+    if sample.roughness.is_some() || slot.metallic_factor.is_some() || slot.roughness_factor.is_some() {
+        let roughness = sample.roughness.unwrap_or(1.0).clamp(0.04, 1.0);
         let shininess = (2.0 / roughness.powi(4) - 2.0).clamp(1.0, 2048.0);
         let specular = dot3(normal, scene.half).max(0.0).powf(shininess);
         for axis in 0..3 {
@@ -889,6 +901,9 @@ pub(crate) fn render_passes(
     let mut images = BTreeMap::new();
     let empty_slot: SlotRender<'_> = SlotRender {
         style: MaterialStyle::default(),
+        roughness_factor: None,
+        metallic_factor: None,
+        normal_scale: 1.0,
         base: None,
         normal: None,
         metallic_roughness: None,

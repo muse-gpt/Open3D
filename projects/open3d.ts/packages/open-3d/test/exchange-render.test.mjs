@@ -600,17 +600,33 @@ test('GLB metallicRoughnessTexture multiplies scalar factors and normalTexture.s
     const normalPng = onePixelPng([250, 128, 200, 255]);
     const plain = await importMutated(templateQuad({ texture: normalPng }), (json) => {
         delete json.materials[0].pbrMetallicRoughness.baseColorTexture;
+        json.materials[0].pbrMetallicRoughness.metallicFactor = 0.6;
+        json.materials[0].pbrMetallicRoughness.roughnessFactor = 0.35;
     });
     const scaleZero = await importMutated(templateQuad({ texture: normalPng }), (json) => {
         delete json.materials[0].pbrMetallicRoughness.baseColorTexture;
+        json.materials[0].pbrMetallicRoughness.metallicFactor = 0.6;
+        json.materials[0].pbrMetallicRoughness.roughnessFactor = 0.35;
         json.materials[0].normalTexture = { index: 0, scale: 0 };
     });
     const scaleFull = await importMutated(templateQuad({ texture: normalPng }), (json) => {
         delete json.materials[0].pbrMetallicRoughness.baseColorTexture;
+        json.materials[0].pbrMetallicRoughness.metallicFactor = 0.6;
+        json.materials[0].pbrMetallicRoughness.roughnessFactor = 0.35;
         json.materials[0].normalTexture = { index: 0, scale: 1 };
     });
-    assert.equal(materialPngHex(scaleZero.project.current()), materialPngHex(plain.project.current()), 'normalTexture.scale=0 produces an unperturbed normal');
-    assert.notEqual(materialPngHex(scaleFull.project.current()), materialPngHex(scaleZero.project.current()), 'normalTexture.scale=1 perturbs the normal');
+    const normalShadePngHex = (document) => {
+        const image = document.render({
+            camera: { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 40 } },
+            width: 32,
+            height: 32,
+            passes: ['material'],
+            shade: { ambient: 0.35, light: [0.75, 0.05, 0.66], background: [3, 5, 7] },
+        });
+        return Buffer.from(image.png('material')).toString('hex');
+    };
+    assert.equal(normalShadePngHex(scaleZero.project.current()), normalShadePngHex(plain.project.current()), 'normalTexture.scale=0 produces an unperturbed normal');
+    assert.notEqual(normalShadePngHex(scaleFull.project.current()), normalShadePngHex(scaleZero.project.current()), 'normalTexture.scale=1 perturbs the normal');
     const exportedNormal = parseGlb(scaleZero.project.current().exportGlb()).json;
     assert.equal(exportedNormal.materials[0].normalTexture.scale, 0, 'GLB export preserves normalTexture.scale=0');
 });
