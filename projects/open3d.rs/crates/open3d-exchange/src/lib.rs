@@ -9,6 +9,7 @@
 mod common;
 mod blend;
 mod bvh;
+mod collada;
 mod companion;
 mod fbx;
 mod fbx_motion;
@@ -115,6 +116,8 @@ pub enum AssetFormat {
     Max,
     /// Cinema 4D binary candidate, diagnostic only.
     C4d,
+    /// COLLADA `.dae` XML scene, static, linear-blend skin and morph import.
+    Collada,
 }
 
 impl AssetFormat {
@@ -138,8 +141,9 @@ impl AssetFormat {
             "unitypackage" => Ok(Self::UnityPackage),
             "max" => Ok(Self::Max),
             "c4d" => Ok(Self::C4d),
+            "dae" | "collada" => Ok(Self::Collada),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max` or `c4d`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d` or `dae`"
             ))),
         }
     }
@@ -282,6 +286,10 @@ pub fn import_asset_with_entry(
             let document = media_mesh::MeshDocument::new();
             let report = media_mesh::ImportReport::default();
             (document, report, None, None, Some(companion), None)
+        }
+        AssetFormat::Collada => {
+            let (document, report) = collada::import_collada_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
         }
         AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
             let scene_format = match format {
@@ -550,8 +558,8 @@ mod tests {
         assert_eq!(summary.counts.objects, 1);
         assert_eq!(summary.materials[1].name, "brass");
         assert_eq!(summary.previews[0].uv_corners, 4);
-        let error = AssetFormat::parse("dae").expect_err("an unknown format is refused");
-        assert!(error.message.contains("dae"), "{}", error.message);
+        let error = AssetFormat::parse("x3d").expect_err("an unknown format is refused");
+        assert!(error.message.contains("x3d"), "{}", error.message);
     }
 
     #[test]
@@ -1629,7 +1637,8 @@ Connections: {
 
     #[test]
     fn unknown_format_error_lists_the_i4_formats() {
-        let error = AssetFormat::parse("dae").expect_err("an unknown format is refused");
+        let error = AssetFormat::parse("x3d").expect_err("an unknown format is refused");
+        assert!(error.message.contains("dae"), "{}", error.message);
         assert!(error.message.contains("gltf"), "{}", error.message);
         assert!(error.message.contains("stl"), "{}", error.message);
         assert!(error.message.contains("mqo"), "{}", error.message);
@@ -1861,6 +1870,7 @@ Connections: {
             ("unitypackage", AssetFormat::UnityPackage),
             ("max", AssetFormat::Max),
             ("c4d", AssetFormat::C4d),
+            ("dae", AssetFormat::Collada),
         ] {
             assert_eq!(AssetFormat::parse(label).expect(label), expected);
         }

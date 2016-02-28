@@ -213,10 +213,34 @@ test('an external GLB image resolves by URI and a missing resource names its pat
 });
 
 test('an unsupported import request is refused with a stable code', async () => {
-    await assert.rejects(() => importAsset({ format: 'dae', source: new Uint8Array() }), /invalid_input/);
+    await assert.rejects(() => importAsset({ format: 'x3d', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();
     controller.abort();
     await assert.rejects(() => importAsset({ format: 'obj', source: new TextEncoder().encode(obj), signal: controller.signal }), /cancelled/);
+});
+
+test('COLLADA .dae imports Z_UP geometry in millimetres through the public API', async () => {
+    const dae = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">',
+        '<asset><unit meter="0.01"/><up_axis>Z_UP</up_axis></asset>',
+        '<library_geometries><geometry id="tri" name="tri"><mesh>',
+        '<source id="pos"><float_array id="pos-arr" count="9">0 0 0 100 0 0 0 100 0</float_array>',
+        '<technique_common><accessor source="#pos-arr" count="3" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>',
+        '<vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>',
+        '<triangles count="1"><input semantic="VERTEX" source="#verts" offset="0"/><p>0 1 2</p></triangles>',
+        '</mesh></geometry></library_geometries>',
+        '<library_visual_scenes><visual_scene id="scene"><node id="n" name="n"><instance_geometry url="#tri"/></node></visual_scene></library_visual_scenes>',
+        '<scene><instance_visual_scene url="#scene"/></scene>',
+        '</COLLADA>',
+    ].join('');
+    for (const format of ['dae']) {
+        const { report } = await importAsset({ format, source: new TextEncoder().encode(dae) });
+        assert.equal(report.definitions, 1);
+        assert.equal(report.objects, 1);
+        assert.equal(report.faces, 1);
+        assert.equal(report.vertices, 3);
+    }
 });
 
 // ---------- PMX fixture writer (tiny numeric bytes, no reference asset) ----------
