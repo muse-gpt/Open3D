@@ -939,6 +939,7 @@ export interface NativeBinding {
     docPrepareVpdClip(document: string, bytes: Uint8Array, name: string): string;
     docPrepareVrmaClip(document: string, bytes: Uint8Array, name: string, take: number, strict: boolean): string;
     docPrepareBvhClip(document: string, bytes: Uint8Array, name: string, jointMap?: string, positionScale?: number, strict?: boolean): string;
+    docPrepareMayaSourceClip(document: string, bytes: Uint8Array, name: string, optionsJson?: string): string;
     docPrepareVmdClip(document: string, bytes: Uint8Array, name: string): string;
     docPrepareFbxClip(document: string, model: Uint8Array, action: Uint8Array, name: string, stack?: string): string;
     docImportAsset(

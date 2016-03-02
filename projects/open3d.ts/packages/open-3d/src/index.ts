@@ -157,8 +157,8 @@ export type {
     CompanionBindingSummary,
     CompanionConflict,
 } from './import.js';
-export { importAsset, importFbxMotion, importVmdMotion, importVpdPose, importVrmaMotion, importBvhMotion } from './import.js';
-export type { VrmaMotionResult, BvhMotionResult } from './import.js';
+export { importAsset, importFbxMotion, importVmdMotion, importVpdPose, importVrmaMotion, importBvhMotion, importMayaSourceMotion } from './import.js';
+export type { VrmaMotionResult, BvhMotionResult, MayaSourceMotionOptions, MayaSourceMotionResult } from './import.js';
 export type {
     Clip,
     ClipCurve,

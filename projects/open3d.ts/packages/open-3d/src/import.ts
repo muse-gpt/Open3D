@@ -491,6 +491,82 @@ export function importBvhMotion(
     };
 }
 
+/** Options for binding a Maya source scene's evaluated rotation graph onto an existing project skeleton. */
+export interface MayaSourceMotionOptions {
+    readonly name: string;
+    readonly jointMap?: Readonly<Record<string, string>>;
+    readonly startFrame?: number;
+    readonly endFrame?: number;
+    readonly step?: number;
+    readonly strict?: boolean;
+}
+
+/** Maya source-scene motion bound as a `TimedMotion` clip, plus evaluation diagnostics. */
+export interface MayaSourceMotionResult {
+    readonly clip: Clip;
+    readonly warnings: readonly string[];
+    readonly unboundJoints: readonly string[];
+    readonly frameCount: number;
+    readonly sourceFps: number;
+    readonly startFrame: number;
+    readonly endFrame: number;
+    readonly cycles: readonly string[];
+    readonly unsupported: readonly string[];
+}
+
+/**
+ * Binds source Maya `.ma` `animCurve` channels, constraints and NURBS point
+ * queries onto an existing project skeleton in Rust.
+ *
+ * Curves and the dependency graph are evaluated natively per frame; source world
+ * rotations are converted into local pose rotations on the target skeleton and
+ * stored in a `TimedMotion` clip. Omit `jointMap` to match source node names to
+ * target joint names exactly, or pass a `{ mayaNode: targetJoint }` map. Only
+ * rotations are retargeted (`translations` is left empty); bone/root translation
+ * channels such as pelvis bob or root travel are not driven. `strict` rejects
+ * unbound joints, dependency cycles and unsupported evaluations; non-strict mode
+ * reports them in `warnings`, `unboundJoints`, `cycles` and `unsupported`.
+ */
+export function importMayaSourceMotion(
+    project: Project,
+    source: Uint8Array | ArrayBuffer,
+    options: MayaSourceMotionOptions,
+): MayaSourceMotionResult {
+    for (const key of ['startFrame', 'endFrame', 'step'] as const) {
+        const value = options[key];
+        if (value !== undefined && !Number.isFinite(value)) {
+            throw new Error(`invalid_input: Maya source motion ${key} must be finite`);
+        }
+    }
+    if (options.step !== undefined && options.step <= 0) {
+        throw new Error('invalid_input: Maya source motion step must be positive');
+    }
+    const base = project.revision;
+    const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
+    const optionsJson: Record<string, unknown> = {};
+    if (options.jointMap !== undefined) optionsJson.jointMap = options.jointMap;
+    if (options.startFrame !== undefined) optionsJson.startFrame = options.startFrame;
+    if (options.endFrame !== undefined) optionsJson.endFrame = options.endFrame;
+    if (options.step !== undefined) optionsJson.step = options.step;
+    optionsJson.strict = options.strict ?? false;
+    const snapshot = Buffer.from(project.save()).toString('utf8');
+    const result = JSON.parse(native.docPrepareMayaSourceClip(snapshot, bytes, options.name, JSON.stringify(optionsJson)));
+    const { timedMotion, ...record } = result.clip;
+    const clip: Clip = { ...record, tracks: [], timedMotionJson: JSON.stringify(timedMotion) };
+    project.edit([{ kind: 'clip-add', clip }], { base });
+    return {
+        clip,
+        warnings: result.warnings,
+        unboundJoints: result.unboundJoints,
+        frameCount: result.frameCount,
+        sourceFps: result.sourceFps,
+        startFrame: result.startFrame,
+        endFrame: result.endFrame,
+        cycles: result.cycles,
+        unsupported: result.unsupported,
+    };
+}
+
 /** Binds an original FBX action to the rig imported from its model FBX. */
 export function importFbxMotion(
     project: Project,

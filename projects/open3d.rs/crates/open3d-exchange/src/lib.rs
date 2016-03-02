@@ -16,6 +16,7 @@ mod fbx_motion;
 mod fbx_skin;
 mod max;
 mod maya;
+mod maya_anim;
 mod maya_skin;
 mod pmd;
 mod pmx;
@@ -38,6 +39,7 @@ pub use scene::{SceneFormat, SceneReport};
 pub use companion::{prepare_vmd_clip, prepare_vpd_clip};
 pub use fbx_motion::prepare_fbx_clip;
 pub use bvh::{PreparedBvhMotion, prepare_bvh_clip_json, prepare_bvh_motion};
+pub use maya_anim::{MayaSourceClipOptions, PreparedMayaSourceMotion, prepare_maya_source_clip_json, prepare_maya_source_motion};
 
 /// Decodes the opaque native motion payload of a clip from a host command.
 pub fn decode_fbx_motion(json: &str) -> Result<media_mesh::FbxMotion, Error> {

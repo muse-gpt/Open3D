@@ -3763,6 +3763,17 @@ fn doc_prepare_bvh_clip(
     .map_err(native_error)
 }
 
+/// Prepares a Maya source-scene evaluated motion bound to the target's skeleton.
+#[function(js_name = "docPrepareMayaSourceClip")]
+fn doc_prepare_maya_source_clip(
+    target: String,
+    bytes: Bytes,
+    name: String,
+    options_json: Option<String>,
+) -> Result<String> {
+    open3d::exchange::prepare_maya_source_clip_json(&target, &bytes.0, &name, options_json.as_deref()).map_err(native_error)
+}
+
 /// Prepares a native FBX action for its imported target rig.
 #[function(js_name = "docPrepareFbxClip")]
 fn doc_prepare_fbx_clip(target: String, model: Bytes, action: Bytes, name: String, stack: Option<String>) -> Result<String> {
@@ -6000,6 +6011,7 @@ register_module![
     doc_prepare_vmd_clip,
     doc_prepare_vrma_clip,
     doc_prepare_bvh_clip,
+    doc_prepare_maya_source_clip,
     doc_prepare_fbx_clip,
     audio_state,
     audio_mix,

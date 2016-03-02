@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 
-import { Project, importAsset, importBvhMotion, importVmdMotion, importVpdPose } from '../dist/index.js';
+import { Project, importAsset, importBvhMotion, importMayaSourceMotion, importVmdMotion, importVpdPose } from '../dist/index.js';
 
 test('Maya ASCII imports a placed mesh through the public API and survives reopening', async () => {
     const source = new TextEncoder().encode([
@@ -627,4 +627,79 @@ test('PMX rejects foreign magic and truncated input', async () => {
     await assert.rejects(() => importAsset({ format: 'pmx', source: Buffer.from('NOTPMX bytes', 'ascii') }), /invalid_input/);
     await assert.rejects(() => importAsset({ format: 'pmx', source: bytes.subarray(0, 4) }), /invalid_input/);
     await assert.rejects(() => importAsset({ format: 'pmx', source: bytes.subarray(0, Math.floor(bytes.length / 2)) }), /invalid_input/);
+});
+
+const skinnedMayaMotionSource = new TextEncoder().encode([
+    "//Maya ASCII 2023 scene",
+    "currentUnit -l centimeter -a degree -t film;",
+    "createNode joint -n \"ja\";",
+    "setAttr \".bps\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 10 0 1;",
+    "createNode joint -n \"jb\" -p \"ja\";",
+    "setAttr \".bps\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 20 0 1;",
+    "createNode transform -n \"t1\";",
+    "createNode mesh -n \"cage1\" -p \"t1\";",
+    "setAttr \".io\" yes;",
+    "setAttr \".vt[0:2]\" -type \"float3\" 0 0 0 1 0 0 0 1 0;",
+    "setAttr \".ed[0:2]\" 0 1 0 2 1 0 2 0 0;",
+    "setAttr \".fc[0]\" -type \"polyFaces\" f 3 0 -2 2;",
+    "createNode skinCluster -n \"skinA\";",
+    "setAttr \".skm\" -1;",
+    "setAttr \".gm\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1;",
+    "setAttr \".pm[0]\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 -10 0 1;",
+    "setAttr \".pm[1]\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 -20 0 1;",
+    "setAttr \".wl[0:2].w\" 1 0 1 2 0 0.5 1 0.5 1 1 1;",
+    "createNode mesh -n \"drawn1\" -p \"t1\";",
+    "connectAttr \"cage1.o\" \"skinA.ip[0].ig\";",
+    "connectAttr \"skinA.og[0]\" \"drawn1.i\";",
+    "connectAttr \"ja.wm\" \"skinA.ma[0]\";",
+    "connectAttr \"jb.wm\" \"skinA.ma[1]\";",
+    "createNode animCurveTA -n \"jaRz\";",
+    "setAttr \".tan\" 2;",
+    "setAttr -s 3 \".ktv\" 0 0 10 90 20 0;",
+    "connectAttr \"jaRz.o\" \"ja.rz\";",
+    "createNode animCurveTA -n \"jbRx\";",
+    "setAttr \".tan\" 2;",
+    "setAttr -s 2 \".ktv\" 0 0 20 -60;",
+    "connectAttr \"jbRx.o\" \"jb.rx\";",
+].join('\n'));
+
+test('Maya source motion binds animCurve channels through the public API and survives reopen', async () => {
+    const { project } = await importAsset({ format: 'ma', source: skinnedMayaMotionSource });
+    const rev0 = project.revision;
+    assert.throws(() => importMayaSourceMotion(project, skinnedMayaMotionSource, { name: 'BadStep', step: 0 }), /step/);
+    assert.throws(() => importMayaSourceMotion(project, skinnedMayaMotionSource, { name: 'StrictPartial', jointMap: { ja: 'ja' }, strict: true }), /unbound/);
+    assert.throws(() => importMayaSourceMotion(project, skinnedMayaMotionSource, { name: 'BadTarget', jointMap: { ja: 'ghost' } }), /unknown target joint/);
+    assert.equal(project.revision, rev0);
+
+    const prepared = importMayaSourceMotion(project, skinnedMayaMotionSource, { name: 'SourceMotion' });
+    assert.equal(prepared.frameCount, 21);
+    assert.equal(prepared.sourceFps, 24);
+    assert.deepEqual([...prepared.unboundJoints], []);
+    assert.deepEqual([...prepared.cycles], []);
+    assert.deepEqual([...prepared.unsupported], []);
+    assert.throws(() => importMayaSourceMotion(project, skinnedMayaMotionSource, { name: 'SourceMotion' }), /already exists/);
+
+    const partial = importMayaSourceMotion(project, skinnedMayaMotionSource, { name: 'Partial', jointMap: { ja: 'ja' } });
+    assert.deepEqual([...partial.unboundJoints], ['jb']);
+    const partialTm = JSON.parse(partial.clip.timedMotionJson);
+    assert.ok(partialTm.rotations.ja);
+    assert.ok(!partialTm.rotations.jb);
+
+    const tm = JSON.parse(prepared.clip.timedMotionJson);
+    assert.equal(Object.keys(tm.translations).length, 0);
+    assert.ok(tm.rotations.ja);
+    assert.ok(tm.rotations.jb);
+
+    const rest = project.evaluate();
+    const posed = project.evaluate({ clip: { name: 'SourceMotion', frame: 10, fps: 24 } });
+    assert.ok(posed.objects[0].vertices.some((v, i) => Math.hypot(...v.position.map((x, k) => x - rest.objects[0].vertices[i].position[k])) > 0.1));
+
+    const reopened = Project.open(project.current().text);
+    assert.deepEqual(reopened.evaluate({ clip: { name: 'SourceMotion', frame: 10, fps: 24 } }).objects, posed.objects);
+    project.undo();
+    project.undo();
+    assert.throws(() => project.evaluate({ clip: { name: 'SourceMotion', frame: 1, fps: 24 } }));
+    project.redo();
+    project.redo();
+    assert.deepEqual(project.evaluate({ clip: { name: 'SourceMotion', frame: 10, fps: 24 } }).objects, posed.objects);
 });
