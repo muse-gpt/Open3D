@@ -491,7 +491,7 @@ export function importBvhMotion(
     };
 }
 
-/** Options for binding a Maya source scene's evaluated rotation graph onto an existing project skeleton. */
+/** Options for binding a Maya source scene's evaluated motion graph onto an existing project skeleton. */
 export interface MayaSourceMotionOptions {
     readonly name: string;
     readonly jointMap?: Readonly<Record<string, string>>;
@@ -512,6 +512,7 @@ export interface MayaSourceMotionResult {
     readonly endFrame: number;
     readonly cycles: readonly string[];
     readonly unsupported: readonly string[];
+    readonly translationTracks: number;
 }
 
 /**
@@ -520,12 +521,16 @@ export interface MayaSourceMotionResult {
  *
  * Curves and the dependency graph are evaluated natively per frame; source world
  * rotations are converted into local pose rotations on the target skeleton and
- * stored in a `TimedMotion` clip. Omit `jointMap` to match source node names to
- * target joint names exactly, or pass a `{ mayaNode: targetJoint }` map. Only
- * rotations are retargeted (`translations` is left empty); bone/root translation
- * channels such as pelvis bob or root travel are not driven. `strict` rejects
- * unbound joints, dependency cycles and unsupported evaluations; non-strict mode
- * reports them in `warnings`, `unboundJoints`, `cycles` and `unsupported`.
+ * stored in `TimedMotion.rotations`. Source world positions are converted into
+ * translation offsets on `TimedMotion.translations` (root offsets in skeleton
+ * space, child offsets in the parent's rest local frame), so root travel, pelvis
+ * bob and stretch are driven alongside rotation. Bound joints whose offset stays
+ * within one micron across the clip do not get a translation track, and
+ * `translationTracks` reports how many tracks were written. Omit `jointMap` to
+ * match source node names to target joint names exactly, or pass a
+ * `{ mayaNode: targetJoint }` map. `strict` rejects unbound joints, dependency
+ * cycles and unsupported evaluations; non-strict mode reports them in
+ * `warnings`, `unboundJoints`, `cycles` and `unsupported`.
  */
 export function importMayaSourceMotion(
     project: Project,
@@ -564,6 +569,7 @@ export function importMayaSourceMotion(
         endFrame: result.endFrame,
         cycles: result.cycles,
         unsupported: result.unsupported,
+        translationTracks: result.translationTracks,
     };
 }
 

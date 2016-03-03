@@ -633,8 +633,10 @@ const skinnedMayaMotionSource = new TextEncoder().encode([
     "//Maya ASCII 2023 scene",
     "currentUnit -l centimeter -a degree -t film;",
     "createNode joint -n \"ja\";",
+    "setAttr \".t\" -type \"double3\" 0 10 0;",
     "setAttr \".bps\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 10 0 1;",
     "createNode joint -n \"jb\" -p \"ja\";",
+    "setAttr \".t\" -type \"double3\" 0 10 0;",
     "setAttr \".bps\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 20 0 1;",
     "createNode transform -n \"t1\";",
     "createNode mesh -n \"cage1\" -p \"t1\";",
@@ -661,6 +663,14 @@ const skinnedMayaMotionSource = new TextEncoder().encode([
     "setAttr \".tan\" 2;",
     "setAttr -s 2 \".ktv\" 0 0 20 -60;",
     "connectAttr \"jbRx.o\" \"jb.rx\";",
+    "createNode animCurveTL -n \"jaTy\";",
+    "setAttr \".tan\" 2;",
+    "setAttr -s 3 \".ktv\" 0 0 10 10 20 0;",
+    "connectAttr \"jaTy.o\" \"ja.ty\";",
+    "createNode animCurveTL -n \"jbTx\";",
+    "setAttr \".tan\" 2;",
+    "setAttr -s 3 \".ktv\" 0 0 10 10 20 0;",
+    "connectAttr \"jbTx.o\" \"jb.tx\";",
 ].join('\n'));
 
 test('Maya source motion binds animCurve channels through the public API and survives reopen', async () => {
@@ -681,12 +691,23 @@ test('Maya source motion binds animCurve channels through the public API and sur
 
     const partial = importMayaSourceMotion(project, skinnedMayaMotionSource, { name: 'Partial', jointMap: { ja: 'ja' } });
     assert.deepEqual([...partial.unboundJoints], ['jb']);
+    assert.equal(partial.translationTracks, 1);
     const partialTm = JSON.parse(partial.clip.timedMotionJson);
     assert.ok(partialTm.rotations.ja);
     assert.ok(!partialTm.rotations.jb);
+    assert.ok(partialTm.translations.ja);
+    assert.equal(partialTm.translations.jb, undefined);
 
     const tm = JSON.parse(prepared.clip.timedMotionJson);
-    assert.equal(Object.keys(tm.translations).length, 0);
+    assert.equal(prepared.translationTracks, 2);
+    assert.deepEqual(Object.keys(tm.translations).sort(), ['ja', 'jb']);
+    assert.equal(tm.translations.ja.times.length, 21);
+    assert.equal(tm.translations.ja.values.length, 21);
+    assert.ok(tm.translations.ja.values.flat().every(Number.isFinite));
+    // Curves replace attribute values, so frame 0 sits 100 mm below the bind rest head.
+    assert.ok(Math.hypot(tm.translations.ja.values[0][0], tm.translations.ja.values[0][1] + 100, tm.translations.ja.values[0][2]) < 1e-3);
+    // `jb.tx` is measured in `jb`'s local rest frame, rotated 90 degrees by `ja` at frame 10.
+    assert.ok(Math.hypot(tm.translations.jb.values[10][0] - 100, tm.translations.jb.values[10][1], tm.translations.jb.values[10][2]) < 1e-3);
     assert.ok(tm.rotations.ja);
     assert.ok(tm.rotations.jb);
 

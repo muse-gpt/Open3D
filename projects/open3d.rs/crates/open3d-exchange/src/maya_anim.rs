@@ -1,11 +1,19 @@
-//! Maya source-scene animation curves, constraints and NURBS queries onto an Open3D skeleton.
+//! Maya source-scene animation curves and dependency-graph evaluation onto an
+//! Open3D skeleton.
 //!
 //! Evaluates a `.ma` scene's dependency graph with Boost's neutral Maya animation
-//! evaluator (`MayaAnimEvaluator`) and converts source world rotations into
-//! `TimedMotion` local pose rotations on the imported target skeleton. Both source
-//! and target spaces are right-handed; the source-to-target up-axis rotation
-//! (`basis_rot` in the Maya mesh importer) is applied to source world rotations so
-//! the evaluated world orientation equals `basis_rot * source_world_rot`.
+//! evaluator (`MayaAnimEvaluator`) and converts source world rotations and world
+//! positions into `TimedMotion` local pose channels on the imported target
+//! skeleton. Both source and target spaces are right-handed; the source-to-target
+//! unit scale and up-axis rotation (`basis` in the Maya mesh importer) are applied
+//! to source world data. Every bound joint gets a rotation track, and joints whose
+//! source world position leaves the zero-offset rest chain (root travel, pelvis
+//! bob, stretch, skipped intermediate) also get a translation track holding the
+//! offset in the parent's rest local frame. Because that offset is measured
+//! against the rest local translation vector, a rig whose animated local frame
+//! differs from its bind frame (joint orientation, constraint compensation) can
+//! carry a large constant offset while its world displacement stays small, so
+//! every bound joint is emitted and the world position is what gets matched.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,12 +26,38 @@ use serde::{Deserialize, Serialize};
 
 const MAX_TOTAL_KEYS: usize = 8_000_000;
 const MAX_DURATION_SECONDS: f32 = 86_400.0;
+/// Offsets below one micron are rest-chain rounding noise, not translated motion.
+const TRANSLATION_EPSILON_MM: f64 = 1e-3;
+
+type V3 = [f64; 3];
+
+fn v_sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn v_add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+/// Rotates `v` by the unit quaternion `q` (f64 math to keep millimetre chains exact).
+fn q_rot(q: &Quat, v: V3) -> V3 {
+    let u = [f64::from(q.x), f64::from(q.y), f64::from(q.z)];
+    let w = f64::from(q.w);
+    let t = [2.0 * (u[1] * v[2] - u[2] * v[1]), 2.0 * (u[2] * v[0] - u[0] * v[2]), 2.0 * (u[0] * v[1] - u[1] * v[0])];
+    let ux = [u[1] * t[2] - u[2] * t[1], u[2] * t[0] - u[0] * t[2], u[0] * t[1] - u[1] * t[0]];
+    [v[0] + w * t[0] + ux[0], v[1] + w * t[1] + ux[1], v[2] + w * t[2] + ux[2]]
+}
+
+/// Rotates `v` by the inverse of `q`.
+fn q_inv_rot(q: &Quat, v: V3) -> V3 {
+    q_rot(&conjugate(*q), v)
+}
 
 fn fail(detail: impl std::fmt::Display) -> Error {
     Error::invalid_input(format!("maya source motion: {detail}"))
 }
 
-/// Options for binding a Maya source scene's evaluated rotation graph onto an Open3D project skeleton.
+/// Options for binding a Maya source scene's evaluated motion graph onto an Open3D project skeleton.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct MayaSourceClipOptions {
@@ -61,6 +95,8 @@ pub struct PreparedMayaSourceMotion {
     pub cycles: Vec<String>,
     /// Union of `kind:node.attr` unsupported evaluations reported across sampled frames.
     pub unsupported: Vec<String>,
+    /// Number of target joints that received a translation track.
+    pub translation_tracks: usize,
 }
 
 fn conjugate(q: Quat) -> Quat {
@@ -220,22 +256,36 @@ pub fn prepare_maya_source_motion(
         }
     }
     frame_values.push(end);
-    let total_keys = frame_values.len().checked_mul(bound_count).ok_or_else(|| fail("key count overflow"))?;
+    let total_keys = frame_values
+        .len()
+        .checked_mul(bound_count)
+        .and_then(|n| n.checked_mul(2))
+        .ok_or_else(|| fail("key count overflow"))?;
     if total_keys > MAX_TOTAL_KEYS {
-        return Err(fail(format!("clip needs {total_keys} rotation keys, exceeding {MAX_TOTAL_KEYS}")));
+        return Err(fail(format!("clip needs up to {total_keys} rotation and translation keys, exceeding {MAX_TOTAL_KEYS}")));
     }
 
     let mut basis_q = Vec::with_capacity(n_tgt);
     let mut basis_inv = Vec::with_capacity(n_tgt);
+    let mut rest_heads: Vec<V3> = Vec::with_capacity(n_tgt);
     for (j, entry) in target_joints.iter().enumerate() {
         let local = skeleton.rest_local(entry.id)?;
         let bq = basis_quat(&local.m, &format!("target joint `{}` rest local basis", entry.name))?;
         basis_q.push(bq);
         basis_inv.push(conjugate(bq));
+        rest_heads.push([f64::from(local.t[0]), f64::from(local.t[1]), f64::from(local.t[2])]);
         if let Some(pid) = entry.parent {
             if (pid.0 as usize) >= j {
                 return Err(fail(format!("target skeleton parent {} is not ordered before joint `{}`", pid.0, entry.name)));
             }
+        }
+    }
+    // Child rest head expressed in the parent's rest local frame, the space where `Pose::translate` adds offsets.
+    let mut local_rest_heads: Vec<V3> = vec![[0.0; 3]; n_tgt];
+    for (j, entry) in target_joints.iter().enumerate() {
+        if let Some(pid) = entry.parent {
+            let p = pid.0 as usize;
+            local_rest_heads[j] = q_inv_rot(&basis_q[p], v_sub(rest_heads[j], rest_heads[p]));
         }
     }
 
@@ -244,8 +294,11 @@ pub fn prepare_maya_source_motion(
     } else {
         Quat::IDENTITY
     };
+    let source_scale = f64::from(source.millimetres);
+    let source_z_up = source.z_up;
 
     let mut rot_values: Vec<Vec<[f32; 4]>> = vec![Vec::with_capacity(frame_values.len()); n_tgt];
+    let mut trans_values: Vec<Vec<[f32; 3]>> = vec![Vec::with_capacity(frame_values.len()); n_tgt];
     let mut last_written_quat: Vec<Option<Quat>> = vec![None; n_tgt];
     let mut cycle_set: BTreeSet<String> = BTreeSet::new();
     let mut unsupported_set: BTreeSet<String> = BTreeSet::new();
@@ -256,7 +309,14 @@ pub fn prepare_maya_source_motion(
         unsupported_set.extend(diag.unsupported);
 
         let mut world_q: Vec<Quat> = vec![Quat::IDENTITY; n_tgt];
+        let mut target_pos: Vec<V3> = vec![[0.0; 3]; n_tgt];
         for (j, entry) in target_joints.iter().enumerate() {
+            let want_pos = source_for_target[j].map(|src| {
+                let slot = req_slot_of_src[&src];
+                let p = sample.world_positions[slot];
+                let (x, y, z) = if source_z_up { (p[0], p[2], -p[1]) } else { (p[0], p[1], p[2]) };
+                [x * source_scale, y * source_scale, z * source_scale]
+            });
             let w_des = match source_for_target[j] {
                 Some(src) => {
                     let slot = req_slot_of_src[&src];
@@ -282,6 +342,23 @@ pub fn prepare_maya_source_motion(
             };
             world_q[j] = normalize_quat(w_j);
 
+            // Local translation offset: root offsets live in skeleton space, child offsets in the
+            // parent's rest local frame, both measured from the target rest heads.
+            let (offset, pos_j) = match (want_pos, entry.parent) {
+                (Some(want), None) => (v_sub(want, rest_heads[j]), want),
+                (Some(want), Some(pid)) => {
+                    let p = pid.0 as usize;
+                    let in_parent = q_inv_rot(&world_q[p], v_sub(want, target_pos[p]));
+                    (v_sub(in_parent, local_rest_heads[j]), want)
+                }
+                (None, None) => ([0.0; 3], rest_heads[j]),
+                (None, Some(pid)) => {
+                    let p = pid.0 as usize;
+                    ([0.0; 3], v_add(target_pos[p], q_rot(&world_q[p], local_rest_heads[j])))
+                }
+            };
+            target_pos[j] = pos_j;
+
             if source_for_target[j].is_some() {
                 let mut write_q = normalize_quat(q_j);
                 if let Some(prev) = last_written_quat[j] {
@@ -291,6 +368,7 @@ pub fn prepare_maya_source_motion(
                 }
                 last_written_quat[j] = Some(write_q);
                 rot_values[j].push(quat_xyzw(write_q));
+                trans_values[j].push([offset[0] as f32, offset[1] as f32, offset[2] as f32]);
             }
         }
     }
@@ -319,6 +397,20 @@ pub fn prepare_maya_source_motion(
     for (j, vals) in rot_values.into_iter().enumerate() {
         if source_for_target[j].is_some() {
             motion.rotations.insert(target_joints[j].name.clone(), TimedTrack { times: times.clone(), values: vals, interpolation });
+        }
+    }
+    let mut translation_tracks = 0usize;
+    for (j, vals) in trans_values.into_iter().enumerate() {
+        if source_for_target[j].is_none() {
+            continue;
+        }
+        let peak = vals
+            .iter()
+            .map(|v| f64::from(v[0]).abs().max(f64::from(v[1]).abs()).max(f64::from(v[2]).abs()))
+            .fold(0.0_f64, f64::max);
+        if peak > TRANSLATION_EPSILON_MM {
+            motion.translations.insert(target_joints[j].name.clone(), TimedTrack { times: times.clone(), values: vals, interpolation });
+            translation_tracks += 1;
         }
     }
 
@@ -351,6 +443,7 @@ pub fn prepare_maya_source_motion(
         end_frame: end,
         cycles,
         unsupported,
+        translation_tracks,
     })
 }
 
@@ -377,8 +470,10 @@ mod tests {
             "//Maya ASCII 2023 scene",
             "currentUnit -l centimeter -a degree -t film;",
             "createNode joint -n \"ja\";",
+            "setAttr \".t\" -type \"double3\" 0 10 0;",
             "setAttr \".bps\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 10 0 1;",
             "createNode joint -n \"jb\" -p \"ja\";",
+            "setAttr \".t\" -type \"double3\" 0 10 0;",
             "setAttr \".bps\" -type \"matrix\" 1 0 0 0 0 1 0 0 0 0 1 0 0 20 0 1;",
             "createNode transform -n \"t1\";",
             "createNode mesh -n \"cage1\" -p \"t1\";",
@@ -405,6 +500,14 @@ mod tests {
             "setAttr \".tan\" 2;",
             "setAttr -s 2 \".ktv\" 0 0 20 -60;",
             "connectAttr \"jbRx.o\" \"jb.rx\";",
+            "createNode animCurveTL -n \"jaTy\";",
+            "setAttr \".tan\" 2;",
+            "setAttr -s 3 \".ktv\" 0 0 10 10 20 0;",
+            "connectAttr \"jaTy.o\" \"ja.ty\";",
+            "createNode animCurveTL -n \"jbTx\";",
+            "setAttr \".tan\" 2;",
+            "setAttr -s 3 \".ktv\" 0 0 10 10 20 0;",
+            "connectAttr \"jbTx.o\" \"jb.tx\";",
         ].join("\n")
     }
 
@@ -415,11 +518,15 @@ mod tests {
             let [x, y, z, w] = track.values[key];
             pose.rotate(id, Quat { w, x, y, z }).unwrap();
         }
+        for (name, track) in &motion.translations {
+            let id = skeleton.joint_by_name(name).unwrap();
+            pose.translate(id, track.values[key]).unwrap();
+        }
         pose
     }
 
     #[test]
-    fn source_curves_drive_imported_maya_skeleton_world_rotations() {
+    fn source_curves_drive_imported_maya_skeleton_world_rotations_and_positions() {
         let src = skinned_maya();
         let imported = import_asset(AssetFormat::MayaAscii, src.as_bytes()).expect("import skinned ma");
         let doc = MeshDocument::from_json(&imported.document).unwrap();
@@ -433,26 +540,48 @@ mod tests {
         assert!(prepared.unsupported.is_empty(), "{:?}", prepared.unsupported);
 
         let motion = prepared.clip.timed_motion.as_ref().unwrap();
-        assert!(motion.translations.is_empty());
+        assert_eq!(
+            prepared.translation_tracks,
+            2,
+            "tracks={:?}",
+            motion.translations.iter().map(|(k, t)| (k.clone(), t.values[10])).collect::<Vec<_>>()
+        );
         assert!(motion.rotations.contains_key("ja") && motion.rotations.contains_key("jb"));
+        let ja_track = motion.translations.get("ja").expect("ja root translation track");
+        let jb_track = motion.translations.get("jb").expect("jb local translation track");
+        let close3 = |got: [f32; 3], want: [f32; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-3);
+        // Curves replace attribute values, so the frame-0 source pose is 100 mm below the bind rest head.
+        assert!(close3(ja_track.values[0], [0.0, -100.0, 0.0]), "{:?}", ja_track.values[0]);
+        assert!(close3(ja_track.values[10], [0.0, 0.0, 0.0]), "{:?}", ja_track.values[10]);
+        assert!(close3(ja_track.values[20], [0.0, -100.0, 0.0]), "{:?}", ja_track.values[20]);
+        // `jb.tx` is authored in `jb`'s local rest frame, which at frame 10 is rotated 90 degrees by `ja`.
+        assert!(close3(jb_track.values[0], [0.0, 0.0, 0.0]), "{:?}", jb_track.values[0]);
+        assert!(close3(jb_track.values[10], [100.0, 0.0, 0.0]), "{:?}", jb_track.values[10]);
+        assert!(close3(jb_track.values[5], [50.0, 0.0, 0.0]), "{:?}", jb_track.values[5]);
+        assert!(close3(jb_track.values[20], [0.0, 0.0, 0.0]), "{:?}", jb_track.values[20]);
 
         let src_doc = import_maya(src.as_bytes(), BuildMode::Soft).unwrap();
         let ev = MayaAnimEvaluator::new(&src_doc);
         let ja_idx = src_doc.nodes.iter().find(|n| n.name == "ja").unwrap().index;
         let jb_idx = src_doc.nodes.iter().find(|n| n.name == "jb").unwrap().index;
         let skeleton = doc.skeleton().unwrap();
+        let ja_open3d = skeleton.joint_by_name("ja").unwrap().0 as usize;
+        let jb_open3d = skeleton.joint_by_name("jb").unwrap().0 as usize;
         for (key, frame) in [(0usize, 0.0), (10, 10.0), (5, 5.0), (20, 20.0)] {
             let (sample, _) = ev.evaluate_frame(frame, &[ja_idx, jb_idx]);
             let want_ja = source_quat(&sample.world_rotations[0], "test ja").unwrap();
             let want_jb = source_quat(&sample.world_rotations[1], "test jb").unwrap();
             let pose = pose_at(motion, skeleton, key);
             let world = skeleton.world(&pose).unwrap();
-            let ja_open3d = skeleton.joint_by_name("ja").unwrap().0 as usize;
-            let jb_open3d = skeleton.joint_by_name("jb").unwrap().0 as usize;
             let got_ja = Quat::from_basis(&world[ja_open3d].m).unwrap();
             let got_jb = Quat::from_basis(&world[jb_open3d].m).unwrap();
             assert!(quat_dot(want_ja, got_ja).abs() > 1.0 - 1e-7, "frame {frame} ja mismatch {want_ja:?} {got_ja:?}");
             assert!(quat_dot(want_jb, got_jb).abs() > 1.0 - 1e-7, "frame {frame} jb mismatch {want_jb:?} {got_jb:?}");
+            for (got, (slot, name)) in [(world[ja_open3d].t, (0usize, "ja")), (world[jb_open3d].t, (1usize, "jb"))] {
+                let sp = sample.world_positions[slot];
+                let want = [sp[0] as f32 * 10.0, sp[1] as f32 * 10.0, sp[2] as f32 * 10.0];
+                assert!(close3(got, want), "frame {frame} {name} position mismatch {got:?} {want:?}");
+            }
         }
     }
 
@@ -473,6 +602,9 @@ mod tests {
         let opts = MayaSourceClipOptions { joint_map: Some(m), ..Default::default() };
         let partial = prepare_maya_source_motion(&doc, src.as_bytes(), "Partial", &opts).unwrap();
         assert_eq!(partial.unbound_joints, vec!["jb".to_string()]);
+        assert_eq!(partial.translation_tracks, 1);
+        let partial_motion = partial.clip.timed_motion.as_ref().unwrap();
+        assert!(partial_motion.translations.contains_key("ja") && !partial_motion.translations.contains_key("jb"));
 
         let opts = MayaSourceClipOptions { joint_map: Some(BTreeMap::from([("ghost".into(), "ja".into())])), ..Default::default() };
         assert!(prepare_maya_source_motion(&doc, src.as_bytes(), "S", &opts).is_err());
