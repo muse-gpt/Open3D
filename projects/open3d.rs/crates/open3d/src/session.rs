@@ -11,7 +11,7 @@ use std::cell::Cell;
 use media_mesh::ChangeSet;
 use media_types::Error;
 use open3d_document::{DocumentSession, Snapshot};
-use open3d_viewport::{Camera, RenderClip, RenderPose, ReviewOptions, StyledEvaluation};
+use open3d_viewport::{Camera, RenderClip, RenderPose, ReviewOptions, StyledEvaluation, TextureUsage};
 
 use crate::batch::{Command, CommandResult};
 use crate::doc::{
@@ -40,23 +40,27 @@ pub struct SessionStep {
     pub changes: ChangeSet,
 }
 
-/// Identity of one evaluated frame the resident session may reuse for repeated
-/// hot picks and relights. The frame is reused only while the revision, camera,
-/// size, pose, clip and review options all match; any edit, undo, redo, pose or
-/// topology change moves the revision and misses the key.
+/// Identity of the geometry/pose/clip part of one evaluated frame.
+///
+/// The resident evaluator output that does not depend on the key light: the
+/// Boost visibility frame (depth, object id, material, normal, uv, tangent,
+/// coverage) plus the baked subject. The light direction, ambient, background
+/// and requested pass set are shade options and are deliberately **not** part
+/// of this key, so a hot relight reuses the retained frame instead of running
+/// the visibility evaluator again. Any edit, undo, redo, pose or topology change
+/// moves the revision and misses the key.
 #[derive(Debug, Clone, PartialEq)]
-struct FrameKey {
+struct GeometryKey {
     revision: u32,
     camera: Camera,
     width: u32,
     height: u32,
     pose: Option<RenderPose>,
     clip: Option<RenderClip>,
-    options: ReviewOptions,
 }
 
 struct CachedFrame {
-    key: FrameKey,
+    geom: GeometryKey,
     evaluation: StyledEvaluation,
 }
 
@@ -67,7 +71,7 @@ pub struct Project {
     /// relights skip the visibility evaluator a second time.
     cache: std::cell::RefCell<Option<CachedFrame>>,
     /// Number of Boost visibility evaluations actually run; test-only evidence
-    /// that a repeated hot pick does not re-evaluate.
+    /// that a repeated hot pick / relight does not re-evaluate.
     evaluations: Cell<u32>,
 }
 
@@ -96,6 +100,17 @@ impl Project {
     #[must_use]
     pub fn evaluation_count(&self) -> u32 {
         self.evaluations.get()
+    }
+
+    /// Resident texture usage of the retained frame: decode / upload / readback
+    /// counts and decoded RGBA payload bytes. Empty while no frame is retained.
+    #[must_use]
+    pub fn texture_usage(&self) -> TextureUsage {
+        self.cache
+            .borrow()
+            .as_ref()
+            .map(|entry| entry.evaluation.texture_usage())
+            .unwrap_or_default()
     }
 
     /// Current revision.
@@ -177,26 +192,27 @@ impl Project {
 
     /// Evaluates and renders the resident revision through one camera.
     ///
-    /// A repeated identical request reuses the retained frame and does not run
-    /// the visibility evaluator again. Any edit, undo, redo, pose or topology
-    /// change moves the revision and misses the cached frame.
+    /// A repeated request whose revision, camera, size, pose and clip match the
+    /// retained frame reuses that frame and does not run the visibility
+    /// evaluator again; only the shade options (light, ambient, pass set) are
+    /// re-applied. Any edit, undo, redo, pose or topology change moves the
+    /// revision and misses the retained frame.
     ///
     /// # Errors
     /// Refused as `closed` after close, or the renderer's diagnostic.
     pub fn render(&self, request: &RenderRequest) -> Result<RenderResult, Error> {
         let snapshot = self.session.snapshot()?;
         let (document, styling) = snapshot.read_styled()?;
-        let key = FrameKey {
+        let geom = GeometryKey {
             revision: snapshot.revision(),
             camera: request.camera,
             width: request.width,
             height: request.height,
             pose: request.pose.clone(),
             clip: request.clip.clone(),
-            options: request.options.clone(),
         };
         let mut cache = self.cache.borrow_mut();
-        if cache.as_ref().is_none_or(|entry| entry.key != key) {
+        if cache.as_ref().is_none_or(|entry| entry.geom != geom) {
             let evaluation = open3d_viewport::evaluate_styled(
                 document,
                 styling,
@@ -208,7 +224,7 @@ impl Project {
                 &request.options,
             )?;
             self.evaluations.set(self.evaluations.get() + 1);
-            *cache = Some(CachedFrame { key, evaluation });
+            *cache = Some(CachedFrame { geom, evaluation });
         }
         let entry = cache.as_ref().expect("the cache holds the evaluation");
         open3d_viewport::render_evaluation(&entry.evaluation, styling, request)
@@ -224,17 +240,16 @@ impl Project {
     pub fn pick(&self, request: &PickRequest) -> Result<PickResult, Error> {
         let snapshot = self.session.snapshot()?;
         let (document, styling) = snapshot.read_styled()?;
-        let key = FrameKey {
+        let geom = GeometryKey {
             revision: snapshot.revision(),
             camera: request.camera,
             width: request.width,
             height: request.height,
             pose: request.pose.clone(),
             clip: request.clip.clone(),
-            options: ReviewOptions::default(),
         };
         let mut cache = self.cache.borrow_mut();
-        if cache.as_ref().is_none_or(|entry| entry.key != key) {
+        if cache.as_ref().is_none_or(|entry| entry.geom != geom) {
             let evaluation = open3d_viewport::evaluate_styled(
                 document,
                 styling,
@@ -246,7 +261,7 @@ impl Project {
                 &ReviewOptions::default(),
             )?;
             self.evaluations.set(self.evaluations.get() + 1);
-            *cache = Some(CachedFrame { key, evaluation });
+            *cache = Some(CachedFrame { geom, evaluation });
         }
         let entry = cache.as_ref().expect("the cache holds the evaluation");
         open3d_viewport::pick_evaluation(&entry.evaluation, request)

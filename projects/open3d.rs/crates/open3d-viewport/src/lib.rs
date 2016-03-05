@@ -60,6 +60,19 @@ use open3d_document::style::Styling;
 
 mod styled;
 
+/// Resident texture decode / upload / cache-hit counters plus resident payload bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextureUsage {
+    /// Raw embedded streams decoded into bitmaps.
+    pub decoded: u32,
+    /// Resident slots filled after a decode.
+    pub uploaded: u32,
+    /// Resident bitmaps handed back on a cache hit.
+    pub readbacks: u32,
+    /// Decoded RGBA payload bytes kept between frames.
+    pub resident_bytes: usize,
+}
+
 /// One review request: camera, frame, passes and optional pose or clip.
 #[derive(Debug, Clone)]
 pub struct RenderRequest {
@@ -374,6 +387,7 @@ pub struct StyledEvaluation {
     feed: MeshDocument,
     evaluated: media_viewport::Evaluated,
     styled: bool,
+    registry: std::cell::RefCell<styled::TextureRegistry>,
 }
 
 /// Resolves the model layer, applies the pose or clip, bakes authored normal
@@ -381,7 +395,7 @@ pub struct StyledEvaluation {
 ///
 /// An empty styling feeds the posed subject straight to the neutral evaluator; a
 /// non-empty styling bakes its authored normals onto a cloned subject first. The
-/// returned handle can be reused for later renders and picks of the same frame.
+/// returned handle keeps the resident texture registry for later relights.
 pub fn evaluate_styled(
     document: &MeshDocument,
     styling: &Styling,
@@ -403,22 +417,52 @@ pub fn evaluate_styled(
         subject.clone()
     };
     let evaluated = media_viewport::evaluate(&feed, camera, width, height, options, &media_viewport::StyleOverrides::inherited())?;
-    Ok(StyledEvaluation { resolved, subject, feed, evaluated, styled })
+    Ok(StyledEvaluation {
+        resolved,
+        subject,
+        feed,
+        evaluated,
+        styled,
+        registry: std::cell::RefCell::default(),
+    })
 }
 
 /// Shades the requested passes from one already-evaluated frame.
 ///
 /// The styled overlay only annotates pixels the authority frame reached; it
-/// never re-rasterises or picks a second copy of the scene.
+/// never re-rasterises or picks a second copy of the scene. The resident texture
+/// registry is reused across repeated renders of the same retained frame.
 pub fn render_evaluation(evaluation: &StyledEvaluation, styling: &Styling, request: &RenderRequest) -> Result<RenderResult, Error> {
     let mut review = evaluation.evaluated.review.clone();
     if evaluation.styled {
-        let images = styled::render_passes(&evaluation.feed, styling, &evaluation.evaluated.frame, &request.options)?;
+        let images = styled::render_passes(
+            &evaluation.feed,
+            styling,
+            &evaluation.evaluated.frame,
+            &request.options,
+            &mut evaluation.registry.borrow_mut(),
+        )?;
         for (pass, image) in images {
             review.images.insert(pass, image);
         }
     }
     encode_review(review, evaluation.resolved.revision)
+}
+
+/// Resident texture usage of the retained frame: decode / upload / readback
+/// counts and decoded RGBA payload bytes kept between frames.
+impl StyledEvaluation {
+    /// Resident texture decode / upload / readback counts and payload bytes.
+    #[must_use]
+    pub fn texture_usage(&self) -> TextureUsage {
+        let usage = self.registry.borrow().usage();
+        TextureUsage {
+            decoded: usage.decoded,
+            uploaded: usage.uploaded,
+            readbacks: usage.readbacks,
+            resident_bytes: usage.resident_bytes,
+        }
+    }
 }
 
 /// Renders one resident revision with its Open3D styling through one camera.

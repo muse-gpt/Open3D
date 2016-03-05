@@ -18,6 +18,73 @@ use geometry::{Vec3, add3, cross3, dot3, length3, normalize3, scale3, sub3};
 use media_image::Bitmap;
 use media_mesh::MeshDocument;
 use media_types::Error;
+
+/// Resident texture registry held across consecutive frames of the same subject.
+///
+/// A hot frame must not decode the same embedded texture twice: a miss decodes
+/// once and fills a resident slot, a hit hands back the resident bitmap. The
+/// three counts mirror the shared registry split between decode, upload and
+/// cache-hit readback; resident bytes are the decoded RG8A payload the session
+/// keeps between frames.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TextureRegistry {
+    entries: BTreeMap<u16, Bitmap>,
+    decoded: u32,
+    uploaded: u32,
+    readbacks: u32,
+}
+
+/// Decode / upload / readback counters plus resident payload bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TextureUsage {
+    pub decoded: u32,
+    pub uploaded: u32,
+    pub readbacks: u32,
+    pub resident_bytes: usize,
+}
+
+impl TextureRegistry {
+    /// Ensures a resident bitmap for the index; a hit bumps the readback count,
+    /// a miss decodes once and fills the slot. Returns false when the bytes
+    /// could not be decoded.
+    fn ensure(&mut self, index: u16, bytes: &[u8]) -> bool {
+        if self.entries.contains_key(&index) {
+            self.readbacks += 1;
+            return true;
+        }
+        let Some(decoded) = media_image::decode_png(bytes, TEXTURE_LIMITS).ok() else { return false };
+        self.entries.insert(index, decoded.bitmap);
+        self.decoded += 1;
+        self.uploaded += 1;
+        true
+    }
+
+    fn bitmap(&self, index: u16) -> Option<&Bitmap> {
+        self.entries.get(&index)
+    }
+
+    pub(crate) fn usage(&self) -> TextureUsage {
+        TextureUsage {
+            decoded: self.decoded,
+            uploaded: self.uploaded,
+            readbacks: self.readbacks,
+            resident_bytes: self.entries.values().map(|bitmap| bitmap.rgba.len()).sum(),
+        }
+    }
+}
+
+/// Resolves every embedded texture through the resident registry; misses decode,
+/// hits return the resident bitmap without touching the source bytes.
+fn resolve_textures<'a>(document: &MeshDocument, registry: &'a mut TextureRegistry) -> BTreeMap<u16, &'a Bitmap> {
+    let mut kept: Vec<u16> = Vec::new();
+    for (index, texture) in document.textures().iter().enumerate() {
+        let Ok(index) = u16::try_from(index) else { break };
+        if registry.ensure(index, &texture.bytes) {
+            kept.push(index);
+        }
+    }
+    kept.into_iter().filter_map(|index| registry.bitmap(index).map(|bitmap| (index, bitmap))).collect()
+}
 use media_viewport::{Camera, Frame, Pass, ReviewOptions, NO_MATERIAL, NO_OBJECT};
 use open3d_document::style::{
     FilterMode, MaterialStyle, OutlineStyle, ShadingClass, Styling, TextureBinding, TextureUsageStyle, WrapMode,
@@ -87,7 +154,7 @@ impl<'a> Scene<'a> {
         styling: &'a Styling,
         options: &'a ReviewOptions,
         camera: Camera,
-        maps: &'a BTreeMap<u16, Bitmap>,
+        maps: &'a BTreeMap<u16, &'a Bitmap>,
     ) -> Self {
         let light = normalize3(options.shade.light).unwrap_or([0.0, 1.0, 0.0]);
         let view = normalize3(sub3(camera.eye, camera.target)).unwrap_or([0.0, 0.0, 1.0]);
@@ -165,20 +232,6 @@ impl<'a> Scene<'a> {
         }
         (style, priority)
     }
-}
-
-fn decode_textures(document: &MeshDocument) -> BTreeMap<u16, Bitmap> {
-    let mut maps = BTreeMap::new();
-    for (index, texture) in document.textures().iter().enumerate() {
-        let Ok(index) = u16::try_from(index)
-        else {
-            break;
-        };
-        if let Ok(decoded) = media_image::decode_png(&texture.bytes, TEXTURE_LIMITS) {
-            maps.insert(index, decoded.bitmap);
-        }
-    }
-    maps
 }
 
 /// Face-group identity table: every named group gets a stable id and optional
@@ -892,10 +945,11 @@ pub(crate) fn render_passes(
     styling: &Styling,
     frame: &Frame,
     options: &ReviewOptions,
+    registry: &mut TextureRegistry,
 ) -> Result<BTreeMap<Pass, Vec<u8>>, Error> {
     let groups = group_table(document, styling);
     let buffers = Buffers::from_frame(frame, document, &groups);
-    let maps = decode_textures(document);
+    let maps = resolve_textures(document, registry);
     let scene = Scene::new(document, styling, options, *frame.camera(), &maps);
     let pixels = buffers.depth.len();
     let mut images = BTreeMap::new();
