@@ -16,5 +16,7 @@ media-mesh = { workspace = true }
 media-types = { workspace = true }
 media-viewport = { workspace = true }
 open3d = { path = "../open3d" }
+open3d-document = { path = "../open3d-document" }
 serde_json = { workspace = true }
 data-binary-png = { workspace = true }
+data-checksum = { workspace = true }

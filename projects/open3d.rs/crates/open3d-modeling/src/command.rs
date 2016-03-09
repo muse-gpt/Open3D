@@ -688,6 +688,15 @@ pub enum ModelingCommand {
         /// Partial parameters merged over the current style.
         patch: MaterialStylePatch,
     },
+    /// Applies a partial style override to one object's material slot ().
+    SetObjectMaterialStyle {
+        /// Object id the override belongs to.
+        object: u32,
+        /// Material slot index.
+        slot: u16,
+        /// Partial parameters merged over the slot/source override.
+        patch: MaterialStylePatch,
+    },
     /// Assigns or clears a styling texture binding and its sampler settings.
     SetTextureBinding {
         /// Material slot index.

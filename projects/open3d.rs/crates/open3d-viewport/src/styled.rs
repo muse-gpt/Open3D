@@ -85,6 +85,7 @@ fn resolve_textures<'a>(document: &MeshDocument, registry: &'a mut TextureRegist
     }
     kept.into_iter().filter_map(|index| registry.bitmap(index).map(|bitmap| (index, bitmap))).collect()
 }
+use media_viewport::microfacet::{DirectLight, ReflectionLobe, dielectric_f0, shade_direct};
 use media_viewport::{Camera, Frame, Pass, ReviewOptions, NO_MATERIAL, NO_OBJECT};
 use open3d_document::style::{
     FilterMode, MaterialStyle, OutlineStyle, ShadingClass, Styling, TextureBinding, TextureUsageStyle, WrapMode,
@@ -105,7 +106,14 @@ pub(crate) struct Buffers {
     pub(crate) materials: Vec<u16>,
     pub(crate) normals: Vec<Vec3>,
     pub(crate) tangents: Vec<Vec3>,
+    /// Tangent handedness sign per pixel: `+1`, `-1`, or `0` degenerate. The
+    /// bitangent is `cross(normal, tangent) * sign`, so mirrored UVs keep
+    /// their normal-map tilt mirrored instead of flipping the green axis.
     pub(crate) tangent_signs: Vec<f32>,
+    /// Per-pixel unit view direction from the recorded world position toward
+    /// the eye. A pinhole camera gives every pixel its own vector; a parallel
+    /// camera gives the same vector at every pixel.
+    pub(crate) views: Vec<Vec3>,
     pub(crate) uvs: Vec<[f32; 2]>,
     pub(crate) uv_covered: Vec<bool>,
     pub(crate) groups: Vec<u32>,
@@ -113,12 +121,14 @@ pub(crate) struct Buffers {
 }
 
 /// One decoded texture binding for a slot.
+#[derive(Clone)]
 struct ResolvedMap<'a> {
     bitmap: &'a Bitmap,
     binding: TextureBinding,
 }
 
 /// Per-slot resolved styles and maps shared by every pass.
+#[derive(Clone)]
 struct SlotRender<'a> {
     style: MaterialStyle,
     roughness_factor: Option<f32>,
@@ -142,14 +152,31 @@ struct Scene<'a> {
     styling: &'a Styling,
     options: &'a ReviewOptions,
     light: Vec3,
-    view: Vec3,
-    half: Vec3,
     ambient: f32,
     slots: Vec<SlotRender<'a>>,
     background: [u8; 3],
 }
 
 impl<'a> Scene<'a> {
+    /// : soft terminator for a rectangular/area key light.
+    fn facing(&self, dot: f32) -> f32 {
+        let width = self.styling.display.as_ref().map_or(0.0, |display| display.rect_light_width);
+        if width > 0.0 {
+            ((dot + width) / (1.0 + width)).clamp(0.0, 1.0)
+        } else {
+            dot.max(0.0)
+        }
+    }
+
+    /// : constant environment fill scaled by surface roughness.
+    fn environment(&self, roughness: f32) -> [f32; 3] {
+        let Some(env) = self.styling.display.as_ref().and_then(|display| display.environment) else {
+            return [0.0; 3];
+        };
+        let weight = (1.0 - roughness).clamp(0.0, 1.0);
+        [env[0] * weight, env[1] * weight, env[2] * weight]
+    }
+
     fn new(
         document: &'a MeshDocument,
         styling: &'a Styling,
@@ -158,8 +185,6 @@ impl<'a> Scene<'a> {
         maps: &'a BTreeMap<u16, &'a Bitmap>,
     ) -> Self {
         let light = normalize3(options.shade.light).unwrap_or([0.0, 1.0, 0.0]);
-        let view = normalize3(sub3(camera.eye, camera.target)).unwrap_or([0.0, 0.0, 1.0]);
-        let half = normalize3(add3(light, view)).unwrap_or(light);
         let ambient = options.shade.ambient.clamp(0.0, 1.0);
         let slots = document
             .materials()
@@ -207,7 +232,12 @@ impl<'a> Scene<'a> {
                 }
             })
             .collect();
-        Self { styling, options, light, view, half, ambient, slots, background: options.shade.background }
+        Self { styling, options, light, ambient, slots, background: options.shade.background }
+    }
+
+    /// Unit half vector between the scene light and one pixel's view vector.
+    fn half(&self, view: Vec3) -> Vec3 {
+        normalize3(add3(self.light, view)).unwrap_or(self.light)
     }
 
     fn slot(&self, material: u16) -> Option<&SlotRender<'a>> {
@@ -280,6 +310,7 @@ impl Buffers {
             normals: vec![[0.0; 3]; pixels],
             tangents: vec![[0.0; 3]; pixels],
             tangent_signs: vec![0.0f32; pixels],
+            views: vec![[0.0, 0.0, 1.0]; pixels],
             uvs: vec![[0.0; 2]; pixels],
             uv_covered: vec![false; pixels],
             groups: vec![NO_GROUP; pixels],
@@ -298,6 +329,9 @@ impl Buffers {
             buffers.normals[index] = frame.normal_at(index);
             buffers.tangents[index] = frame.tangent_at(index);
             buffers.tangent_signs[index] = frame.tangent_sign_at(index);
+            if let Some(view) = frame.view_direction_at(index) {
+                buffers.views[index] = view;
+            }
             if let Some(uv) = frame.uv_at(index) {
                 buffers.uvs[index] = uv;
                 buffers.uv_covered[index] = true;
@@ -468,6 +502,9 @@ struct SurfaceSample {
     flow: [f32; 2],
     hair_mask: f32,
     bang: f32,
+    ///  region weight from the mask map (`1` when no mask is bound or UV
+    /// is missing); scales the narrow reflection peak per pixel.
+    region_weight: f32,
 }
 
 fn surface_sample(
@@ -487,10 +524,12 @@ fn surface_sample(
         }
         alpha *= (texel[3] / 255.0).clamp(0.0, 1.0);
     }
+    let mut region_weight = 1.0f32;
     if let (Some(uv), Some(map)) = (uv, slot.mask.as_ref())
         && let Some(texel) = sample_bitmap(map.bitmap, &map.binding, uv)
     {
         let mask = channel_value(texel, map.binding.channel, 'r');
+        region_weight = mask.clamp(0.0, 1.0);
         let floor = slot.style.mask_floor.clamp(0.0, 1.0);
         let factor = floor + (1.0 - floor) * mask;
         for value in &mut base {
@@ -505,7 +544,10 @@ fn surface_sample(
         if length3(tangent) > 1e-6
             && let Some(along_u) = normalize3(sub3(tangent, scale3(normal, dot3(normal, tangent))))
         {
-            let along_v = cross3(normal, along_u);
+            // Bitangent = cross(N, T) * sign: a mirrored UV layout flips the
+            // interpolated tangent, so the handedness sign keeps the green
+            // axis pointing along the surface's +V direction.
+            let along_v = scale3(cross3(normal, along_u), buffers.tangent_signs[index]);
             let tilted = add3(
                 add3(
                     scale3(along_u, (texel[0] / 255.0 * 2.0 - 1.0) * slot.normal_scale),
@@ -577,7 +619,7 @@ fn surface_sample(
     let mask_binding = slot.mask.as_ref().map(|map| map.binding.clone());
     let _ = scene;
     Some((
-        SurfaceSample { base, alpha, normal, emission_map, roughness, metallic, protect, flow, hair_mask, bang },
+        SurfaceSample { base, alpha, normal, emission_map, roughness, metallic, protect, flow, hair_mask, bang, region_weight },
         mask_binding,
     ))
 }
@@ -604,12 +646,33 @@ fn strand_direction(buffers: &Buffers, index: usize, normal: Vec3, flow: [f32; 2
     normalize3(add3(scale3(along_u, flow[0]), scale3(along_v, flow[1]))).unwrap_or(along_u)
 }
 
+///  dual-peak budget: wetness lowers both authored roughness values and
+/// the region mask weighs the narrow peak. Zero narrow weight yields one lobe.
+fn physical_lobes(style: &MaterialStyle, roughness: f32, region_weight: f32) -> Vec<ReflectionLobe> {
+    let wet = (1.0 - style.wetness.clamp(0.0, 1.0) * 0.85).clamp(0.15, 1.0);
+    let broad = ReflectionLobe::full((roughness * wet).clamp(0.04, 1.0));
+    let narrow_weight = (style.narrow_weight.clamp(0.0, 1.0) * region_weight.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    if narrow_weight <= 0.0 {
+        return vec![broad];
+    }
+    vec![
+        ReflectionLobe { roughness: broad.roughness, weight: 1.0 - narrow_weight, mask: 1.0 },
+        ReflectionLobe {
+            roughness: (style.narrow_roughness.clamp(0.04, 1.0) * wet).clamp(0.04, 1.0),
+            weight: narrow_weight,
+            mask: 1.0,
+        },
+    ]
+}
+
 fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRender<'_>) -> [u8; 4] {
     let Some((sample, _)) = surface_sample(scene, buffers, index, slot)
     else {
         return rgb_byte(scene.background);
     };
     let normal = sample.normal;
+    let view = buffers.views[index];
+    let half = scene.half(view);
     let facing = dot3(normal, scene.light).max(0.0);
     let (band, gain) = slot.style.ramp_gain(facing);
     let shadowed = band + 1 < slot.style.band_gains.len();
@@ -637,7 +700,7 @@ fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRen
         + slot.style.hair_tip.clamp(0.0, 1.0) * sample.hair_mask;
     // offset shifts the lobe centre along the strand; it never moves the base
     // albedo.
-    let tangent_term = (dot3(strand, scene.half) + slot.style.hair_offset).clamp(-1.0, 1.0);
+    let tangent_term = (dot3(strand, half) + slot.style.hair_offset).clamp(-1.0, 1.0);
     let anis = (1.0 - tangent_term * tangent_term).clamp(0.0, 1.0).powf(4.0);
     let hair_primary = slot.style.hair_aniso.clamp(0.0, 1.0) * anis * strand_mask;
     let hair_secondary = slot.style.hair_secondary.clamp(0.0, 1.0) * anis * anis * strand_mask;
@@ -645,7 +708,7 @@ fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRen
     // toggle removes it without touching the primary specular; on other classes
     // this knob has no meaning.
     let eye_glint = if slot.style.class == ShadingClass::Eye && slot.style.eye_secondary {
-        let broad = (1.0 - dot3(normal, scene.half).abs()).clamp(0.0, 1.0).powf(2.0);
+        let broad = (1.0 - dot3(normal, half).abs()).clamp(0.0, 1.0).powf(2.0);
         slot.style.specular_strength * 0.35 * broad
     } else {
         0.0
@@ -653,25 +716,55 @@ fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRen
     let hair_transmission = slot.style.hair_transmission.clamp(0.0, 1.0)
         * dot3(normal, scale3(scene.light, -1.0)).max(0.0);
 
+    // : when physical specular is requested, share the boost microfacet
+    // model for the highlight and deduct its reserved share from the ramp
+    // diffuse; the legacy phong term is skipped so old styles stay identical.
+    let physical = slot.style.physical_specular;
+    let mut physical_specular = [0.0f32; 3];
+    if physical {
+        let dielectric = dielectric_f0(1.5);
+        let f0 = [
+            dielectric * slot.style.specular_color[0],
+            dielectric * slot.style.specular_color[1],
+            dielectric * slot.style.specular_color[2],
+        ];
+        let roughness = sample.roughness.unwrap_or(0.5);
+        let lobes = physical_lobes(&slot.style, roughness, sample.region_weight);
+        let shading = shade_direct(&DirectLight {
+            normal,
+            view,
+            light: scene.light,
+            base_color: sample.base,
+            f0,
+            roughness,
+            lobes: &lobes,
+        });
+        for axis in 0..3 {
+            rgb[axis] *= shading.diffuse_share[axis];
+            physical_specular[axis] = shading.specular[axis] * std::f32::consts::PI * slot.style.specular_strength;
+        }
+    }
+
     let rim = slot.style.rim_strength
-        * (1.0 - dot3(normal, scene.view).abs().clamp(0.0, 1.0)).max(0.0).powf(slot.style.rim_power);
-    let specular = slot.style.specular_strength * dot3(normal, scene.half).max(0.0).powf(slot.style.specular_power);
+        * (1.0 - dot3(normal, view).abs().clamp(0.0, 1.0)).max(0.0).powf(slot.style.rim_power);
+    let specular = if physical {
+        0.0
+    }
+    else {
+        slot.style.specular_strength * dot3(normal, half).max(0.0).powf(slot.style.specular_power)
+    };
     let backlight = slot.style.backlight * dot3(normal, scale3(scene.light, -1.0)).max(0.0);
     let emission_scale = slot.style.emission_strength;
     for axis in 0..3 {
         rgb[axis] += slot.style.rim_color[axis] * rim;
         rgb[axis] += slot.style.specular_color[axis] * specular;
+        rgb[axis] += physical_specular[axis];
         rgb[axis] += slot.style.specular_color[axis] * (hair_primary + hair_secondary + eye_glint);
         rgb[axis] += slot.style.backlight_color[axis] * (backlight + hair_transmission);
         rgb[axis] += slot.style.emission[axis] * emission_scale + sample.emission_map[axis] * emission_scale;
     }
     let _ = sample.alpha;
-    [
-        linear_to_srgb_byte(rgb[0]),
-        linear_to_srgb_byte(rgb[1]),
-        linear_to_srgb_byte(rgb[2]),
-        255,
-    ]
+    encode_linear(scene, rgb)
 }
 
 fn shade_material(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRender<'_>) -> [u8; 4] {
@@ -680,14 +773,43 @@ fn shade_material(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &Slo
         return rgb_byte(scene.background);
     };
     let normal = sample.normal;
-    let facing = dot3(normal, scene.light).max(0.0);
+    let view = buffers.views[index];
+    let half = scene.half(view);
+    let facing = scene.facing(dot3(normal, scene.light));
     let intensity = scene.ambient + (1.0 - scene.ambient) * facing;
     let mut rgb = [sample.base[0] * intensity, sample.base[1] * intensity, sample.base[2] * intensity];
     let metallic = sample.metallic.unwrap_or(0.0);
-    if sample.roughness.is_some() || slot.metallic_factor.is_some() || slot.roughness_factor.is_some() {
+    let env = scene.environment(sample.roughness.unwrap_or(0.5));
+    for axis in 0..3 {
+        rgb[axis] += env[axis];
+    }
+    if slot.style.physical_specular {
+        let dielectric = dielectric_f0(1.5);
+        let f0 = [
+            dielectric * slot.style.specular_color[0] * (1.0 - metallic) + sample.base[0] * metallic,
+            dielectric * slot.style.specular_color[1] * (1.0 - metallic) + sample.base[1] * metallic,
+            dielectric * slot.style.specular_color[2] * (1.0 - metallic) + sample.base[2] * metallic,
+        ];
+        let roughness = sample.roughness.unwrap_or(0.5);
+        let lobes = physical_lobes(&slot.style, roughness, sample.region_weight);
+        let shading = shade_direct(&DirectLight {
+            normal,
+            view,
+            light: scene.light,
+            base_color: sample.base,
+            f0,
+            roughness,
+            lobes: &lobes,
+        });
+        for axis in 0..3 {
+            rgb[axis] = rgb[axis] * shading.diffuse_share[axis]
+                + shading.specular[axis] * std::f32::consts::PI * slot.style.specular_strength;
+        }
+    }
+    else if sample.roughness.is_some() || slot.metallic_factor.is_some() || slot.roughness_factor.is_some() {
         let roughness = sample.roughness.unwrap_or(1.0).clamp(0.04, 1.0);
         let shininess = (2.0 / roughness.powi(4) - 2.0).clamp(1.0, 2048.0);
-        let specular = dot3(normal, scene.half).max(0.0).powf(shininess);
+        let specular = dot3(normal, half).max(0.0).powf(shininess);
         for axis in 0..3 {
             let albedo = rgb[axis] * (1.0 - metallic * 0.85);
             let tint = sample.base[axis] * metallic + 0.04 * (1.0 - metallic);
@@ -699,7 +821,7 @@ fn shade_material(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &Slo
             rgb[axis] *= 1.0 - metallic * 0.85;
         }
     }
-    let specular = slot.style.specular_strength * dot3(normal, scene.half).max(0.0).powf(slot.style.specular_power);
+    let specular = slot.style.specular_strength * dot3(normal, half).max(0.0).powf(slot.style.specular_power);
     let emission_scale = slot.style.emission_strength;
     for axis in 0..3 {
         rgb[axis] += slot.style.specular_color[axis] * specular;
@@ -716,16 +838,65 @@ fn shade_material(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &Slo
             rgb[axis] = rgb[axis] * alpha + background[axis] * (1.0 - alpha);
         }
     }
-    [
-        linear_to_srgb_byte(rgb[0]),
-        linear_to_srgb_byte(rgb[1]),
-        linear_to_srgb_byte(rgb[2]),
-        255,
-    ]
+    encode_linear(scene, rgb)
 }
 
 fn rgb_byte(color: [u8; 3]) -> [u8; 4] {
     [color[0], color[1], color[2], 255]
+}
+
+/// : bloom only spreads energy from bright pixels; zero strength is a no-op.
+fn apply_bloom(image: &mut [u8], width: u32, height: u32, strength: f32) {
+    if strength <= 0.0 {
+        return;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let source = image.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let offset = (y * w + x) * 4;
+            let luminance = (0.2126 * f32::from(source[offset]) + 0.7152 * f32::from(source[offset + 1])
+                + 0.0722 * f32::from(source[offset + 2]))
+                / 255.0;
+            if luminance <= 0.6 {
+                continue;
+            }
+            let add = (luminance - 0.6) * strength * 255.0;
+            for dy in -1i32..=1 {
+                let ny = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
+                for dx in -1i32..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let nx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
+                    let target = (ny * w + nx) * 4;
+                    for channel in 0..3 {
+                        let value = f32::from(image[target + channel]) + add / 5.0;
+                        image[target + channel] = value.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// : optional linear HDR display transform; absent keeps legacy bytes.
+fn encode_linear(scene: &Scene<'_>, rgb: [f32; 3]) -> [u8; 4] {
+    let Some(display) = &scene.styling.display else {
+        return [linear_to_srgb_byte(rgb[0]), linear_to_srgb_byte(rgb[1]), linear_to_srgb_byte(rgb[2]), 255];
+    };
+    if display.tone_mapping {
+        let out = media_viewport::display::display_encode(rgb, display.exposure);
+        return [out[0], out[1], out[2], 255];
+    }
+    let exposed = media_viewport::display::expose(rgb, display.exposure);
+    [
+        media_viewport::display::linear_to_srgb_byte(exposed[0]),
+        media_viewport::display::linear_to_srgb_byte(exposed[1]),
+        media_viewport::display::linear_to_srgb_byte(exposed[2]),
+        255,
+    ]
 }
 
 fn shade_clay(scene: &Scene<'_>, buffers: &Buffers, index: usize, checkbox: Option<[u8; 3]>) -> [u8; 4] {
@@ -990,7 +1161,7 @@ pub(crate) fn render_passes(
         color: [0.5, 0.5, 0.5, 1.0],
     };
     for pass in &options.passes {
-        let image = match pass {
+        let mut image = match pass {
             Pass::Material => {
                 let mut image = Vec::with_capacity(pixels * 4);
                 for index in 0..pixels {
@@ -998,8 +1169,14 @@ pub(crate) fn render_passes(
                         image.extend_from_slice(&rgb_byte(scene.background));
                         continue;
                     }
-                    let slot = scene.slot(buffers.materials[index]).unwrap_or(&empty_slot);
-                    image.extend_from_slice(&shade_material(&scene, &buffers, index, slot));
+                    let base = scene.slot(buffers.materials[index]).unwrap_or(&empty_slot);
+                    if let Some(style) = scene.styling.object_style(buffers.object_ids[index], buffers.materials[index]) {
+                        let mut slot = base.clone();
+                        slot.style = style.clone();
+                        image.extend_from_slice(&shade_material(&scene, &buffers, index, &slot));
+                    } else {
+                        image.extend_from_slice(&shade_material(&scene, &buffers, index, base));
+                    }
                 }
                 image
             }
@@ -1010,8 +1187,14 @@ pub(crate) fn render_passes(
                         image.extend_from_slice(&rgb_byte(scene.background));
                         continue;
                     }
-                    let slot = scene.slot(buffers.materials[index]).unwrap_or(&empty_slot);
-                    image.extend_from_slice(&shade_toon(&scene, &buffers, index, slot));
+                    let base = scene.slot(buffers.materials[index]).unwrap_or(&empty_slot);
+                    if let Some(style) = scene.styling.object_style(buffers.object_ids[index], buffers.materials[index]) {
+                        let mut slot = base.clone();
+                        slot.style = style.clone();
+                        image.extend_from_slice(&shade_toon(&scene, &buffers, index, &slot));
+                    } else {
+                        image.extend_from_slice(&shade_toon(&scene, &buffers, index, base));
+                    }
                 }
                 draw_outlines(&scene, &groups, &buffers, &mut image);
                 image
@@ -1047,6 +1230,11 @@ pub(crate) fn render_passes(
             }
             _ => continue,
         };
+        if matches!(pass, Pass::Material | Pass::Toon) {
+            if let Some(display) = &styling.display {
+                apply_bloom(&mut image, buffers.width, buffers.height, display.bloom);
+            }
+        }
         images.insert(*pass, image);
     }
     Ok(images)

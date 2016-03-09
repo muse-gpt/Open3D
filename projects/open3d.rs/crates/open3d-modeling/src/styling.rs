@@ -30,6 +30,14 @@ pub fn try_run_style_command(
             let style = styling.apply_material_style(*slot, patch)?;
             ModelingResult::SetMaterialStyle(MaterialStyleResult { slot: *slot, style })
         }
+        ModelingCommand::SetObjectMaterialStyle { object, slot, patch } => {
+            require_slot(document, *slot)?;
+            if !document.objects().iter().any(|existing| existing.id.0 == *object) {
+                return Err(Error::invalid_input(format!("styling: object {object} does not exist")));
+            }
+            let style = styling.apply_object_style(*object, *slot, patch)?;
+            ModelingResult::SetMaterialStyle(MaterialStyleResult { slot: *slot, style })
+        }
         ModelingCommand::SetTextureBinding { slot, usage, texture, patch } => {
             require_slot(document, *slot)?;
             if let Some(index) = texture

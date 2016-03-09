@@ -452,7 +452,11 @@ pub fn styling_export_losses(styling: &open3d_document::style::Styling) -> Vec<G
         });
     }
     let mut character = false;
+    let mut layered = false;
     for style in styling.materials.values() {
+        if style.physical_specular || style.narrow_weight.abs() > 1e-6 || style.wetness.abs() > 1e-6 {
+            layered = true;
+        }
         if style.face_shadow.abs() > 1e-6
             || style.face_softness.abs() > 1e-6
             || style.face_protect.abs() > 1e-6
@@ -475,6 +479,23 @@ pub fn styling_export_losses(styling: &open3d_document::style::Styling) -> Vec<G
             disposition: GlbLossDisposition::Dropped,
             target: "material".into(),
             detail: "face shadow, protection, bang projection, hair anisotropic highlight, root/tip mask and eye secondary highlight are product styling not represented in glTF".into(),
+        });
+    }
+    if !styling.object_styles.is_empty() {
+        layered = true;
+        losses.push(GlbLoss {
+            code: "object-material-override-dropped".into(),
+            disposition: GlbLossDisposition::Dropped,
+            target: "objectMaterials".into(),
+            detail: " per-object material overrides are product styling not represented in glTF".into(),
+        });
+    }
+    if layered {
+        losses.push(GlbLoss {
+            code: "layered-specular-dropped".into(),
+            disposition: GlbLossDisposition::Dropped,
+            target: "material".into(),
+            detail: " physical dual-lobe specular, narrow roughness/weight and runtime wetness are product styling not represented in glTF".into(),
         });
     }
     losses

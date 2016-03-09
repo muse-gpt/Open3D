@@ -129,6 +129,20 @@ pub struct MaterialStyle {
     pub hair_transmission: f32,
     /// eye secondary highlight toggle; when false the second eye glint is suppressed.
     pub eye_secondary: bool,
+    /// : evaluate specular with the shared GGX/Smith/Fresnel microfacet
+    /// model, consuming the roughness map. False keeps the legacy Toon/Material
+    /// highlight byte-for-byte so earlier documents render unchanged.
+    pub physical_specular: bool,
+    /// : roughness of the narrow (second) reflection peak, `0.04..=1`.
+    pub narrow_roughness: f32,
+    /// : share of the specular budget given to the narrow peak, `0..=1`.
+    /// Zero keeps a single broad peak; a bound mask map weighs it per region.
+    pub narrow_weight: f32,
+    /// : runtime wetness overlay in `0..=1`; drives roughness down without
+    /// changing the authored material definition.
+    pub wetness: f32,
+    /// : optional shared surface name referenced by this slot.
+    pub surface: Option<String>,
 }
 
 impl Default for MaterialStyle {
@@ -170,6 +184,11 @@ impl MaterialStyle {
             hair_tip: 0.0,
             hair_transmission: 0.0,
             eye_secondary: false,
+            physical_specular: false,
+            narrow_roughness: 0.25,
+            narrow_weight: 0.0,
+            wetness: 0.0,
+            surface: None,
         };
         match class {
             ShadingClass::Classic => {}
@@ -307,6 +326,9 @@ impl MaterialStyle {
         scalar(self.hair_root, "hairRoot", 0.0, 1.0)?;
         scalar(self.hair_tip, "hairTip", 0.0, 1.0)?;
         scalar(self.hair_transmission, "hairTransmission", 0.0, 1.0)?;
+        scalar(self.narrow_roughness, "narrowRoughness", 0.04, 1.0)?;
+        scalar(self.narrow_weight, "narrowWeight", 0.0, 1.0)?;
+        scalar(self.wetness, "wetness", 0.0, 1.0)?;
         Ok(())
     }
 }
@@ -370,6 +392,16 @@ pub struct MaterialStylePatch {
     pub hair_transmission: Option<f32>,
     /// eye secondary highlight toggle.
     pub eye_secondary: Option<bool>,
+    /// : switch the specular path to the shared GGX microfacet model.
+    pub physical_specular: Option<bool>,
+    /// : narrow peak roughness.
+    pub narrow_roughness: Option<f32>,
+    /// : narrow peak budget share.
+    pub narrow_weight: Option<f32>,
+    /// : runtime wetness overlay.
+    pub wetness: Option<f32>,
+    /// : optional shared surface name to reference.
+    pub surface: Option<String>,
 }
 
 impl MaterialStylePatch {
@@ -475,6 +507,21 @@ impl MaterialStylePatch {
         }
         if let Some(value) = self.eye_secondary {
             style.eye_secondary = value;
+        }
+        if let Some(value) = self.physical_specular {
+            style.physical_specular = value;
+        }
+        if let Some(value) = self.narrow_roughness {
+            style.narrow_roughness = value;
+        }
+        if let Some(value) = self.narrow_weight {
+            style.narrow_weight = value;
+        }
+        if let Some(value) = self.wetness {
+            style.wetness = value;
+        }
+        if let Some(value) = &self.surface {
+            style.surface = Some(value.clone());
         }
         style.validate()?;
         Ok(style)
@@ -923,6 +970,74 @@ pub struct DefinitionNormals {
     pub vertices: BTreeMap<u32, [f32; 3]>,
 }
 
+/// : linear HDR display settings; absent preserves the legacy sRGB-free path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplayStyle {
+    /// Linear exposure factor before tone mapping (0..=8).
+    pub exposure: f32,
+    /// Apply the ACES-fitted filmic curve instead of direct sRGB encoding.
+    pub tone_mapping: bool,
+    /// Reserved bloom strength (0..=1); zero keeps the sharp buffer.
+    pub bloom: f32,
+    /// rectangular/area light width in cosine units; zero is a hard directional key.
+    pub rect_light_width: f32,
+    /// optional constant environment fill colour (linear RGB).
+    pub environment: Option<[f32; 3]>,
+}
+
+impl Default for DisplayStyle {
+    fn default() -> Self {
+        Self { exposure: 1.0, tone_mapping: false, bloom: 0.0, rect_light_width: 0.0, environment: None }
+    }
+}
+
+/// : named surface region weights (gloss/wetness overrides live here).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SurfaceRegion {
+    /// Region name referenced by instance patches.
+    pub name: String,
+    /// Optional gloss multiplier for this region (0..=1).
+    pub gloss: Option<f32>,
+    /// Optional wetness override for this region (0..=1).
+    pub wetness: Option<f32>,
+}
+
+/// : shared surface definition referenced by materials.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Surface {
+    /// Linear base colour.
+    pub base_color: [f32; 3],
+    /// Broad-lobe roughness (0.04..=1).
+    pub roughness: f32,
+    /// Enable the physical dual-lobe specular budget.
+    pub physical_specular: bool,
+    /// Narrow-lobe roughness (0.04..=1).
+    pub narrow_roughness: f32,
+    /// Narrow-lobe weight (0..=1).
+    pub narrow_weight: f32,
+    /// Diffuse model name: `soft` (continuous) or `stepped` (ramp).
+    pub diffuse_model: String,
+    /// Diffuse scattering amount (0..=1).
+    pub scattering: f32,
+    /// Named regions bound to masks.
+    pub regions: Vec<SurfaceRegion>,
+}
+
+impl Default for Surface {
+    fn default() -> Self {
+        Self {
+            base_color: [1.0, 1.0, 1.0],
+            roughness: 0.5,
+            physical_specular: false,
+            narrow_roughness: 0.25,
+            narrow_weight: 0.0,
+            diffuse_model: "soft".into(),
+            scattering: 0.0,
+            regions: Vec::new(),
+        }
+    }
+}
+
 /// All Open3D styling extension data of one document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Styling {
@@ -938,6 +1053,12 @@ pub struct Styling {
     pub group_outlines: Vec<GroupOutline>,
     /// Authored normals keyed by definition id.
     pub normals: BTreeMap<u32, DefinitionNormals>,
+    /// : per-object material style overrides keyed by object id, then slot.
+    pub object_styles: BTreeMap<u32, BTreeMap<u16, MaterialStyle>>,
+    /// : optional exposure/tone-mapping display settings.
+    pub display: Option<DisplayStyle>,
+    /// : shared named surface definitions referenced by materials.
+    pub surfaces: BTreeMap<String, Surface>,
 }
 
 impl Styling {
@@ -950,6 +1071,9 @@ impl Styling {
             && self.material_outlines.is_empty()
             && self.group_outlines.is_empty()
             && self.normals.is_empty()
+            && self.object_styles.is_empty()
+            && self.display.is_none()
+            && self.surfaces.is_empty()
     }
 
     /// Whether any definition carries authored normals.
@@ -961,7 +1085,26 @@ impl Styling {
     /// The style of one slot, falling back to the neutral classic ramp.
     #[must_use]
     pub fn style_for(&self, slot: u16) -> MaterialStyle {
-        self.materials.get(&slot).cloned().unwrap_or_default()
+        let mut style = self.materials.get(&slot).cloned().unwrap_or_default();
+        if let Some(name) = style.surface.as_ref() {
+            if let Some(surface) = self.surfaces.get(name) {
+                style.physical_specular = surface.physical_specular;
+                style.narrow_roughness = surface.narrow_roughness;
+                style.narrow_weight = surface.narrow_weight;
+            }
+        }
+        style
+    }
+
+    /// : per-object material override, if one was contributed.
+    #[must_use]
+    pub fn object_style(&self, object: u32, slot: u16) -> Option<&MaterialStyle> {
+        self.object_styles.get(&object).and_then(|slots| slots.get(&slot))
+    }
+
+    /// : replace one object/slot material override.
+    pub fn set_object_style(&mut self, object: u32, slot: u16, style: MaterialStyle) {
+        self.object_styles.entry(object).or_default().insert(slot, style);
     }
 
     /// The global outline, falling back to the default.
@@ -993,7 +1136,34 @@ impl Styling {
     /// Applies a material style patch to one slot.
     pub fn apply_material_style(&mut self, slot: u16, patch: &MaterialStylePatch) -> Result<MaterialStyle, Error> {
         let style = patch.apply(self.materials.get(&slot))?;
+        // : a per-region narrow peak needs its mask map; report the slot
+        // and usage instead of silently shading a full-strength narrow lobe.
+        if style.narrow_weight > 0.0 && self.binding(slot, TextureUsageStyle::Mask).is_none() {
+            return Err(Error::invalid_input(format!(
+                "styling: slot {slot} narrowWeight needs a mask texture binding (usage mask)"
+            )));
+        }
         self.materials.insert(slot, style.clone());
+        Ok(style)
+    }
+
+    /// Applies a material style patch to one instance/tuple slot and returns the resolved style.
+    ///
+    /// # Errors
+    /// The patch is invalid, the style is invalid, or a narrow peak lacks its mask binding.
+    pub fn apply_object_style(&mut self, object: u32, slot: u16, patch: &MaterialStylePatch) -> Result<MaterialStyle, Error> {
+        let base = self
+            .object_style(object, slot)
+            .cloned()
+            .unwrap_or_else(|| self.materials.get(&slot).cloned().unwrap_or_default());
+        let style = patch.apply(Some(&base))?;
+        style.validate()?;
+        if style.narrow_weight > 0.0 && self.binding(slot, TextureUsageStyle::Mask).is_none() {
+            return Err(Error::invalid_input(format!(
+                "styling: object {object} slot {slot} narrowWeight needs a mask texture binding (usage mask)"
+            )));
+        }
+        self.set_object_style(object, slot, style.clone());
         Ok(style)
     }
 
@@ -1124,6 +1294,59 @@ impl Styling {
             }
             root.insert("normals".into(), Value::Object(definitions));
         }
+        if !self.object_styles.is_empty() {
+            let mut objects = Map::new();
+            for (object, slots) in &self.object_styles {
+                let mut entry = Map::new();
+                for (slot, style) in slots {
+                    entry.insert(slot.to_string(), material_style_to_json(style));
+                }
+                objects.insert(object.to_string(), Value::Object(entry));
+            }
+            root.insert("objectMaterials".into(), Value::Object(objects));
+        }
+        if let Some(display) = &self.display {
+            let mut entry = Map::new();
+            entry.insert("exposure".into(), Value::from(f64::from(display.exposure)));
+            entry.insert("toneMapping".into(), Value::Bool(display.tone_mapping));
+            entry.insert("bloom".into(), Value::from(f64::from(display.bloom)));
+            entry.insert("rectLightWidth".into(), Value::from(f64::from(display.rect_light_width)));
+            if let Some(env) = display.environment {
+                entry.insert("environment".into(), serde_json::json!([env[0], env[1], env[2]]));
+            }
+            root.insert("display".into(), Value::Object(entry));
+        }
+        if !self.surfaces.is_empty() {
+            let mut surfaces = Map::new();
+            for (name, surface) in &self.surfaces {
+                let mut entry = Map::new();
+                entry.insert("baseColor".into(), serde_json::json!(surface.base_color));
+                entry.insert("roughness".into(), Value::from(f64::from(surface.roughness)));
+                entry.insert("physicalSpecular".into(), Value::Bool(surface.physical_specular));
+                entry.insert("narrowRoughness".into(), Value::from(f64::from(surface.narrow_roughness)));
+                entry.insert("narrowWeight".into(), Value::from(f64::from(surface.narrow_weight)));
+                entry.insert("diffuseModel".into(), Value::String(surface.diffuse_model.clone()));
+                entry.insert("scattering".into(), Value::from(f64::from(surface.scattering)));
+                let regions = surface
+                    .regions
+                    .iter()
+                    .map(|region| {
+                        let mut value = Map::new();
+                        value.insert("name".into(), Value::String(region.name.clone()));
+                        if let Some(gloss) = region.gloss {
+                            value.insert("gloss".into(), Value::from(f64::from(gloss)));
+                        }
+                        if let Some(wetness) = region.wetness {
+                            value.insert("wetness".into(), Value::from(f64::from(wetness)));
+                        }
+                        Value::Object(value)
+                    })
+                    .collect();
+                entry.insert("regions".into(), Value::Array(regions));
+                surfaces.insert(name.clone(), Value::Object(entry));
+            }
+            root.insert("surfaces".into(), Value::Object(surfaces));
+        }
         Value::Object(root)
     }
 
@@ -1193,6 +1416,122 @@ impl Styling {
             for (definition, entry) in expect_object(normals, "styling.normals")? {
                 let definition = parse_definition(definition)?;
                 styling.normals.insert(definition, definition_normals_from_json(entry)?);
+            }
+        }
+        if let Some(objects) = object.get("objectMaterials") {
+            for (object, entry) in expect_object(objects, "styling.objectMaterials")? {
+                let object = parse_definition(object)?;
+                let mut slots = BTreeMap::new();
+                for (slot, style) in expect_object(entry, "styling.objectMaterials.object")? {
+                    let slot = parse_slot(slot)?;
+                    let style = material_style_from_json(style)?;
+                    style.validate()?;
+                    slots.insert(slot, style);
+                }
+                if !slots.is_empty() {
+                    styling.object_styles.insert(object, slots);
+                }
+            }
+        }
+        if let Some(display) = object.get("display") {
+            let fields = expect_object(display, "styling.display")?;
+            let exposure = match fields.get("exposure") {
+                Some(value) if !value.is_null() => number(value, "styling.display.exposure")?,
+                _ => 1.0,
+            };
+            if !(0.0..=8.0).contains(&exposure) {
+                return Err(Error::invalid_input("styling.display.exposure: must be within 0..=8"));
+            }
+            let bloom = match fields.get("bloom") {
+                Some(value) if !value.is_null() => number(value, "styling.display.bloom")?,
+                _ => 0.0,
+            };
+            if !(0.0..=1.0).contains(&bloom) {
+                return Err(Error::invalid_input("styling.display.bloom: must be within 0..=1"));
+            }
+            let rect_light_width = match fields.get("rectLightWidth") {
+                Some(value) if !value.is_null() => number(value, "styling.display.rectLightWidth")?,
+                _ => 0.0,
+            };
+            if !(0.0..=2.0).contains(&rect_light_width) {
+                return Err(Error::invalid_input("styling.display.rectLightWidth: must be within 0..=2"));
+            }
+            let environment = match fields.get("environment") {
+                Some(Value::Array(values)) if values.len() == 3 => Some([
+                    number(&values[0], "styling.display.environment[0]")?,
+                    number(&values[1], "styling.display.environment[1]")?,
+                    number(&values[2], "styling.display.environment[2]")?,
+                ]),
+                Some(Value::Null) | None => None,
+                _ => return Err(Error::invalid_input("styling.display.environment: expected three numbers")),
+            };
+            let tone_mapping = fields.get("toneMapping").and_then(Value::as_bool).unwrap_or(false);
+            styling.display = Some(DisplayStyle { exposure, tone_mapping, bloom, rect_light_width, environment });
+        }
+        if let Some(surfaces) = object.get("surfaces") {
+            for (name, entry) in expect_object(surfaces, "styling.surfaces")? {
+                let fields = expect_object(entry, "styling.surfaces.surface")?;
+                let base_color = match fields.get("baseColor") {
+                    Some(Value::Array(values)) if values.len() == 3 => [
+                        number(&values[0], "styling.surfaces.baseColor[0]")?,
+                        number(&values[1], "styling.surfaces.baseColor[1]")?,
+                        number(&values[2], "styling.surfaces.baseColor[2]")?,
+                    ],
+                    _ => [1.0, 1.0, 1.0],
+                };
+                let roughness = optional_number(fields, "roughness", 0.5, "styling.surfaces.roughness")?;
+                let narrow_roughness = optional_number(fields, "narrowRoughness", 0.25, "styling.surfaces.narrowRoughness")?;
+                let narrow_weight = optional_number(fields, "narrowWeight", 0.0, "styling.surfaces.narrowWeight")?;
+                let scattering = optional_number(fields, "scattering", 0.0, "styling.surfaces.scattering")?;
+                if !(0.04..=1.0).contains(&roughness)
+                    || !(0.04..=1.0).contains(&narrow_roughness)
+                    || !(0.0..=1.0).contains(&narrow_weight)
+                    || !(0.0..=1.0).contains(&scattering)
+                {
+                    return Err(Error::invalid_input(format!("styling.surfaces.{name}: parameter out of range")));
+                }
+                let diffuse_model = fields.get("diffuseModel").and_then(Value::as_str).unwrap_or("soft").to_owned();
+                if diffuse_model != "soft" && diffuse_model != "stepped" {
+                    return Err(Error::invalid_input(format!("styling.surfaces.{name}.diffuseModel: expected soft or stepped")));
+                }
+                let mut regions = Vec::new();
+                if let Some(Value::Array(entries)) = fields.get("regions") {
+                    for region in entries {
+                        let region = expect_object(region, "styling.surfaces.regions")?;
+                        let region_name = region
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| Error::invalid_input(format!("styling.surfaces.{name}.regions: missing name")))?
+                            .to_owned();
+                        let gloss = match region.get("gloss") {
+                            Some(value) if !value.is_null() => Some(number(value, "styling.surfaces.regions.gloss")?),
+                            _ => None,
+                        };
+                        let wetness = match region.get("wetness") {
+                            Some(value) if !value.is_null() => Some(number(value, "styling.surfaces.regions.wetness")?),
+                            _ => None,
+                        };
+                        if gloss.is_some_and(|value| !(0.0..=1.0).contains(&value))
+                            || wetness.is_some_and(|value| !(0.0..=1.0).contains(&value))
+                        {
+                            return Err(Error::invalid_input(format!("styling.surfaces.{name}.regions.{region_name}: value out of range")));
+                        }
+                        regions.push(SurfaceRegion { name: region_name, gloss, wetness });
+                    }
+                }
+                styling.surfaces.insert(
+                    name.clone(),
+                    Surface {
+                        base_color,
+                        roughness,
+                        physical_specular: fields.get("physicalSpecular").and_then(Value::as_bool).unwrap_or(false),
+                        narrow_roughness,
+                        narrow_weight,
+                        diffuse_model,
+                        scattering,
+                        regions,
+                    },
+                );
             }
         }
         Ok(styling)
@@ -1323,6 +1662,13 @@ fn material_style_to_json(style: &MaterialStyle) -> Value {
     object.insert("hairTip".into(), json!(style.hair_tip));
     object.insert("hairTransmission".into(), json!(style.hair_transmission));
     object.insert("eyeSecondary".into(), Value::Bool(style.eye_secondary));
+    object.insert("physicalSpecular".into(), Value::Bool(style.physical_specular));
+    object.insert("narrowRoughness".into(), json!(style.narrow_roughness));
+    object.insert("narrowWeight".into(), json!(style.narrow_weight));
+    object.insert("wetness".into(), json!(style.wetness));
+    if let Some(surface) = &style.surface {
+        object.insert("surface".into(), Value::String(surface.clone()));
+    }
     Value::Object(object)
 }
 
@@ -1370,6 +1716,19 @@ fn material_style_from_json(value: &Value) -> Result<MaterialStyle, Error> {
             Some(Value::Bool(value)) => *value,
             Some(_) => return Err(Error::invalid_input("styling: eyeSecondary must be a boolean")),
             None => defaults.eye_secondary,
+        },
+        physical_specular: match object.get("physicalSpecular") {
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(Error::invalid_input("styling: physicalSpecular must be a boolean")),
+            None => defaults.physical_specular,
+        },
+        narrow_roughness: optional_number(object, "narrowRoughness", defaults.narrow_roughness, "narrowRoughness")?,
+        narrow_weight: optional_number(object, "narrowWeight", defaults.narrow_weight, "narrowWeight")?,
+        wetness: optional_number(object, "wetness", defaults.wetness, "wetness")?,
+        surface: match object.get("surface") {
+            Some(Value::String(name)) => Some(name.clone()),
+            Some(Value::Null) | None => None,
+            Some(_) => return Err(Error::invalid_input("styling: surface must be a string")),
         },
     };
     Ok(style)

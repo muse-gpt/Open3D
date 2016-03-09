@@ -413,6 +413,22 @@ export type Command =
           readonly normalScale?: number;
       }
     | {
+          readonly kind: 'set-material-style';
+          /** Existing material slot index. */
+          readonly slot: number;
+          /** Partial style; absent members keep their current values. */
+          readonly style: MaterialStylePatch;
+      }
+    | {
+          readonly kind: 'set-object-material-style';
+          /** Target object id (one instance among those sharing a definition). */
+          readonly object: number;
+          /** Material slot index. */
+          readonly slot: number;
+          /** Partial override merged over that object's current style; narrow peaks still need the slot's mask. */
+          readonly style: MaterialStylePatch;
+      }
+    | {
           readonly kind: 'skeleton-set';
           /** Joint records in numbered order; parents are named, not numbered. */
           readonly joints: readonly JointDeclaration[];
@@ -1456,6 +1472,54 @@ export interface TextureResult {
 
 /** Which map a material slot fills with a texture. */
 export type TextureUsage = 'base' | 'normal' | 'metallic-roughness';
+
+/** Product shading class used by `set-material-style`. */
+export type ShadingClass = 'classic' | 'skin' | 'hair' | 'cloth' | 'metal' | 'eye';
+
+/**
+ * Partial material style patch. All numeric fields are authored values; the
+ * rendering math stays native.  adds the dual-lobe and wetness controls.
+ */
+export interface MaterialStylePatch {
+    readonly class?: ShadingClass;
+    readonly bands?: readonly number[];
+    readonly bandGains?: readonly number[];
+    readonly shadowTint?: readonly [number, number, number];
+    readonly rimColor?: readonly [number, number, number];
+    readonly rimStrength?: number;
+    readonly rimPower?: number;
+    readonly specularColor?: readonly [number, number, number];
+    readonly specularStrength?: number;
+    readonly specularPower?: number;
+    readonly emission?: readonly [number, number, number];
+    readonly emissionStrength?: number;
+    readonly backlight?: number;
+    readonly backlightColor?: readonly [number, number, number];
+    readonly transparencyCutoff?: number;
+    readonly maskFloor?: number;
+    readonly doubleSided?: boolean;
+    readonly faceShadow?: number;
+    readonly faceSoftness?: number;
+    readonly faceProtect?: number;
+    readonly bangStrength?: number;
+    readonly hairAniso?: number;
+    readonly hairSecondary?: number;
+    readonly hairOffset?: number;
+    readonly hairRoot?: number;
+    readonly hairTip?: number;
+    readonly hairTransmission?: number;
+    readonly eyeSecondary?: boolean;
+    /** Enable the Boost dual-lobe physical specular budget. */
+    readonly physicalSpecular?: boolean;
+    /** Narrow-lobe roughness (0.04..=1); the broad lobe keeps the base roughness. */
+    readonly narrowRoughness?: number;
+    /** Narrow-lobe weight (0..=1); requires a `mask` texture binding per slot. */
+    readonly narrowWeight?: number;
+    /** Runtime wetness overlay (0..=1), independent of authored gloss. */
+    readonly wetness?: number;
+    /** Shared surface name declared in `Styling.surfaces`. */
+    readonly surface?: string;
+}
 
 /** Which texture a material slot points at now, or `null` for none. */
 export interface TextureAssignResult {

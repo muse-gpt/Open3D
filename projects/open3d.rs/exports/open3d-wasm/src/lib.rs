@@ -203,6 +203,11 @@ struct MaterialStylePatchDto {
     hair_tip: Option<f32>,
     hair_transmission: Option<f32>,
     eye_secondary: Option<bool>,
+    physical_specular: Option<bool>,
+    narrow_roughness: Option<f32>,
+    narrow_weight: Option<f32>,
+    wetness: Option<f32>,
+    surface: Option<String>,
 }
 
 #[wasm_object(deny_unknown_fields)]
@@ -272,6 +277,11 @@ struct MaterialStyleDto {
     hair_tip: f32,
     hair_transmission: f32,
     eye_secondary: bool,
+    physical_specular: bool,
+    narrow_roughness: f32,
+    narrow_weight: f32,
+    wetness: f32,
+    surface: Option<String>,
 }
 
 #[wasm_object]
@@ -1288,6 +1298,7 @@ enum CommandDto {
     SetModelRoot { path: String, transform: TrsDto },
     SetModelPort { path: String, port: String, capability: String, version: Option<u32> },
     SetMaterialStyle { slot: u16, style: MaterialStylePatchDto },
+    SetObjectMaterialStyle { object: u32, slot: u16, style: MaterialStylePatchDto },
     SetTextureBinding {
         slot: u16,
         usage: String,
@@ -1373,6 +1384,11 @@ fn style_patch_into_core(dto: MaterialStylePatchDto) -> Result<MaterialStylePatc
         hair_tip: dto.hair_tip,
         hair_transmission: dto.hair_transmission,
         eye_secondary: dto.eye_secondary,
+        physical_specular: dto.physical_specular,
+        narrow_roughness: dto.narrow_roughness,
+        narrow_weight: dto.narrow_weight,
+        wetness: dto.wetness,
+            surface: dto.surface,
     })
 }
 
@@ -1939,6 +1955,9 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand, String> {
         CommandDto::SetMaterialStyle { slot, style } => {
             CoreCommand::Modeling(ModelingCommand::SetMaterialStyle { slot, patch: style_patch_into_core(style)? })
         }
+        CommandDto::SetObjectMaterialStyle { object, slot, style } => CoreCommand::Modeling(
+            ModelingCommand::SetObjectMaterialStyle { object, slot, patch: style_patch_into_core(style)? },
+        ),
         CommandDto::SetTextureBinding { slot, usage, texture, wrap_u, wrap_v, filter, channel } => {
             let usage = texture_usage_style_into_core(usage)?;
             let patch = TextureBindingPatch {
@@ -4085,6 +4104,11 @@ fn material_style_dto(style: MaterialStyle) -> MaterialStyleDto {
         hair_tip: style.hair_tip,
         hair_transmission: style.hair_transmission,
         eye_secondary: style.eye_secondary,
+        physical_specular: style.physical_specular,
+        narrow_roughness: style.narrow_roughness,
+        narrow_weight: style.narrow_weight,
+        wetness: style.wetness,
+            surface: style.surface.clone(),
     }
 }
 
