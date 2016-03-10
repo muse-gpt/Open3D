@@ -23,3 +23,7 @@ media-types = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+
+[features]
+# Forwards the real D3D12 preview to the viewport crate.
+gpu-d3d12 = ["open3d-viewport/gpu-d3d12"]

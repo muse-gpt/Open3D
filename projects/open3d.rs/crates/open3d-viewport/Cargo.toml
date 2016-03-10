@@ -19,4 +19,11 @@ media-mesh = { workspace = true }
 media-viewport = { workspace = true }
 media-types = { workspace = true }
 
+[features]
+# Real D3D12 hardware preview; the software path never enables it.
+gpu-d3d12 = ["dep:hardware-backend-dx12"]
+
+[target.'cfg(windows)'.dependencies]
+hardware-backend-dx12 = { workspace = true, optional = true }
+
 [dev-dependencies]

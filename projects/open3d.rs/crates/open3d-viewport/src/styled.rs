@@ -440,7 +440,7 @@ fn channel_value(texel: [f32; 4], channel: Option<char>, default: char) -> f32 {
     (texel[index] / 255.0).clamp(0.0, 1.0)
 }
 
-fn srgb_byte_to_linear(byte: u8) -> f32 {
+pub(crate) fn srgb_byte_to_linear(byte: u8) -> f32 {
     let value = f32::from(byte) / 255.0;
     if value <= 0.040_45 {
         value / 12.92
@@ -450,7 +450,7 @@ fn srgb_byte_to_linear(byte: u8) -> f32 {
     }
 }
 
-fn linear_to_srgb_byte(value: f32) -> u8 {
+pub(crate) fn linear_to_srgb_byte(value: f32) -> u8 {
     let value = value.clamp(0.0, 1.0);
     let srgb = if value <= 0.003_130_8 {
         12.92 * value
@@ -477,7 +477,7 @@ fn parse_hex_bytes(text: &str) -> Option<[u8; 4]> {
     }
 }
 
-fn parse_color_linear(text: &str) -> Option<[f32; 4]> {
+pub(crate) fn parse_color_linear(text: &str) -> Option<[f32; 4]> {
     let bytes = parse_hex_bytes(text)?;
     Some([
         srgb_byte_to_linear(bytes[0]),

@@ -61,6 +61,8 @@ use open3d_document::decode_styled;
 use open3d_document::style::Styling;
 
 mod styled;
+#[cfg(all(windows, feature = "gpu-d3d12"))]
+mod gpu;
 
 /// Resident texture decode / upload / cache-hit counters plus resident payload bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -190,6 +192,7 @@ pub fn pass_name(pass: Pass) -> &'static str {
         Pass::Checker => "checker",
         Pass::Material => "material",
         Pass::Toon => "toon",
+        Pass::LayeredSpecular => "layeredSpecular",
         Pass::Bones => "bones",
         Pass::Weights => "weights",
         Pass::Normals => "normals",
@@ -206,6 +209,7 @@ pub fn pass_named(name: &str) -> Result<Pass, Error> {
         "checker" => Pass::Checker,
         "material" => Pass::Material,
         "toon" => Pass::Toon,
+        "layeredSpecular" | "layered-specular" => Pass::LayeredSpecular,
         "bones" => Pass::Bones,
         "weights" => Pass::Weights,
         "normals" => Pass::Normals,
@@ -611,6 +615,205 @@ pub fn pick_styled(document: &MeshDocument, styling: &Styling, request: &PickReq
 pub fn pick_typed(document: &str, request: &PickRequest) -> Result<PickResult, Error> {
     let styled = decode_styled(document)?;
     pick_styled(&styled.document, &styled.styling, request)
+}
+
+/// Evidence from the hardware device that rasterised the preview.
+#[derive(Debug, Clone)]
+pub struct GpuEvidence {
+    /// Actual DXGI adapter name.
+    pub adapter: String,
+    /// Actual colour and depth sample count.
+    pub samples: u32,
+    /// Submitted indexed draws.
+    pub draws: u32,
+    /// Device time around raster, resolve and copy, when supported.
+    pub gpu_micros: Option<f64>,
+    /// GPU microseconds in raster/composite, resolve, post, and readback copy.
+    pub stages: Option<[f64; 4]>,
+    /// Unpadded linear RGBA16 readback bytes.
+    pub readback_bytes: usize,
+    /// Layer pass budget used by the depth-peeling pipeline.
+    pub layers: u32,
+    /// True for linear floating-point colour targets and resolve.
+    pub hdr: bool,
+    /// Peak component of the reconstructed linear frame.
+    pub peak: f32,
+    /// Pixels with a linear component above one before exposure.
+    pub over_one: usize,
+    /// CPU scene preparation duration.
+    pub prepare_ms: f64,
+    /// Host GPU submission and synchronous readback duration.
+    pub submit_ms: f64,
+    /// Host display conversion duration.
+    pub display_ms: f64,
+    /// Host PNG encoding duration.
+    pub png_ms: f64,
+}
+
+/// GPU-rendered image and its execution evidence.
+#[derive(Debug, Clone)]
+pub struct GpuRender {
+    /// PNG result under the requested observation.
+    pub image: RenderResult,
+    /// Device execution evidence.
+    pub evidence: GpuEvidence,
+    /// Optional unclipped linear RGBA16F readback in little-endian byte order.
+    pub linear_rgba16f: Option<Vec<u8>>,
+}
+
+/// Appearance family used for an observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookKind {
+    /// Byte-compatible original GPU preview.
+    Legacy,
+    /// Discrete bands and authored outline-friendly shading.
+    Toon,
+    /// Broad and narrow highlight lobes for the Korean character look.
+    Korean,
+    /// Continuous microfacet shading with the anime base colours preserved.
+    SemiRealistic,
+}
+
+impl LookKind {
+    /// PNG pass used for this appearance.
+    pub fn pass(self) -> Pass {
+        match self {
+            Self::Legacy | Self::Toon => Pass::Toon,
+            Self::Korean => Pass::LayeredSpecular,
+            Self::SemiRealistic => Pass::Material,
+        }
+    }
+}
+
+/// Versioned appearance selection; lighting controls are per observation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenderLook {
+    /// Appearance contract version; v1 retains the original render.
+    pub version: u32,
+    /// GPU diagnostic output index; zero is the final image.
+    pub diagnostic: u32,
+    /// Enables key-light shadow mapping.
+    pub shadows: bool,
+    /// Selected appearance family.
+    pub kind: LookKind,
+    /// Rectangle half-width and half-height, in tangent-angle units.
+    pub light_extent: [f32; 2],
+    /// Key irradiance, before exposure.
+    pub key_strength: f32,
+    /// Reflected studio environment intensity.
+    pub environment: f32,
+    /// Exposure multiplier of the resolved linear frame.
+    pub exposure: f32,
+    /// Enables the fitted ACES display curve.
+    pub tone_mapping: bool,
+    /// Toon light band count (2–5).
+    pub bands: u8,
+    /// Linear tint of Toon shadows.
+    pub shadow_tint: [f32; 3],
+    /// Additive Toon rim intensity.
+    pub rim: f32,
+    /// Inward silhouette width in pixels (Toon only).
+    pub outline: f32,
+    /// Strength of the resolved-linear bright pass.
+    pub bloom: f32,
+    /// Linear tint of physical highlights.
+    pub highlight_tint: [f32; 3],
+    /// Global multiplier of the authored dielectric contribution.
+    pub specular_scale: f32,
+    /// Optional broad roughness, narrow roughness and narrow weight overrides.
+    pub lobes: [Option<f32>; 3],
+    /// Optional face protection override for skin surfaces.
+    pub face_protection: Option<f32>,
+}
+
+impl RenderLook {
+    /// Resolves a named v1 preset. An omitted look uses the existing GPU preview.
+    pub fn preset(kind: Option<&str>, version: u32) -> Result<Self, Error> {
+        if !matches!(version, 1 | 2) || (version == 2 && kind.is_none()) {
+            return Err(Error::invalid_input("unsupported render look version"));
+        }
+        let kind = match kind {
+            None => LookKind::Legacy,
+            Some("toon" | "toon-default") => LookKind::Toon,
+            Some("korean" | "korean-character") => LookKind::Korean,
+            Some("semiRealistic" | "semi-realistic-anime") => LookKind::SemiRealistic,
+            Some(other) => return Err(Error::invalid_input(format!("unknown render look `{other}`"))),
+        };
+        Ok(Self {
+            version,
+            diagnostic: 0,
+            shadows: version == 2,
+            kind,
+            light_extent: if kind == LookKind::Korean { [0.09, 0.18] } else { [0.21, 0.28] },
+            key_strength: 2.2,
+            environment: 0.32,
+            exposure: 1.0,
+            tone_mapping: kind == LookKind::SemiRealistic,
+            bands: 3,
+            shadow_tint: [0.91, 0.93, 1.0],
+            rim: 0.065,
+            outline: 0.0,
+            bloom: 0.0,
+            highlight_tint: [1.0; 3],
+            specular_scale: 1.0,
+            lobes: [None; 3],
+            face_protection: None,
+        })
+    }
+
+    #[must_use]
+    fn validate(self) -> Result<Self, Error> {
+        let bound = |v: f32, lo, hi| (lo..=hi).contains(&v);
+        if self.diagnostic > 12
+            || ((self.diagnostic != 0 || self.shadows) && self.version != 2)
+            || (self.kind == LookKind::Toon && matches!(self.diagnostic, 4..=8))
+        {
+            return Err(Error::invalid_input("unsupported diagnostic or shadow option for this render look"));
+        }
+        if !self.light_extent.into_iter().all(|v| bound(v, 0.0, 2.0))
+            || !bound(self.key_strength, 0.0, 32.0)
+            || !bound(self.environment, 0.0, 8.0)
+            || !bound(self.exposure, 0.01, 8.0)
+            || !bound(self.specular_scale, 0.0, 4.0)
+            || !(2..=5).contains(&self.bands)
+            || !bound(self.rim, 0.0, 1.0)
+            || !bound(self.outline, 0.0, 3.0)
+            || !bound(self.bloom, 0.0, 1.0)
+            || !self.shadow_tint.into_iter().chain(self.highlight_tint).all(|v| bound(v, 0.0, 1.0))
+            || self
+                .lobes
+                .into_iter()
+                .enumerate()
+                .any(|(i, v)| v.is_some_and(|x| !bound(x, if i < 2 { 0.04 } else { 0.0 }, 1.0)))
+            || self.face_protection.is_some_and(|v| !bound(v, 0.0, 1.0))
+        {
+            return Err(Error::invalid_input("invalid or non-finite render look parameter"));
+        }
+        Ok(self)
+    }
+}
+
+/// Renders one appearance pass on a real hardware GPU, with no CPU fallback.
+pub fn render_gpu(document: &str, request: &RenderRequest, samples: u32, look: RenderLook) -> Result<GpuRender, Error> {
+    if request.options.passes != [look.kind.pass()] || !matches!(samples, 1 | 4) {
+        return Err(Error::unsupported("GPU requires the pass corresponding to its look, and 1 or 4 samples"));
+    }
+    let look = look.validate()?;
+    #[cfg(all(windows, feature = "gpu-d3d12"))]
+    {
+        gpu::draw(document, request, samples, look)
+    }
+    #[cfg(not(all(windows, feature = "gpu-d3d12")))]
+    {
+        let _ = (document, request, samples, look);
+        Err(gpu_unavailable("requires a Windows build with gpu-d3d12"))
+    }
+}
+
+/// Reports an unavailable hardware renderer without a software fallback.
+#[must_use]
+pub fn gpu_unavailable(message: impl Into<String>) -> Error {
+    Error { code: "gpu_unavailable", message: message.into(), context: Vec::new() }
 }
 
 #[cfg(test)]

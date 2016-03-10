@@ -992,6 +992,12 @@ impl Default for DisplayStyle {
 }
 
 /// : named surface region weights (gloss/wetness overrides live here).
+///
+/// The hardware appearance contract samples one mask per region, so a region may
+/// also carry the local replacements that the device applies inside that mask.
+/// Every field is optional: an absent field inherits the shared surface and
+/// never reaches the device, and `wetness` has no hardware input yet, so a
+/// region that only sets wetness stays on the software path.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SurfaceRegion {
     /// Region name referenced by instance patches.
@@ -1000,6 +1006,26 @@ pub struct SurfaceRegion {
     pub gloss: Option<f32>,
     /// Optional wetness override for this region (0..=1).
     pub wetness: Option<f32>,
+    /// Canonical usage whose mask selects this region (defaults to `mask`).
+    pub mask_usage: Option<TextureUsageStyle>,
+    /// Mask channel that gates this region: `r`, `g`, `b` or `a`.
+    pub mask_channel: Option<char>,
+    /// Linear base colour replacement inside the mask.
+    pub base_color: Option<[f32; 3]>,
+    /// Broad-lobe roughness replacement (0.04..=1).
+    pub roughness: Option<f32>,
+    /// Specular scale multiplier inside the mask (0..=4).
+    pub specular_scale: Option<f32>,
+    /// Narrow-lobe roughness replacement (0.04..=1).
+    pub narrow_roughness: Option<f32>,
+    /// Narrow-lobe weight replacement (0..=1).
+    pub narrow_weight: Option<f32>,
+    /// Face protection weight (0..=1).
+    pub face_protection: Option<f32>,
+    /// Linear diffuse RGB gain inside the mask.
+    pub diffuse_tint: Option<[f32; 3]>,
+    /// Diffuse normal blend (0..=1).
+    pub diffuse_normal_blend: Option<f32>,
 }
 
 /// : shared surface definition referenced by materials.
@@ -1339,6 +1365,30 @@ impl Styling {
                         if let Some(wetness) = region.wetness {
                             value.insert("wetness".into(), Value::from(f64::from(wetness)));
                         }
+                        if let Some(usage) = region.mask_usage {
+                            value.insert("maskUsage".into(), Value::String(usage.name().to_owned()));
+                        }
+                        if let Some(channel) = region.mask_channel {
+                            value.insert("maskChannel".into(), Value::String(channel.to_string()));
+                        }
+                        if let Some(rgb) = region.base_color {
+                            value.insert("baseColor".into(), serde_json::json!(rgb));
+                        }
+                        if let Some(rgb) = region.diffuse_tint {
+                            value.insert("diffuseTint".into(), serde_json::json!(rgb));
+                        }
+                        for (key, amount) in [
+                            ("roughness", region.roughness),
+                            ("specularScale", region.specular_scale),
+                            ("narrowRoughness", region.narrow_roughness),
+                            ("narrowWeight", region.narrow_weight),
+                            ("faceProtection", region.face_protection),
+                            ("diffuseNormalBlend", region.diffuse_normal_blend),
+                        ] {
+                            if let Some(amount) = amount {
+                                value.insert(key.into(), Value::from(f64::from(amount)));
+                            }
+                        }
                         Value::Object(value)
                     })
                     .collect();
@@ -1516,7 +1566,87 @@ impl Styling {
                         {
                             return Err(Error::invalid_input(format!("styling.surfaces.{name}.regions.{region_name}: value out of range")));
                         }
-                        regions.push(SurfaceRegion { name: region_name, gloss, wetness });
+                        let mask_usage = match region.get("maskUsage") {
+                            Some(value) if !value.is_null() => {
+                                let text = value.as_str().ok_or_else(|| {
+                                    Error::invalid_input(format!("styling.surfaces.{name}.regions.{region_name}.maskUsage: expected a usage name"))
+                                })?;
+                                Some(TextureUsageStyle::parse(text)?)
+                            }
+                            _ => None,
+                        };
+                        let mask_channel = match region.get("maskChannel") {
+                            Some(value) if !value.is_null() => {
+                                let text = value.as_str().unwrap_or_default();
+                                let mut chars = text.chars();
+                                match (chars.next(), chars.next()) {
+                                    (Some(channel @ ('r' | 'g' | 'b' | 'a')), None) => Some(channel),
+                                    _ => {
+                                        return Err(Error::invalid_input(format!(
+                                            "styling.surfaces.{name}.regions.{region_name}.maskChannel: expected r, g, b or a"
+                                        )));
+                                    }
+                                }
+                            }
+                            _ => None,
+                        };
+                        let rgb_field = |key: &str| -> Result<Option<[f32; 3]>, Error> {
+                            match region.get(key) {
+                                Some(Value::Array(values)) if values.len() == 3 => Ok(Some([
+                                    number(&values[0], &format!("styling.surfaces.regions.{key}[0]"))?,
+                                    number(&values[1], &format!("styling.surfaces.regions.{key}[1]"))?,
+                                    number(&values[2], &format!("styling.surfaces.regions.{key}[2]"))?,
+                                ])),
+                                Some(value) if !value.is_null() => {
+                                    Err(Error::invalid_input(format!("styling.surfaces.{name}.regions.{region_name}.{key}: expected three numbers")))
+                                }
+                                _ => Ok(None),
+                            }
+                        };
+                        let optional = |key: &str| -> Result<Option<f32>, Error> {
+                            match region.get(key) {
+                                Some(value) if !value.is_null() => Ok(Some(number(value, &format!("styling.surfaces.regions.{key}"))?)),
+                                _ => Ok(None),
+                            }
+                        };
+                        let base_color = rgb_field("baseColor")?;
+                        let diffuse_tint = rgb_field("diffuseTint")?;
+                        let roughness = optional("roughness")?;
+                        let specular_scale = optional("specularScale")?;
+                        let narrow_roughness = optional("narrowRoughness")?;
+                        let narrow_weight = optional("narrowWeight")?;
+                        let face_protection = optional("faceProtection")?;
+                        let diffuse_normal_blend = optional("diffuseNormalBlend")?;
+                        let unit = |value: Option<f32>| value.is_none_or(|value| (0.0..=1.0).contains(&value));
+                        let lobe = |value: Option<f32>| value.is_none_or(|value| (0.04..=1.0).contains(&value));
+                        if !unit(gloss)
+                            || !unit(wetness)
+                            || !lobe(roughness)
+                            || !lobe(narrow_roughness)
+                            || !unit(narrow_weight)
+                            || !unit(face_protection)
+                            || !unit(diffuse_normal_blend)
+                            || !specular_scale.is_none_or(|value| (0.0..=4.0).contains(&value))
+                            || !base_color.is_none_or(|rgb| rgb.into_iter().all(|value| (0.0..=1.0).contains(&value)))
+                            || !diffuse_tint.is_none_or(|rgb| rgb.into_iter().all(|value| (0.0..=4.0).contains(&value)))
+                        {
+                            return Err(Error::invalid_input(format!("styling.surfaces.{name}.regions.{region_name}: value out of range")));
+                        }
+                        regions.push(SurfaceRegion {
+                            name: region_name,
+                            gloss,
+                            wetness,
+                            mask_usage,
+                            mask_channel,
+                            base_color,
+                            roughness,
+                            specular_scale,
+                            narrow_roughness,
+                            narrow_weight,
+                            face_protection,
+                            diffuse_tint,
+                            diffuse_normal_blend,
+                        });
                     }
                 }
                 styling.surfaces.insert(
