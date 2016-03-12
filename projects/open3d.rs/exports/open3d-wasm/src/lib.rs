@@ -3960,6 +3960,8 @@ struct CommandResultDto {
     outline: Option<OutlineStyleDto>,
     binding: Option<TextureBindingDto>,
     group: Option<String>,
+    region: Option<String>,
+    surface: Option<String>,
     vertices_count: Option<usize>,
     normals: Option<NormalsReportDto>,
 }
@@ -4543,6 +4545,23 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             out.definition = Some(r.definition);
             out.group = Some(r.group);
             out.outline = r.style.map(outline_style_dto);
+        }
+        CommandResult::Modeling(ModelingResult::DefineSurfaceRegion(r)) => {
+            out.kind = "define-surface-region".to_owned();
+            out.definition = Some(r.definition);
+            out.surface = Some(r.surface);
+            out.region = Some(r.region);
+        }
+        CommandResult::Modeling(ModelingResult::SetSurfacePatch(r)) => {
+            out.kind = "set-surface-patch".to_owned();
+            out.id = Some(r.id);
+            out.surface = Some(r.surface);
+            out.region = Some(r.region);
+        }
+        CommandResult::Modeling(ModelingResult::RemoveSurfacePatch(r)) => {
+            out.kind = "remove-surface-patch".to_owned();
+            out.id = Some(r.id);
+            out.removed_flag = Some(r.removed);
         }
         CommandResult::Modeling(ModelingResult::SetCornerNormals(r)) => {
             out.kind = "set-corner-normals".to_owned();

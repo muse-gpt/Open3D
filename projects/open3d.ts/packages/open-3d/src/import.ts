@@ -13,6 +13,7 @@ import {
     type NativeImportAssetAnswer,
     type NativePmxImportReport,
     type NativeCompanionReport,
+    type NativeCompanionBindingSummary,
     type NativeSceneReport,
     type NativeVrmReport,
 } from './native.js';

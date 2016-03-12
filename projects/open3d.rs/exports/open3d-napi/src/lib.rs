@@ -1336,6 +1336,22 @@ enum CommandDto {
     },
     SetMaterialOutline { slot: u16, outline: Option<OutlinePatchDto> },
     SetGroupOutline { definition: u32, group: String, outline: Option<OutlinePatchDto> },
+    DefineSurfaceRegion { definition: u32, key: String, slot: u16, mask_usage: String, channel: String },
+    SetSurfacePatch {
+        id: String,
+        object: u32,
+        definition: u32,
+        region: String,
+        base_color: Option<[f32; 3]>,
+        roughness: Option<f32>,
+        specular_scale: Option<f32>,
+        narrow_roughness: Option<f32>,
+        narrow_weight: Option<f32>,
+        face_protection: Option<f32>,
+        diffuse_tint: Option<[f32; 3]>,
+        diffuse_normal_blend: Option<f32>,
+    },
+    RemoveSurfacePatch { id: String },
     SetCornerNormals { definition: u32, normals: Vec<CornerNormalDto> },
     SetVertexNormals { definition: u32, normals: Vec<VertexNormalDto> },
     OffsetNormals { definition: u32, corners: Vec<CornerRefDto>, delta: [f32; 3] },
@@ -2064,6 +2080,45 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             group,
             patch: outline.map(outline_patch_into_core).transpose()?,
         }),
+        CommandDto::DefineSurfaceRegion { definition, key, slot, mask_usage, channel } => {
+            let mask_usage = open3d::command::TextureUsageStyle::parse(&mask_usage).map_err(native_error)?;
+            let channel = channel.chars().collect::<Vec<_>>();
+            let channel = match channel.as_slice() {
+                [one] if matches!(one.to_ascii_lowercase(), 'r' | 'g' | 'b' | 'a') => one.to_ascii_lowercase(),
+                _ => return Err(native_error(Error::invalid_input("define-surface-region: channel must be one of r, g, b or a"))),
+            };
+            CoreCommand::Modeling(ModelingCommand::DefineSurfaceRegion { definition, key, slot, mask_usage, channel })
+        }
+        CommandDto::SetSurfacePatch {
+            id,
+            object,
+            definition,
+            region,
+            base_color,
+            roughness,
+            specular_scale,
+            narrow_roughness,
+            narrow_weight,
+            face_protection,
+            diffuse_tint,
+            diffuse_normal_blend,
+        } => CoreCommand::Modeling(ModelingCommand::SetSurfacePatch {
+            id,
+            object,
+            definition,
+            region,
+            patch: open3d::command::SurfaceResponse {
+                base_color,
+                roughness,
+                specular_scale,
+                narrow_roughness,
+                narrow_weight,
+                face_protection,
+                diffuse_tint,
+                diffuse_normal_blend,
+            },
+        }),
+        CommandDto::RemoveSurfacePatch { id } => CoreCommand::Modeling(ModelingCommand::RemoveSurfacePatch { id }),
         CommandDto::SetCornerNormals { definition, normals } => CoreCommand::Modeling(ModelingCommand::SetCornerNormals {
             definition,
             normals: normals
@@ -3079,8 +3134,104 @@ fn doc_check(document: String, request: Option<CheckRequestDto>) -> Result<Check
 /// core receives native camera and review option values.
 #[function(js_name = "docRender")]
 fn doc_render(document: String, request: RenderRequestDto) -> Result<RenderResultDto> {
-    let request = into_render_request(request)?;
-    let result = review::render_typed(&document, &request).map_err(native_error)?;
+    let mut request = request;
+    let input = request.observation.take();
+    let backend = input.as_ref().and_then(|value| value.backend.as_deref());
+    let hardware = matches!(backend, Some("gpu"));
+    if !hardware && backend.is_some() {
+        return Err(native_error(Error::invalid_input("only backend \"gpu\" is a supported observation backend")));
+    }
+    let mut look = match input.as_ref().and_then(|value| value.look.clone()) {
+        Some(dto) => Some(dto.into_core()?),
+        None => None,
+    };
+    if let Some(rig) = input.as_ref().and_then(|value| value.studio.clone()) {
+        if !hardware {
+            return Err(native_error(Error::invalid_input("studio lighting is a hardware observation")));
+        }
+        if look.is_none() {
+            look = Some(review::RenderLook::preset(None, 1).map_err(native_error)?);
+        }
+        let look = look.as_mut().unwrap_or_else(|| unreachable!("look was just resolved"));
+        look.light_extent = rig.light_extent.unwrap_or(look.light_extent);
+        look.key_strength = rig.key_strength.unwrap_or(look.key_strength);
+        look.environment = rig.environment.unwrap_or(look.environment);
+        look.shadows = rig.shadows.unwrap_or(look.shadows);
+    }
+    if let Some(name) = input.as_ref().and_then(|value| value.diagnostic.clone()) {
+        if !hardware {
+            return Err(native_error(Error::invalid_input("diagnostic output is a hardware observation")));
+        }
+        let index = match name.as_str() {
+            "source-color" => 1,
+            "base-color" => 2,
+            "normal" => 3,
+            "direct-diffuse" => 4,
+            "indirect-diffuse" => 5,
+            "broad-specular" => 6,
+            "narrow-specular" => 7,
+            "environment-specular" => 8,
+            "visibility" => 9,
+            "region-weight" => 10,
+            "linear-hdr" => 11,
+            "diffuse-normal" => 12,
+            other => return Err(native_error(Error::invalid_input(format!("unknown GPU render diagnostic `{other}`")))),
+        };
+        if look.is_none() {
+            look = Some(review::RenderLook::preset(None, 2).map_err(native_error)?);
+        }
+        look.as_mut().unwrap_or_else(|| unreachable!("look was just resolved")).diagnostic = index;
+    }
+    let gain = input.as_ref().and_then(|value| value.specular_scale);
+    let samples = input.as_ref().and_then(|value| value.samples);
+    if let Some(look) = look.as_mut() {
+        if let Some(gain) = gain {
+            look.specular_scale = gain;
+        }
+    } else if let Some(gain) = gain {
+        if !hardware {
+            return Err(native_error(Error::invalid_input("specular scale is applied through a render look")));
+        }
+        let mut base = review::RenderLook::preset(None, 1).map_err(native_error)?;
+        base.specular_scale = gain;
+        look = Some(base);
+    }
+    if !hardware && (samples.is_some() || look.is_some()) {
+        return Err(native_error(Error::invalid_input("samples and look require backend \"gpu\"")));
+    }
+    if hardware {
+        let look = match look {
+            Some(look) => look,
+            None => review::RenderLook::preset(None, 1).map_err(native_error)?,
+        };
+        if request.passes.as_ref().is_none_or(|passes| passes.is_empty()) {
+            request.passes = Some(vec![review::pass_name(look.kind.pass()).to_owned()]);
+        }
+        let core = into_render_request(request)?;
+        let render = review::render_gpu(&document, &core, samples.unwrap_or(4), look).map_err(native_error)?;
+        let evidence = render.evidence;
+        let mut dto = render_result_dto(render.image);
+        dto.linear_rgba16f = render.linear_rgba16f.map(Bytes);
+        dto.gpu = Some(GpuEvidenceDto {
+            adapter: evidence.adapter,
+            samples: evidence.samples,
+            draws: evidence.draws,
+            gpu_micros: evidence.gpu_micros,
+            stages: evidence.stages,
+            readback_bytes: evidence.readback_bytes,
+            layers: evidence.layers,
+            hdr: evidence.hdr,
+            peak: evidence.peak,
+            over_one: evidence.over_one,
+            prepare_ms: evidence.prepare_ms,
+            submit_ms: evidence.submit_ms,
+            display_ms: evidence.display_ms,
+            png_ms: evidence.png_ms,
+        });
+        return Ok(dto);
+    }
+    let core = into_render_request(request)?;
+    let result = review::render_typed(&document, &core).map_err(native_error)?;
     Ok(render_result_dto(result))
 }
 
@@ -4299,6 +4450,8 @@ struct CommandResultDto {
     style: Option<MaterialStyleDto>,
     outline: Option<OutlineStyleDto>,
     group: Option<String>,
+    region: Option<String>,
+    surface: Option<String>,
     #[js_name = "vertices"]
     vertices_count: Option<usize>,
     normals: Option<NormalsReportDto>,
@@ -4816,6 +4969,23 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             out.definition = Some(r.definition);
             out.group = Some(r.group);
             out.outline = r.style.map(outline_style_dto);
+        }
+        CommandResult::Modeling(ModelingResult::DefineSurfaceRegion(r)) => {
+            out.kind = "define-surface-region".to_owned();
+            out.definition = Some(r.definition);
+            out.surface = Some(r.surface);
+            out.region = Some(r.region);
+        }
+        CommandResult::Modeling(ModelingResult::SetSurfacePatch(r)) => {
+            out.kind = "set-surface-patch".to_owned();
+            out.id = Some(r.id);
+            out.surface = Some(r.surface);
+            out.region = Some(r.region);
+        }
+        CommandResult::Modeling(ModelingResult::RemoveSurfacePatch(r)) => {
+            out.kind = "remove-surface-patch".to_owned();
+            out.id = Some(r.id);
+            out.removed_flag = Some(r.removed);
         }
         CommandResult::Modeling(ModelingResult::SetCornerNormals(r)) => {
             out.kind = "set-corner-normals".to_owned();
@@ -5490,6 +5660,96 @@ struct RenderClipDto {
     frame: f32,
 }
 
+/// Non-persistent observation contributions for one render answer.
+///
+/// Only `backend: "gpu"` consumes `look`, `studio`, `samples` and `diagnostic`;
+/// the software path keeps ignoring them so a host cannot silently ask for a
+/// hardware appearance and receive a CPU raster.
+#[object(deny_unknown_fields)]
+struct RenderObservationDto {
+    backend: Option<String>,
+    samples: Option<u32>,
+    look: Option<RenderLookDto>,
+    studio: Option<RenderStudioDto>,
+    diagnostic: Option<String>,
+    specular_scale: Option<f32>,
+}
+
+/// Studio rig fed to the hardware appearance pass.
+#[derive(Clone)]
+#[object(deny_unknown_fields)]
+struct RenderStudioDto {
+    light_extent: Option<[f32; 2]>,
+    key_strength: Option<f32>,
+    environment: Option<f32>,
+    shadows: Option<bool>,
+}
+
+/// Versioned appearance preset; the core resolves the family and defaults.
+#[derive(Clone)]
+#[object(deny_unknown_fields)]
+struct RenderLookDto {
+    kind: String,
+    version: u32,
+    exposure: Option<f32>,
+    tone_mapping: Option<bool>,
+    bands: Option<u32>,
+    shadow_tint: Option<[f32; 3]>,
+    rim: Option<f32>,
+    outline: Option<f32>,
+    bloom: Option<f32>,
+    highlight_tint: Option<[f32; 3]>,
+    broad_roughness: Option<f32>,
+    narrow_roughness: Option<f32>,
+    narrow_weight: Option<f32>,
+    face_protection: Option<f32>,
+}
+
+impl RenderLookDto {
+    fn into_core(self) -> Result<review::RenderLook> {
+        let mut look = review::RenderLook::preset(Some(&self.kind), self.version).map_err(native_error)?;
+        if matches!(look.kind, review::LookKind::Toon) {
+            if self.broad_roughness.is_some() || self.narrow_roughness.is_some() || self.narrow_weight.is_some() || self.highlight_tint.is_some() {
+                return Err(native_error(Error::unsupported("physical highlight controls require a physical look")));
+            }
+        } else if self.bands.is_some() || self.shadow_tint.is_some() || self.rim.is_some() || self.outline.is_some() {
+            return Err(native_error(Error::unsupported("bands, shadow tint, outline and rim are Toon controls")));
+        }
+        look.exposure = self.exposure.unwrap_or(look.exposure);
+        look.tone_mapping = self.tone_mapping.unwrap_or(look.tone_mapping);
+        if let Some(bands) = self.bands {
+            look.bands = u8::try_from(bands).map_err(|_| native_error(Error::invalid_input("invalid band count")))?;
+        }
+        look.shadow_tint = self.shadow_tint.unwrap_or(look.shadow_tint);
+        look.rim = self.rim.unwrap_or(look.rim);
+        look.outline = self.outline.unwrap_or(look.outline);
+        look.bloom = self.bloom.unwrap_or(look.bloom);
+        look.highlight_tint = self.highlight_tint.unwrap_or(look.highlight_tint);
+        look.lobes = [self.broad_roughness, self.narrow_roughness, self.narrow_weight];
+        look.face_protection = self.face_protection;
+        Ok(look)
+    }
+}
+
+/// Device evidence for a frame that really ran on hardware.
+#[object(deny_unknown_fields)]
+struct GpuEvidenceDto {
+    adapter: String,
+    samples: u32,
+    draws: u32,
+    gpu_micros: Option<f64>,
+    stages: Option<[f64; 4]>,
+    readback_bytes: usize,
+    layers: u32,
+    hdr: bool,
+    peak: f32,
+    over_one: usize,
+    prepare_ms: f64,
+    submit_ms: f64,
+    display_ms: f64,
+    png_ms: f64,
+}
+
 #[object(deny_unknown_fields)]
 struct RenderRequestDto {
     camera: CameraDto,
@@ -5506,6 +5766,7 @@ struct RenderRequestDto {
     depth_range: Option<[f32; 2]>,
     pose: Option<PoseDto>,
     clip: Option<RenderClipDto>,
+    observation: Option<RenderObservationDto>,
 }
 
 #[object(deny_unknown_fields)]
@@ -5515,6 +5776,8 @@ struct RenderResultDto {
     covered_pixels: usize,
     revision: u32,
     images: HashMap<String, Bytes>,
+    gpu: Option<GpuEvidenceDto>,
+    linear_rgba16f: Option<Bytes>,
 }
 
 #[object(deny_unknown_fields)]
@@ -5972,6 +6235,8 @@ fn render_result_dto(result: review::RenderResult) -> RenderResultDto {
         covered_pixels: result.covered_pixels,
         revision: result.revision,
         images,
+        gpu: None,
+        linear_rgba16f: None,
     }
 }
 

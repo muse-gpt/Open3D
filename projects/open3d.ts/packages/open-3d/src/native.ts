@@ -3,6 +3,7 @@
  */
 import { createRequire } from 'node:module';
 import os from 'node:os';
+import type { GpuRenderEvidence } from './document.js';
 
 const require = createRequire(import.meta.url);
 
@@ -48,6 +49,10 @@ export interface NativeRenderAnswer {
     coveredPixels: number;
     revision: number;
     images: Record<string, Uint8Array>;
+    /** Device evidence when the frame was drawn and read back on the GPU. */
+    gpu?: GpuRenderEvidence;
+    /** Unclipped little-endian binary16 RGBA, interleaved by pixel, for `linear-hdr`. */
+    linearRgba16f?: Uint8Array;
 }
 
 /** The frontmost surface a typed pick answered, or null on an empty pixel. */
