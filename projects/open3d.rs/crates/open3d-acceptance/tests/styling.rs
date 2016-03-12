@@ -6,7 +6,7 @@
 
 use open3d::command::{
     Command, CornerNormalSample, CornerRef, FaceSelection, MaterialStylePatch, ModelingCommand, ModelingResult, OutlinePatch,
-    OutlineSeams, ShadingClass, TextureBindingPatch, TextureUsageStyle, UvSample, WrapMode, FilterMode,
+    OutlineSeams, ShadingClass, SurfaceResponse, TextureBindingPatch, TextureUsageStyle, UvSample, WrapMode, FilterMode,
 };
 use open3d::doc::{apply_commands, new_document, stamp_typed, summary_typed};
 use open3d::review::{Camera, Pass, PickRequest, RenderRequest, RenderResult, ReviewOptions, Shade, pass_name, pick_typed, render_typed};
@@ -645,3 +645,178 @@ fn styling_persists_beside_neutral_fields_and_round_trips() {
     let plain = quad(false);
     assert!(!plain.contains("\"styling\""), "unstyled documents omit the extension");
 }
+
+/// : a surface region belongs to the definition, is addressed by name, and a
+/// surface response only writes local values inside that region. Names are never
+/// guessed: an unknown or ambiguous region is an error, a removal clears exactly
+/// the response one id authored, and everything survives the persisted text.
+#[test]
+fn surface_regions_author_local_responses_by_name() {
+    let commands = vec![
+        modeling(ModelingCommand::TextureAdd { name: "stockings-mask".into(), media_type: Some("image/png".into()), data: MASK_PNG.into() }),
+        modeling(ModelingCommand::SetTextureBinding {
+            slot: 0,
+            usage: TextureUsageStyle::Mask,
+            texture: Some(0),
+            patch: TextureBindingPatch::default(),
+        }),
+        modeling(ModelingCommand::DefineSurfaceRegion { definition: 0, key: "stockings".into(), slot: 0, mask_usage: TextureUsageStyle::Mask, channel: 'r' }),
+    ];
+    let answer = apply_commands(&quad(true), &commands, None).expect("the region declares");
+    let open3d::command::CommandResult::Modeling(ModelingResult::DefineSurfaceRegion(declared)) = &answer.results[2] else {
+        panic!("a declaration answers with the region it wrote");
+    };
+    assert_eq!(declared.definition, 0);
+    assert_eq!(declared.surface, "definition:0", "the shared surface belongs to the definition");
+    assert_eq!(declared.region, "stockings");
+    assert_eq!(declared.declared.mask_channel, Some('r'));
+    assert_eq!(declared.declared.mask_usage, Some(TextureUsageStyle::Mask));
+    assert_eq!(declared.declared.patch, None, "a fresh region carries no authored response");
+    assert_eq!(declared.declared.roughness, None);
+    assert_eq!(declared.declared.base_color, None);
+
+    // One response writes local values and remembers the id that authored them.
+    let answer = apply_commands(
+        &answer.document,
+        &[modeling(ModelingCommand::SetSurfacePatch {
+            id: "opaque-white-stockings".into(),
+            object: 0,
+            definition: 0,
+            region: "stockings".into(),
+            patch: SurfaceResponse {
+                base_color: Some([0.88, 0.91, 0.95]),
+                roughness: Some(0.72),
+                specular_scale: Some(0.16),
+                ..SurfaceResponse::default()
+            },
+        })],
+        None,
+    )
+    .expect("the response applies");
+    let open3d::command::CommandResult::Modeling(ModelingResult::SetSurfacePatch(patched)) = &answer.results[0] else {
+        panic!("a response answers with the region it wrote");
+    };
+    assert_eq!(patched.id, "opaque-white-stockings");
+    assert_eq!(patched.surface, "definition:0");
+    assert_eq!(patched.region, "stockings");
+    assert_eq!(patched.patched.patch.as_deref(), Some("opaque-white-stockings"));
+    assert_eq!(patched.patched.base_color, Some([0.88, 0.91, 0.95]));
+    assert_eq!(patched.patched.roughness, Some(0.72));
+    assert_eq!(patched.patched.specular_scale, Some(0.16));
+    assert_eq!(patched.patched.mask_channel, Some('r'), "the region keeps its own mask binding");
+    let authored = answer.document;
+
+    // The response is persisted data, not a render-time argument.
+    let value: Value = serde_json::from_str(&authored).expect("json");
+    let region = value
+        .get("styling")
+        .and_then(|styling| styling.get("surfaces"))
+        .and_then(|surfaces| surfaces.get("definition:0"))
+        .and_then(|surface| surface.get("regions"))
+        .and_then(Value::as_array)
+        .and_then(|regions| regions.iter().find(|region| region.get("name").and_then(Value::as_str) == Some("stockings")))
+        .expect("the persisted surface carries the region");
+    assert_eq!(region.get("patch").and_then(Value::as_str), Some("opaque-white-stockings"));
+    assert!((region.get("roughness").and_then(Value::as_f64).expect("roughness") - 0.72).abs() < 1e-6);
+    let reopened = stamp_typed(&authored, 9).expect("the authored text reopens");
+    let reread: Value = serde_json::from_str(&reopened).expect("reopened json");
+    assert!(
+        (reread
+            .get("styling")
+            .and_then(|styling| styling.get("surfaces"))
+            .and_then(|surfaces| surfaces.get("definition:0"))
+            .and_then(|surface| surface.get("regions"))
+            .and_then(Value::as_array)
+            .and_then(|regions| regions.iter().find(|region| region.get("name").and_then(Value::as_str) == Some("stockings")))
+            .and_then(|region| region.get("specularScale"))
+            .and_then(Value::as_f64)
+            .expect("persisted specular scale")
+            - 0.16)
+            .abs()
+            < 1e-6,
+        "a batch on the reopened text still sees the authored response"
+    );
+
+    // Removing one id returns the region to inheriting the surface, keeping the mask.
+    let answer = apply_commands(
+        &authored,
+        &[modeling(ModelingCommand::RemoveSurfacePatch { id: "opaque-white-stockings".into() })],
+        None,
+    )
+    .expect("the removal applies");
+    let open3d::command::CommandResult::Modeling(ModelingResult::RemoveSurfacePatch(removed)) = &answer.results[0] else {
+        panic!("a removal answers whether the id existed");
+    };
+    assert!(removed.removed);
+    assert_eq!(removed.id, "opaque-white-stockings");
+    let cleared = run(
+        &answer.document,
+        &[modeling(ModelingCommand::DefineSurfaceRegion { definition: 0, key: "stockings".into(), slot: 0, mask_usage: TextureUsageStyle::Mask, channel: 'g' })],
+    );
+    let cleared: Value = serde_json::from_str(&cleared).expect("json");
+    let region = cleared
+        .get("styling")
+        .and_then(|styling| styling.get("surfaces"))
+        .and_then(|surfaces| surfaces.get("definition:0"))
+        .and_then(|surface| surface.get("regions"))
+        .and_then(Value::as_array)
+        .expect("regions");
+    assert_eq!(region.len(), 1, "re-declaring a name replaces it instead of duplicating");
+    let region = &region[0];
+    assert_eq!(region.get("maskChannel").and_then(Value::as_str), Some("g"));
+    assert_eq!(region.get("patch"), None, "a re-declaration is a fresh start");
+    assert_eq!(region.get("roughness"), None, "a re-declaration drops the old response");
+
+    // Unknown ids and unknown or ambiguous region names are errors, never guesses.
+    let missing = apply_commands(
+        &quad(true),
+        &[modeling(ModelingCommand::RemoveSurfacePatch { id: "never-authored".into() })],
+        None,
+    )
+    .expect("a batch with nothing to clear still applies");
+    let open3d::command::CommandResult::Modeling(ModelingResult::RemoveSurfacePatch(removed)) = &missing.results[0] else {
+        panic!("a removal answers whether the id existed");
+    };
+    assert!(!removed.removed, "an id no region carries reports false");
+
+    let unknown = apply_commands(
+        &quad(true),
+        &[modeling(ModelingCommand::SetSurfacePatch {
+            id: "stray".into(),
+            object: 0,
+            definition: 0,
+            region: "no-such-region".into(),
+            patch: SurfaceResponse { roughness: Some(0.5), ..SurfaceResponse::default() },
+        })],
+        None,
+    );
+    assert!(matches!(unknown, Err(error) if error.message.contains("no surface declares the region")));
+
+    let ambiguous = apply_commands(
+        &quad(true),
+        &[
+            modeling(ModelingCommand::AddMesh { name: "second".into(), positions: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]], faces: vec![vec![0, 1, 2]] }),
+            modeling(ModelingCommand::AddMaterial { name: "second-skin".into(), color: "#ffffff".into() }),
+            modeling(ModelingCommand::DefineSurfaceRegion { definition: 0, key: "stockings".into(), slot: 0, mask_usage: TextureUsageStyle::Mask, channel: 'r' }),
+            modeling(ModelingCommand::DefineSurfaceRegion { definition: 1, key: "stockings".into(), slot: 1, mask_usage: TextureUsageStyle::Mask, channel: 'r' }),
+        ],
+        None,
+    )
+    .expect("two definitions may each declare the name");
+    let ambiguous = apply_commands(
+        &ambiguous.document,
+        &[modeling(ModelingCommand::SetSurfacePatch {
+            id: "which-one".into(),
+            object: 0,
+            definition: 0,
+            region: "stockings".into(),
+            patch: SurfaceResponse { roughness: Some(0.5), ..SurfaceResponse::default() },
+        })],
+        None,
+    );
+    assert!(
+        matches!(ambiguous, Err(error) if error.message.contains("is declared by 2 surfaces")),
+        "an ambiguous region name is refused instead of resolved by ordering"
+    );
+}
+

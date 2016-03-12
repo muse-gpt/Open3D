@@ -11,8 +11,8 @@ use open3d_types::{Bounds, Trs};
 
 use crate::doc::MeshSummary;
 pub use open3d_document::style::{
-    CornerRef, FilterMode, MaterialStyle, MaterialStylePatch, OutlinePatch, OutlineStyle, OutlineSeams, ShadingClass, TextureBinding,
-    TextureBindingPatch, TextureUsageStyle, WrapMode,
+    CornerRef, FilterMode, MaterialStyle, MaterialStylePatch, OutlinePatch, OutlineStyle, OutlineSeams, ShadingClass, SurfaceRegion,
+    SurfaceResponse, TextureBinding, TextureBindingPatch, TextureUsageStyle, WrapMode,
 };
 pub use media_mesh::{
     AutoWeightOptions, Axis, BoneSegment, FaceSelection, FieldBasis, FieldMask, FieldReport, GaussianField, Influence, Modifier, Morph,
@@ -688,6 +688,37 @@ pub enum ModelingCommand {
         /// Partial parameters merged over the current style.
         patch: MaterialStylePatch,
     },
+    /// Declares one mask-selected region on the shared surface of a definition ().
+    DefineSurfaceRegion {
+        /// Definition whose shared surface carries the region.
+        definition: u32,
+        /// Region name, unique inside that surface.
+        key: String,
+        /// Material slot whose texture table supplies the mask.
+        slot: u16,
+        /// Canonical usage whose mask selects the region.
+        mask_usage: TextureUsageStyle,
+        /// Mask channel that gates the region: `r`, `g`, `b` or `a`.
+        channel: char,
+    },
+    /// Writes a local response patch onto one named surface region ().
+    SetSurfacePatch {
+        /// Caller-chosen patch identity that `RemoveSurfacePatch` clears.
+        id: String,
+        /// Object the host was looking at when it authored the patch.
+        object: u32,
+        /// Definition the region belongs to.
+        definition: u32,
+        /// Region the patch writes onto.
+        region: String,
+        /// Local response replacements merged into the region.
+        patch: SurfaceResponse,
+    },
+    /// Clears the response one surface patch authored, keeping its region bound ().
+    RemoveSurfacePatch {
+        /// Patch identity previously passed to `SetSurfacePatch`.
+        id: String,
+    },
     /// Applies a partial style override to one object's material slot ().
     SetObjectMaterialStyle {
         /// Object id the override belongs to.
@@ -1300,6 +1331,41 @@ pub struct OutlineStyleResult {
     pub style: OutlineStyle,
 }
 
+/// A surface region after a declaration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceRegionResult {
+    /// Definition whose shared surface carries the region.
+    pub definition: u32,
+    /// Shared surface the region was written onto.
+    pub surface: String,
+    /// Region name inside that surface.
+    pub region: String,
+    /// Effective region after the write.
+    pub declared: SurfaceRegion,
+}
+
+/// A surface patch after a write.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceResponseResult {
+    /// Caller-chosen patch identity.
+    pub id: String,
+    /// Shared surface the patched region lives on.
+    pub surface: String,
+    /// Region the patch wrote onto.
+    pub region: String,
+    /// Effective region after the patch.
+    pub patched: SurfaceRegion,
+}
+
+/// The answer of clearing one surface patch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceResponseRemovedResult {
+    /// Patch identity that was cleared.
+    pub id: String,
+    /// Whether any region carried that patch.
+    pub removed: bool,
+}
+
 /// One material slot's unresolved outline override state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterialOutlineResult {
@@ -1485,6 +1551,12 @@ pub enum ModelingResult {
     SetMaterialOutline(MaterialOutlineResult),
     /// A face group outline override changed.
     SetGroupOutline(GroupOutlineResult),
+    /// A named surface region was declared on a definition's shared surface.
+    DefineSurfaceRegion(SurfaceRegionResult),
+    /// A surface patch wrote local response values onto a region.
+    SetSurfacePatch(SurfaceResponseResult),
+    /// A surface patch was cleared.
+    RemoveSurfacePatch(SurfaceResponseRemovedResult),
     /// Corner normals were written.
     SetCornerNormals(NormalsWriteResult),
     /// Vertex normals were written.

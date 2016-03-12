@@ -115,6 +115,7 @@ fn shared_surface_definition_round_trips_without_touching_legacy_documents() {
                 face_protection: Some(0.25),
                 diffuse_tint: Some([1.0, 0.5, 0.25]),
                 diffuse_normal_blend: Some(0.4),
+                patch: Some("cheek-blush".into()),
             }],
         },
     );

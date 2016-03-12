@@ -15,7 +15,7 @@ use open3d_document::style::{CornerRef, Styling, TextureUsageStyle, normalize_no
 
 use crate::command::{
     GroupOutlineResult, MaterialOutlineResult, MaterialStyleResult, ModelingCommand, ModelingResult, NormalsReport,
-    NormalsWriteResult, OutlineStyleResult, TextureBindingResult,
+    NormalsWriteResult, OutlineStyleResult, SurfaceResponseRemovedResult, SurfaceResponseResult, SurfaceRegionResult, TextureBindingResult,
 };
 
 /// Runs one styling command, or answers `None` when the command is not a style command.
@@ -70,6 +70,31 @@ pub fn try_run_style_command(
             }
             let style = styling.apply_group_outline(*definition, group, patch.as_ref())?;
             ModelingResult::SetGroupOutline(GroupOutlineResult { definition: *definition, group: group.clone(), style })
+        }
+        ModelingCommand::DefineSurfaceRegion { definition, key, slot, mask_usage, channel } => {
+            require_slot(document, *slot)?;
+            require_mesh(document, *definition)?;
+            let surface = styling.surface_of_definition(*definition, *slot)?;
+            let declared = styling.define_surface_region(*definition, *slot, key, *mask_usage, *channel)?;
+            ModelingResult::DefineSurfaceRegion(SurfaceRegionResult { definition: *definition, surface, region: key.clone(), declared })
+        }
+        ModelingCommand::SetSurfacePatch { id, object, definition, region, patch } => {
+            require_mesh(document, *definition)?;
+            if !document.objects().iter().any(|existing| existing.id.0 == *object) {
+                return Err(Error::invalid_input(format!("styling: object {object} does not exist")));
+            }
+            let surface = styling.set_surface_patch(id, region, patch)?;
+            let patched = styling
+                .surfaces
+                .get(&surface)
+                .and_then(|surface| surface.regions.iter().find(|candidate| candidate.name == *region))
+                .cloned()
+                .ok_or_else(|| Error::invalid_input(format!("styling: region `{region}` vanished")))?;
+            ModelingResult::SetSurfacePatch(SurfaceResponseResult { id: id.clone(), surface, region: region.clone(), patched })
+        }
+        ModelingCommand::RemoveSurfacePatch { id } => {
+            let removed = styling.remove_surface_patch(id)?;
+            ModelingResult::RemoveSurfacePatch(SurfaceResponseRemovedResult { id: id.clone(), removed })
         }
         ModelingCommand::SetCornerNormals { definition, normals } => {
             let mesh = require_mesh(document, *definition)?;

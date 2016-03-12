@@ -1026,6 +1026,56 @@ pub struct SurfaceRegion {
     pub diffuse_tint: Option<[f32; 3]>,
     /// Diffuse normal blend (0..=1).
     pub diffuse_normal_blend: Option<f32>,
+    /// Identity of the patch that last authored the response fields above.
+    pub patch: Option<String>,
+}
+
+/// Local response replacement one surface patch writes onto a named region.
+///
+/// A patch never carries mask information: the region owns its mask binding, and
+/// a patch only changes how that masked area answers light. Removing a patch
+/// returns the region to inheriting the shared surface.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfaceResponse {
+    /// Linear base colour replacement inside the mask.
+    pub base_color: Option<[f32; 3]>,
+    /// Broad-lobe roughness replacement (0.04..=1).
+    pub roughness: Option<f32>,
+    /// Specular scale multiplier inside the mask (0..=4).
+    pub specular_scale: Option<f32>,
+    /// Narrow-lobe roughness replacement (0.04..=1).
+    pub narrow_roughness: Option<f32>,
+    /// Narrow-lobe weight replacement (0..=1).
+    pub narrow_weight: Option<f32>,
+    /// Face protection weight (0..=1).
+    pub face_protection: Option<f32>,
+    /// Linear diffuse RGB gain inside the mask.
+    pub diffuse_tint: Option<[f32; 3]>,
+    /// Diffuse normal blend (0..=1).
+    pub diffuse_normal_blend: Option<f32>,
+}
+
+impl SurfaceResponse {
+    /// Whether this patch changes nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// Rejects values outside the range the hardware contract samples.
+    pub fn validate(&self) -> Result<(), Error> {
+        let unit = |value: Option<f32>| value.is_none_or(|value| value.is_finite() && (0.0..=1.0).contains(&value));
+        let lobe = |value: Option<f32>| value.is_none_or(|value| value.is_finite() && (0.04..=1.0).contains(&value));
+        let rgb = |value: Option<[f32; 3]>| value.is_none_or(|[r, g, b]| [r, g, b].into_iter().all(f32::is_finite));
+        if !lobe(self.roughness) || !lobe(self.narrow_roughness) || !unit(self.narrow_weight) || !unit(self.face_protection) || !unit(self.diffuse_normal_blend)
+            || !self.specular_scale.is_none_or(|value| value.is_finite() && (0.0..=4.0).contains(&value))
+            || !rgb(self.base_color)
+            || !rgb(self.diffuse_tint)
+        {
+            return Err(Error::invalid_input("surface patch value is outside its supported range"));
+        }
+        Ok(())
+    }
 }
 
 /// : shared surface definition referenced by materials.
@@ -1120,6 +1170,130 @@ impl Styling {
             }
         }
         style
+    }
+
+    /// : the shared surface one definition renders through.
+    ///
+    /// A missing surface is created from the slot's current physical answer, so
+    /// binding a surface never changes how the material shades today; regions
+    /// then add local replacements on top of it.
+    pub fn surface_of_definition(&mut self, definition: u32, slot: u16) -> Result<String, Error> {
+        let name = format!("definition:{definition}");
+        if !self.surfaces.contains_key(&name) {
+            let style = self.style_for(slot);
+            self.surfaces.insert(
+                name.clone(),
+                Surface {
+                    physical_specular: style.physical_specular,
+                    narrow_roughness: style.narrow_roughness,
+                    narrow_weight: style.narrow_weight,
+                    ..Surface::default()
+                },
+            );
+        }
+        let entry = self.materials.entry(slot).or_default();
+        if entry.surface.is_none() {
+            entry.surface = Some(name.clone());
+        }
+        Ok(name)
+    }
+
+    /// : declares one mask-selected region on a definition's shared surface.
+    ///
+    /// Re-declaring the same name replaces that region's mask binding and clears
+    /// any response a patch authored, so a re-declaration is always a fresh start.
+    pub fn define_surface_region(&mut self, definition: u32, slot: u16, region: &str, mask_usage: TextureUsageStyle, mask_channel: char) -> Result<SurfaceRegion, Error> {
+        if region.trim().is_empty() {
+            return Err(Error::invalid_input("a surface region needs a name"));
+        }
+        if !matches!(mask_channel, 'r' | 'g' | 'b' | 'a') {
+            return Err(Error::invalid_input(format!("surface region `{region}` has mask channel `{mask_channel}`, expected r, g, b or a")));
+        }
+        let surface = self.surface_of_definition(definition, slot)?;
+        let surface = self.surfaces.get_mut(&surface).ok_or_else(|| Error::invalid_input(format!("styling: surface `{surface}` vanished")))?;
+        let declared = SurfaceRegion {
+            name: region.to_owned(),
+            mask_usage: Some(mask_usage),
+            mask_channel: Some(mask_channel),
+            ..SurfaceRegion::default()
+        };
+        match surface.regions.iter_mut().find(|existing| existing.name == region) {
+            Some(existing) => *existing = declared.clone(),
+            None => surface.regions.push(declared.clone()),
+        }
+        Ok(declared)
+    }
+
+    /// : writes a local response patch onto one named region.
+    ///
+    /// The region is addressed by name because a shared surface belongs to the
+    /// definition, not to an instance; an ambiguous or missing name is an error
+    /// rather than a guess.
+    pub fn set_surface_patch(&mut self, patch: &str, region: &str, response: &SurfaceResponse) -> Result<String, Error> {
+        if patch.trim().is_empty() {
+            return Err(Error::invalid_input("a surface patch needs an id"));
+        }
+        response.validate()?;
+        let matches: Vec<&String> = self
+            .surfaces
+            .iter()
+            .filter(|(_, surface)| surface.regions.iter().any(|candidate| candidate.name == region))
+            .map(|(name, _)| name)
+            .collect();
+        let key = match matches.as_slice() {
+            [one] => (*one).clone(),
+            [] => return Err(Error::invalid_input(format!("no surface declares the region `{region}`"))),
+            many => return Err(Error::invalid_input(format!("region `{region}` is declared by {} surfaces; names must be unique", many.len()))),
+        };
+        let surface = self.surfaces.get_mut(&key).ok_or_else(|| Error::invalid_input(format!("styling: surface vanished")))?.regions.iter_mut().find(|candidate| candidate.name == region).ok_or_else(|| Error::invalid_input(format!("styling: region `{region}` vanished")))?;
+        if let Some(value) = response.base_color {
+            surface.base_color = Some(value);
+        }
+        if let Some(value) = response.roughness {
+            surface.roughness = Some(value);
+        }
+        if let Some(value) = response.specular_scale {
+            surface.specular_scale = Some(value);
+        }
+        if let Some(value) = response.narrow_roughness {
+            surface.narrow_roughness = Some(value);
+        }
+        if let Some(value) = response.narrow_weight {
+            surface.narrow_weight = Some(value);
+        }
+        if let Some(value) = response.face_protection {
+            surface.face_protection = Some(value);
+        }
+        if let Some(value) = response.diffuse_tint {
+            surface.diffuse_tint = Some(value);
+        }
+        if let Some(value) = response.diffuse_normal_blend {
+            surface.diffuse_normal_blend = Some(value);
+        }
+        surface.patch = Some(patch.to_owned());
+        Ok(key)
+    }
+
+    /// : clears the response one patch authored, keeping region and mask.
+    pub fn remove_surface_patch(&mut self, patch: &str) -> Result<bool, Error> {
+        let mut removed = false;
+        for surface in self.surfaces.values_mut() {
+            for region in &mut surface.regions {
+                if region.patch.as_deref() == Some(patch) {
+                    region.base_color = None;
+                    region.roughness = None;
+                    region.specular_scale = None;
+                    region.narrow_roughness = None;
+                    region.narrow_weight = None;
+                    region.face_protection = None;
+                    region.diffuse_tint = None;
+                    region.diffuse_normal_blend = None;
+                    region.patch = None;
+                    removed = true;
+                }
+            }
+        }
+        Ok(removed)
     }
 
     /// : per-object material override, if one was contributed.
@@ -1389,6 +1563,9 @@ impl Styling {
                                 value.insert(key.into(), Value::from(f64::from(amount)));
                             }
                         }
+                        if let Some(patch) = region.patch.as_ref() {
+                            value.insert("patch".into(), Value::String(patch.clone()));
+                        }
                         Value::Object(value)
                     })
                     .collect();
@@ -1617,6 +1794,11 @@ impl Styling {
                         let narrow_weight = optional("narrowWeight")?;
                         let face_protection = optional("faceProtection")?;
                         let diffuse_normal_blend = optional("diffuseNormalBlend")?;
+                        let patch = match region.get("patch") {
+                            Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+                            Some(Value::Null) | None => None,
+                            Some(_) => return Err(Error::invalid_input(format!("styling.surfaces.{name}.regions.{region_name}.patch must be a non-empty string"))),
+                        };
                         let unit = |value: Option<f32>| value.is_none_or(|value| (0.0..=1.0).contains(&value));
                         let lobe = |value: Option<f32>| value.is_none_or(|value| (0.04..=1.0).contains(&value));
                         if !unit(gloss)
@@ -1646,6 +1828,7 @@ impl Styling {
                             face_protection,
                             diffuse_tint,
                             diffuse_normal_blend,
+                            patch,
                         });
                     }
                 }

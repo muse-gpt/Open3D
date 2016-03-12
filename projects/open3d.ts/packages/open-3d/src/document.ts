@@ -429,6 +429,35 @@ export type Command =
           readonly style: MaterialStylePatch;
       }
     | {
+          readonly kind: 'define-surface-region';
+          /** Definition whose shared surface carries the region. */
+          readonly definition: number;
+          /** Region name, unique inside that surface. */
+          readonly key: string;
+          /** Material slot whose texture table supplies the mask. */
+          readonly slot: number;
+          /** Canonical usage whose mask selects the region; `mask` when omitted. */
+          readonly maskUsage?: TextureUsage;
+          /** Mask channel that gates the region: `r`, `g`, `b` or `a`. */
+          readonly channel?: string;
+      }
+    | ({
+          readonly kind: 'set-surface-patch';
+          /** Patch identity `remove-surface-patch` clears later. */
+          readonly id: string;
+          /** Object the author was looking at; validated, not stored per-object. */
+          readonly object: number;
+          /** Definition the region belongs to. */
+          readonly definition: number;
+          /** Region the patch writes onto; it must already be defined. */
+          readonly region: string;
+      } & SurfaceResponsePatch)
+    | {
+          readonly kind: 'remove-surface-patch';
+          /** Patch identity previously authored. */
+          readonly id: string;
+      }
+    | {
           readonly kind: 'skeleton-set';
           /** Joint records in numbered order; parents are named, not numbered. */
           readonly joints: readonly JointDeclaration[];
@@ -800,7 +829,7 @@ export interface ReviewBone {
 }
 
 /** One picture a render can produce. */
-export type RenderPass = 'clay' | 'wire' | 'normals' | 'depth' | 'objectId' | 'checker' | 'material' | 'toon' | 'bones' | 'weights';
+export type RenderPass = 'clay' | 'wire' | 'normals' | 'depth' | 'objectId' | 'checker' | 'material' | 'toon' | 'layeredSpecular' | 'bones' | 'weights';
 
 /** Colours of the neutral clay pass; every member has a default. */
 export interface RenderShade {
@@ -817,6 +846,75 @@ export interface RenderPose extends SkeletonDeclaration {
 }
 
 /** One render request: a camera, a frame and the passes to produce. */
+/** A versioned GPU appearance preset. Store it apart from the project to repeat a view. */
+export type RenderLook = Readonly<{
+    version: 1 | 2;
+    exposure?: number;
+    toneMapping?: boolean;
+    faceProtection?: number;
+    bloom?: number;
+} & ({
+    kind: 'toon' | 'toon-default';
+    bands?: 2 | 3 | 4 | 5;
+    shadowTint?: Vec3;
+    rim?: number;
+    outline?: number;
+} | {
+    kind: 'korean' | 'korean-character' | 'semiRealistic' | 'semi-realistic-anime';
+    highlightTint?: Vec3;
+    broadRoughness?: number;
+    narrowRoughness?: number;
+    /** Broad weight is 1 minus this value. */
+    narrowWeight?: number;
+})>;
+
+/** Common illumination kept fixed while comparing appearance presets. */
+export interface RenderStudio {
+    /** Half-width and half-height of the angular rectangular source; [0,0] is directional. */
+    readonly lightExtent?: readonly [number, number];
+    readonly keyStrength?: number;
+    /** Reflected studio environment intensity for physical looks. */
+    readonly environment?: number;
+    /** V2 key-light self-shadowing; defaults to on for V2. */
+    readonly shadows?: boolean;
+}
+
+/** A non-persistent observation contribution; it never changes document data. */
+export interface RenderObservation {
+    /** Requires the hardware D3D12 channel; it never falls back to CPU. */
+    readonly backend?: 'gpu';
+    /** GPU MSAA count. Defaults to 4; 1 is for comparison. */
+    readonly samples?: 1 | 4;
+    /** Uniform specular scale; omitted preserves authored values. */
+    readonly specularScale?: number;
+    /** When `passes` is omitted, the look selects toon, layeredSpecular or material. */
+    readonly look?: RenderLook;
+    readonly studio?: RenderStudio;
+    /** V2 diagnostic PNG; contributions bypass beauty exposure, curve and post effects. */
+    readonly diagnostic?: 'source-color' | 'base-color' | 'normal' | 'direct-diffuse'
+        | 'indirect-diffuse' | 'broad-specular' | 'narrow-specular' | 'environment-specular'
+        | 'visibility' | 'region-weight' | 'linear-hdr' | 'diffuse-normal';
+}
+
+/** Device evidence for a frame that really ran on hardware. */
+export interface GpuRenderEvidence {
+    readonly adapter: string;
+    readonly samples: number;
+    readonly draws: number;
+    readonly gpuMicros?: number;
+    /** GPU microseconds: raster/composite, resolve, post, readback copy. */
+    readonly stages?: readonly [number, number, number, number];
+    readonly readbackBytes: number;
+    readonly layers: number;
+    readonly hdr: boolean;
+    readonly peak: number;
+    readonly overOne: number;
+    readonly prepareMs: number;
+    readonly submitMs: number;
+    readonly displayMs: number;
+    readonly pngMs: number;
+}
+
 export interface RenderOptions {
     readonly camera: RenderCamera;
     readonly width: number;
@@ -842,6 +940,8 @@ export interface RenderOptions {
     readonly clip?: { readonly name: string; readonly frame: number; readonly fps?: number };
     /** Explicit depth range; the covered range is used when omitted. */
     readonly depthRange?: readonly [number, number];
+    /** Hardware observation: appearance preset, studio rig, samples and diagnostics. */
+    readonly observation?: RenderObservation;
 }
 
 /** The answer of one render call: raw PNG bytes per pass. */
@@ -851,6 +951,10 @@ export interface RenderAnswer {
     readonly coveredPixels: number;
     readonly revision: number;
     readonly images: Readonly<Record<string, Uint8Array>>;
+    /** Present when the frame was drawn and read back on the GPU. */
+    readonly gpu?: GpuRenderEvidence;
+    /** Unclipped little-endian binary16 RGBA, interleaved by pixel, for `linear-hdr`. */
+    readonly linearRgba16f?: Uint8Array;
 }
 
 /** What to evaluate: a declared pose, a stored clip at a project frame, or neither. */
@@ -1076,6 +1180,10 @@ export class RenderImage {
     readonly coveredPixels: number;
     /** Revision the picture was drawn from. */
     readonly revision: number;
+    /** Device evidence when the picture came from the hardware channel. */
+    readonly gpu: GpuRenderEvidence | undefined;
+    /** Unclipped linear RGBA16F readback for the `linear-hdr` diagnostic. */
+    readonly linearRgba16f: Uint8Array | undefined;
     private readonly images: Readonly<Record<string, Uint8Array>>;
 
     private constructor(answer: RenderAnswer) {
@@ -1084,6 +1192,8 @@ export class RenderImage {
         this.coveredPixels = answer.coveredPixels;
         this.revision = answer.revision;
         this.images = answer.images;
+        this.gpu = answer.gpu;
+        this.linearRgba16f = answer.linearRgba16f;
     }
 
     /** Wraps the typed answer of one render call. */
@@ -1199,7 +1309,10 @@ export type CommandResult =
     | ShapeFieldResult
     | MorphFieldResult
     | MorphRotateResult
-    | AutoWeightsResult;
+    | AutoWeightsResult
+    | SurfaceRegionResult
+    | SurfacePatchResult
+    | SurfacePatchRemovedResult;
 
 /** One stored clip after it was added. */
 export interface ClipResult {
@@ -1521,6 +1634,55 @@ export interface MaterialStylePatch {
     readonly surface?: string;
 }
 
+/**
+ * Local response values one surface patch writes inside its mask ().
+ * Absent members keep the region's own value; the hardware contract ranges are
+ * enforced natively.
+ */
+export interface SurfaceResponsePatch {
+    /** Linear base colour replacement inside the mask. */
+    readonly baseColor?: readonly [number, number, number];
+    /** Broad-lobe roughness replacement (0.04..=1). */
+    readonly roughness?: number;
+    /** Specular scale multiplier inside the mask (0..=4). */
+    readonly specularScale?: number;
+    /** Narrow-lobe roughness replacement (0.04..=1). */
+    readonly narrowRoughness?: number;
+    /** Narrow-lobe weight replacement (0..=1). */
+    readonly narrowWeight?: number;
+    /** Face protection weight (0..=1). */
+    readonly faceProtection?: number;
+    /** Linear diffuse RGB gain inside the mask. */
+    readonly diffuseTint?: readonly [number, number, number];
+    /** Diffuse normal blend (0..=1). */
+    readonly diffuseNormalBlend?: number;
+}
+
+/** A surface region after it was declared on a definition's shared surface. */
+export interface SurfaceRegionResult {
+    readonly kind: 'define-surface-region';
+    readonly definition: number;
+    /** Shared surface the region was written onto. */
+    readonly surface: string;
+    readonly region: string;
+}
+
+/** One surface patch after it wrote local response values. */
+export interface SurfacePatchResult {
+    readonly kind: 'set-surface-patch';
+    readonly id: string;
+    readonly surface: string;
+    readonly region: string;
+}
+
+/** The answer of clearing one surface patch. */
+export interface SurfacePatchRemovedResult {
+    readonly kind: 'remove-surface-patch';
+    readonly id: string;
+    /** Whether any region carried that patch. */
+    readonly removed: boolean;
+}
+
 /** Which texture a material slot points at now, or `null` for none. */
 export interface TextureAssignResult {
     readonly kind: 'texture-assign';
@@ -1836,6 +1998,9 @@ export interface CommandResultMap {
     'detach-model': DetachModelResult;
     'set-model-root': ModelPathResult;
     'set-model-port': ModelPathResult;
+    'define-surface-region': SurfaceRegionResult;
+    'set-surface-patch': SurfacePatchResult;
+    'remove-surface-patch': SurfacePatchRemovedResult;
     'remove-object': RemoveObjectResult;
     'remove-definition': RemoveDefinitionResult;
     'assign-material': MaterialResult;
