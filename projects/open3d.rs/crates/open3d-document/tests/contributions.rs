@@ -89,7 +89,7 @@ fn object_material_patch_isolates_one_instance_and_falls_back_to_the_slot() {
 
 #[test]
 fn shared_surface_definition_round_trips_without_touching_legacy_documents() {
-    use open3d_document::style::{Surface, SurfaceRegion};
+    use open3d_document::style::{Surface, SurfaceRegion, TextureUsageStyle};
     let mut styling = Styling::default();
     styling.surfaces.insert(
         "skin".into(),
@@ -101,7 +101,21 @@ fn shared_surface_definition_round_trips_without_touching_legacy_documents() {
             narrow_weight: 0.6,
             diffuse_model: "soft".into(),
             scattering: 0.15,
-            regions: vec![SurfaceRegion { name: "cheek".into(), gloss: Some(0.7), wetness: None }],
+            regions: vec![SurfaceRegion {
+                name: "cheek".into(),
+                gloss: Some(0.7),
+                wetness: None,
+                mask_usage: Some(TextureUsageStyle::Mask),
+                mask_channel: Some('g'),
+                base_color: Some([0.9, 0.8, 0.7]),
+                roughness: Some(0.3),
+                specular_scale: Some(1.5),
+                narrow_roughness: Some(0.12),
+                narrow_weight: Some(0.45),
+                face_protection: Some(0.25),
+                diffuse_tint: Some([1.0, 0.5, 0.25]),
+                diffuse_normal_blend: Some(0.4),
+            }],
         },
     );
     let json = styling.to_json_value();
