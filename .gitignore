@@ -19,3 +19,5 @@ out/
 
 # Models
 .reference/
+
+# Generated wasm staged by scripts/build-wasm.mjs (binary build output)
