@@ -18,7 +18,7 @@ pub struct StyledDocument {
     pub document: MeshDocument,
     /// Product styling extension; empty when the document carries none.
     pub styling: Styling,
-    /// Neutral definition/use identities (architecture); empty when none are bound.
+    /// Neutral definition/use identities; empty when none are bound.
     pub semantics: SceneSemantics,
 }
 

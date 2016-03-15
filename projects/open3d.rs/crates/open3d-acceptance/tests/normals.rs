@@ -1,6 +1,6 @@
-//!  normal-priority acceptance.
+//! Normal-priority acceptance.
 //!
-//! Contract (design notes §): local corner override → local vertex override →
+//! Priority contract: local corner override → local vertex override →
 //! imported raw corner normal → geometric fallback; the neutral frame and the
 //! styled frame live in the same space. Changing a corner normal only changes
 //! the shading/normal domain, never geometry or object id; reverting to the

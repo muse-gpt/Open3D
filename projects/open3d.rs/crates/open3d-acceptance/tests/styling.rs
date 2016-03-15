@@ -646,7 +646,7 @@ fn styling_persists_beside_neutral_fields_and_round_trips() {
     assert!(!plain.contains("\"styling\""), "unstyled documents omit the extension");
 }
 
-/// : a surface region belongs to the definition, is addressed by name, and a
+/// A surface region belongs to the definition, is addressed by name, and a
 /// surface response only writes local values inside that region. Names are never
 /// guessed: an unknown or ambiguous region is an error, a removal clears exactly
 /// the response one id authored, and everything survives the persisted text.

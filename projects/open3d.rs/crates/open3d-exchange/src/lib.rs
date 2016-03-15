@@ -436,7 +436,7 @@ fn collect_glb_losses(document: &media_mesh::MeshDocument, options: &GlbOptions)
     losses
 }
 
-/// character shading and outline product character controls have no glTF representation; enumerate the
+/// Product character controls have no glTF representation; enumerate the
 /// product-only styling that a binary GLB export drops. Mesh losses come from
 /// [`collect_glb_losses`]; the host appends this to the same report.
 #[must_use]
@@ -487,7 +487,7 @@ pub fn styling_export_losses(styling: &open3d_document::style::Styling) -> Vec<G
             code: "object-material-override-dropped".into(),
             disposition: GlbLossDisposition::Dropped,
             target: "objectMaterials".into(),
-            detail: " per-object material overrides are product styling not represented in glTF".into(),
+            detail: "Surface per-object material overrides are product styling not represented in glTF".into(),
         });
     }
     if layered {
@@ -495,7 +495,7 @@ pub fn styling_export_losses(styling: &open3d_document::style::Styling) -> Vec<G
             code: "layered-specular-dropped".into(),
             disposition: GlbLossDisposition::Dropped,
             target: "material".into(),
-            detail: " physical dual-lobe specular, narrow roughness/weight and runtime wetness are product styling not represented in glTF".into(),
+            detail: "Surface physical dual-lobe specular, narrow roughness/weight and runtime wetness are product styling not represented in glTF".into(),
         });
     }
     losses
@@ -1605,6 +1605,7 @@ Connections: {
         assert_eq!(preview.report.joints, 0);
         assert!(preview.report.warnings.iter().any(|warning| warning.contains("DualQuaternion")));
     }
+
 
     #[test]
     fn fbx_shape_channel_defaults_and_corner_normals_survive_round_trip() {

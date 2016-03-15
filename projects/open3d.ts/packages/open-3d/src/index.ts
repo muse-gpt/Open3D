@@ -234,6 +234,8 @@ export type { FacePerformanceResult } from './performance.js';
 export { applyFacePerformance, facePerformanceWeights } from './performance.js';
 export { AnimeFacePresetA, AnimeFacePresetB, AnimeHairBob, AnimeHairLong, AnimeHairPresetBob, AnimeHairPresetLong, AnimeScenePresetStudio, AnimeScenePresetValley, AnimeSoftHead, AnimeStudioScene, AnimeValleyScene, DragonHorn, DragonWing, SyntheticBackArmor, SyntheticBodyA, SyntheticBodyB, SyntheticFourLeg, SyntheticSleeve } from './models/index.js';
 export type { ModelPreset, ModelPresetInput, ModelPresetOverride, ModelPresetPart, PresetApplyResult } from './preset.js';
+export type { WorkbenchInitialView, WorkbenchMode, WorkbenchSessionOptions } from './session_protocol.js';
+export { WorkbenchSession } from './session_protocol.js';
 export { PRESET_SCHEMA, applyPreset, capturePreset, definePreset, listPresets, lookupPreset, parsePreset, serializePreset } from './preset.js';
 
 /** Version of the addon that answered, for host compatibility gates. */

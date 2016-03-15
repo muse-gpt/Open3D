@@ -1,43 +1,33 @@
 # Open3D
 
-Editable three-dimensional modelling and rigging, built on the neutral mesh
-domain in [`boost.rs`](https://github.com/oovm/boost.rs). General modelling,
-character sculpting and rigging share one source project; static export and the
-runtime asset are derived from it.
+Code-first 3D modelling, rigging and animation library with Rust and TypeScript APIs.
+Modelling, skinning, morphs, clips and export run in Rust; the TypeScript package
+`@wae/open-3d` exposes the typed authoring surface and binds to the native Node-API
+addon (and a browser WebAssembly package).
 
-The authoring basis is frozen before any verb exists: **millimetres**, **Y up**,
-**+Z toward the viewer**, **right-handed**, every object stored in **local space
-with an explicit pivot**, and **stable ids** for objects and mesh elements that
-survive reordering. `contract()` reports that shape so a host can refuse an asset
-it would misread.
+Conventions: millimetres, Y up, +Z toward the viewer, right-handed basis, local
+object pivots and stable vertex/object identifiers across saves.
 
-- `crates/napi` — Node-API surface. Units, axes, winding and identity rules live
-  upstream; this layer types and forwards.
-- `crates/acceptance` — unit, axis, identity and mesh contract regressions.
-- `packages/open-3d` — TypeScript authoring surface (`@wae/open-3d`).
+## Layout
 
-User documentation lives on the site `/d/*` routes; this file only introduces the
-repository and its entry points.
+- `projects/open3d.rs/crates/` — Rust domain crates (document, modeling, animation, viewport, exchange, audio, facade).
+- `projects/open3d.rs/exports/` — Node-API and WebAssembly bindings.
+- `projects/open3d.ts/packages/open-3d` — `@wae/open-3d` TypeScript SDK.
+- `projects/open3d.ts/platforms/` — native and WebAssembly runtime packages.
 
-Use `importFbxMotion(project, { model, action, name })` to attach an original
-FBX action to the project imported from its matching FBX model. The action
-keeps its source clock and can be sampled with `project.evaluate({ clip: { name,
-frame } })` or rendered with the same clip selection. Set `clip.fps` when the
-frame is on a different project clock. This path supports one base layer and
-a compatible linear skin; unsupported animation modes return a diagnostic.
+## Build and test
 
-## Build
+Rust dependencies pin `nightly-2026-11-07` (see `rust-toolchain.toml`).
 
 ```sh
 cargo check --locked --workspace --all-targets
 cargo test --locked -p open3d-acceptance
-pnpm install && pnpm run typecheck
-pnpm run build            # native addon (release) + TypeScript
+pnpm install --frozen-lockfile
+pnpm run build
+pnpm run typecheck
+pnpm run test
 ```
 
-The staged native package is Windows x64 only; other hosts still run the
-workspace check and the acceptance suite.
+## License
 
-## Licence
-
-Apache-2.0 for code. The original template assets remain CC0.
+Apache-2.0 (`License.md`).

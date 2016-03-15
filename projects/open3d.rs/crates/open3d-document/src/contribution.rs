@@ -1,4 +1,4 @@
-//! 外观改动的贡献记录适配（architecture）。
+//! 外观改动的贡献记录适配。
 //!
 //! `Styling` 仍是 Open3D 的外观真相；每次材质、轮廓覆盖都先成为可停用、
 //! 可移除、可重绑的 [`PatchContribution`]，再按提交顺序合成出新的 `Styling`。
@@ -44,7 +44,7 @@ pub enum AppearanceContribution {
         /// `None` 清除该组覆盖。
         patch: Option<OutlinePatch>,
     },
-    /// : 单个对象/材质槽的实例级样式覆盖（区域由该槽的 mask 贴图加权）。
+    /// 单个对象/材质槽的实例级样式覆盖（区域由该槽的 mask 贴图加权）。
     ObjectMaterial {
         /// 只作用于该对象槽的样式补丁。
         patch: MaterialStylePatch,
@@ -123,7 +123,7 @@ impl SceneContributions {
             .map_err(error_of)
     }
 
-    /// 追加一条  实例级材质样式贡献；目标为对象 + 材质槽。
+    /// 追加一条实例级材质样式贡献；目标为对象 + 材质槽。
     ///
     /// # Errors
     /// 目标键或贡献分配失败时返回 `invalid_input`。
@@ -218,7 +218,7 @@ impl SceneContributions {
                         .unwrap_or_else(|| styling.style_for(slot));
                     let resolved = patch.apply(Some(&base))?;
                     resolved.validate()?;
-                    // ：实例级窄峰同样需要 mask 才能按区域加权；诊断带上对象与槽。
+                    // 实例级窄峰同样需要 mask 才能按区域加权；诊断带上对象与槽。
                     if resolved.narrow_weight > 0.0 && styling.binding(slot, crate::style::TextureUsageStyle::Mask).is_none() {
                         return Err(Error::invalid_input(format!(
                             "contributions: object {object} slot {slot} narrowWeight needs a mask texture binding (usage mask)"

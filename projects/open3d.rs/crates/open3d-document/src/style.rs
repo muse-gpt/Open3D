@@ -129,19 +129,19 @@ pub struct MaterialStyle {
     pub hair_transmission: f32,
     /// eye secondary highlight toggle; when false the second eye glint is suppressed.
     pub eye_secondary: bool,
-    /// : evaluate specular with the shared GGX/Smith/Fresnel microfacet
+    /// Evaluate specular with the shared GGX/Smith/Fresnel microfacet
     /// model, consuming the roughness map. False keeps the legacy Toon/Material
     /// highlight byte-for-byte so earlier documents render unchanged.
     pub physical_specular: bool,
-    /// : roughness of the narrow (second) reflection peak, `0.04..=1`.
+    /// Roughness of the narrow (second) reflection peak, `0.04..=1`.
     pub narrow_roughness: f32,
-    /// : share of the specular budget given to the narrow peak, `0..=1`.
+    /// Share of the specular budget given to the narrow peak, `0..=1`.
     /// Zero keeps a single broad peak; a bound mask map weighs it per region.
     pub narrow_weight: f32,
-    /// : runtime wetness overlay in `0..=1`; drives roughness down without
+    /// Runtime wetness overlay in `0..=1`; drives roughness down without
     /// changing the authored material definition.
     pub wetness: f32,
-    /// : optional shared surface name referenced by this slot.
+    /// Optional shared surface name referenced by this slot.
     pub surface: Option<String>,
 }
 
@@ -392,15 +392,15 @@ pub struct MaterialStylePatch {
     pub hair_transmission: Option<f32>,
     /// eye secondary highlight toggle.
     pub eye_secondary: Option<bool>,
-    /// : switch the specular path to the shared GGX microfacet model.
+    /// Switch the specular path to the shared GGX microfacet model.
     pub physical_specular: Option<bool>,
-    /// : narrow peak roughness.
+    /// Narrow peak roughness.
     pub narrow_roughness: Option<f32>,
-    /// : narrow peak budget share.
+    /// Narrow peak budget share.
     pub narrow_weight: Option<f32>,
-    /// : runtime wetness overlay.
+    /// Runtime wetness overlay.
     pub wetness: Option<f32>,
-    /// : optional shared surface name to reference.
+    /// Optional shared surface name to reference.
     pub surface: Option<String>,
 }
 
@@ -970,7 +970,7 @@ pub struct DefinitionNormals {
     pub vertices: BTreeMap<u32, [f32; 3]>,
 }
 
-/// : linear HDR display settings; absent preserves the legacy sRGB-free path.
+/// Linear HDR display settings; absent preserves the legacy sRGB-free path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DisplayStyle {
     /// Linear exposure factor before tone mapping (0..=8).
@@ -991,7 +991,7 @@ impl Default for DisplayStyle {
     }
 }
 
-/// : named surface region weights (gloss/wetness overrides live here).
+/// Named surface region weights (gloss/wetness overrides live here).
 ///
 /// The hardware appearance contract samples one mask per region, so a region may
 /// also carry the local replacements that the device applies inside that mask.
@@ -1078,7 +1078,7 @@ impl SurfaceResponse {
     }
 }
 
-/// : shared surface definition referenced by materials.
+/// Shared surface definition referenced by materials.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Surface {
     /// Linear base colour.
@@ -1129,11 +1129,11 @@ pub struct Styling {
     pub group_outlines: Vec<GroupOutline>,
     /// Authored normals keyed by definition id.
     pub normals: BTreeMap<u32, DefinitionNormals>,
-    /// : per-object material style overrides keyed by object id, then slot.
+    /// Per-object material style overrides keyed by object id, then slot.
     pub object_styles: BTreeMap<u32, BTreeMap<u16, MaterialStyle>>,
-    /// : optional exposure/tone-mapping display settings.
+    /// Optional exposure/tone-mapping display settings.
     pub display: Option<DisplayStyle>,
-    /// : shared named surface definitions referenced by materials.
+    /// Shared named surface definitions referenced by materials.
     pub surfaces: BTreeMap<String, Surface>,
 }
 
@@ -1172,7 +1172,7 @@ impl Styling {
         style
     }
 
-    /// : the shared surface one definition renders through.
+    /// The shared surface one definition renders through.
     ///
     /// A missing surface is created from the slot's current physical answer, so
     /// binding a surface never changes how the material shades today; regions
@@ -1198,7 +1198,7 @@ impl Styling {
         Ok(name)
     }
 
-    /// : declares one mask-selected region on a definition's shared surface.
+    /// Declares one mask-selected region on a definition's shared surface.
     ///
     /// Re-declaring the same name replaces that region's mask binding and clears
     /// any response a patch authored, so a re-declaration is always a fresh start.
@@ -1224,7 +1224,7 @@ impl Styling {
         Ok(declared)
     }
 
-    /// : writes a local response patch onto one named region.
+    /// Writes a local response patch onto one named region.
     ///
     /// The region is addressed by name because a shared surface belongs to the
     /// definition, not to an instance; an ambiguous or missing name is an error
@@ -1274,7 +1274,7 @@ impl Styling {
         Ok(key)
     }
 
-    /// : clears the response one patch authored, keeping region and mask.
+    /// Clears the response one patch authored, keeping region and mask.
     pub fn remove_surface_patch(&mut self, patch: &str) -> Result<bool, Error> {
         let mut removed = false;
         for surface in self.surfaces.values_mut() {
@@ -1296,13 +1296,13 @@ impl Styling {
         Ok(removed)
     }
 
-    /// : per-object material override, if one was contributed.
+    /// Per-object material override, if one was contributed.
     #[must_use]
     pub fn object_style(&self, object: u32, slot: u16) -> Option<&MaterialStyle> {
         self.object_styles.get(&object).and_then(|slots| slots.get(&slot))
     }
 
-    /// : replace one object/slot material override.
+    /// Replace one object/slot material override.
     pub fn set_object_style(&mut self, object: u32, slot: u16, style: MaterialStyle) {
         self.object_styles.entry(object).or_default().insert(slot, style);
     }
@@ -1336,7 +1336,7 @@ impl Styling {
     /// Applies a material style patch to one slot.
     pub fn apply_material_style(&mut self, slot: u16, patch: &MaterialStylePatch) -> Result<MaterialStyle, Error> {
         let style = patch.apply(self.materials.get(&slot))?;
-        // : a per-region narrow peak needs its mask map; report the slot
+        // A per-region narrow peak needs its mask map; report the slot
         // and usage instead of silently shading a full-strength narrow lobe.
         if style.narrow_weight > 0.0 && self.binding(slot, TextureUsageStyle::Mask).is_none() {
             return Err(Error::invalid_input(format!(

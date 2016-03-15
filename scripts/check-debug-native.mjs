@@ -7,11 +7,12 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const source = join(root, 'target/debug/open3d_napi.dll');
+const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, 'target');
+const source = join(targetDir, 'debug/open3d_napi.dll');
 if (!existsSync(source)) {
     console.error('missing target/debug/open3d_napi.dll, run `cargo build --locked -p open3d-napi` first');
     process.exit(1);

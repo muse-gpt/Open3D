@@ -1,4 +1,4 @@
-//! 中立 Definition / Use 身份接到 Open3D 文档（architecture）。
+//! Neutral definition and use identities bound to Open3D documents.
 //!
 //! 网格、材质与骨架仍是 [`MeshDocument`] 的领域真相；本模块只记录每个
 //! `Object` 的稳定使用身份及其引用的定义修订。`ObjectId` 是文档内句柄，

@@ -443,7 +443,7 @@ function rejectsCode(error, code) {
     assert.equal(error.code, code, `${error.code} !== ${code}: ${error.message}`);
 }
 
-test('C0 SDK: an omitted target is ambiguous when two qualified roots exist', () => {
+test('an omitted target is ambiguous when two qualified roots exist', () => {
     const project = characterProject();
     assert.throws(
         () => planProjectOutfit(project.current().text, { target: '', catalog, change: openBackChange() }),
@@ -451,7 +451,7 @@ test('C0 SDK: an omitted target is ambiguous when two qualified roots exist', ()
     );
 });
 
-test('C0 SDK: a garment part path is rejected as a non-root target', () => {
+test('a garment part path is rejected as a non-root target', () => {
     const project = characterProject();
     assert.throws(
         () => planProjectOutfit(project.current().text, { target: 'left/coat.sealed', catalog, change: openBackChange() }),
@@ -459,7 +459,7 @@ test('C0 SDK: a garment part path is rejected as a non-root target', () => {
     );
 });
 
-test('C0 SDK: an explicit qualified root plans its own parts and lists both candidates', () => {
+test('an explicit qualified root plans its own parts and lists both candidates', () => {
     const project = characterProject();
     const plan = planProjectOutfit(project.current().text, { target: 'left', catalog, change: openBackChange() });
     assert.equal(plan.accepted, true);
@@ -471,7 +471,7 @@ test('C0 SDK: an explicit qualified root plans its own parts and lists both cand
     assert.ok(!plan.visibility.some((entry) => entry.object >= 7), 'no right-instance object is touched');
 });
 
-test('C0 workbench: implicit target refuses ambiguity with zero writes; a part target refuses; explicit left commits once and one undo restores', () => {
+test('implicit target refuses ambiguity with zero writes; a part target refuses; explicit left commits once and one undo restores', () => {
     const project = characterProject();
     const session = new WorkbenchSession(project, { sessionId: 'wardrobe-c0' });
     let id = 0;
@@ -510,7 +510,7 @@ test('C0 workbench: implicit target refuses ambiguity with zero writes; a part t
     assert.deepEqual(outfitParams(project, 'left'), {}, 'one undo restores the left instance');
 });
 
-test('C0 SDK: a single root resolves an implicit target; an explicit right root touches only the right instance', () => {
+test('a single root resolves an implicit target; an explicit right root touches only the right instance', () => {
     const single = singleRootProject();
     const singlePlan = planProjectOutfit(single.current().text, { target: '', catalog, change: openBackChange() });
     assert.equal(singlePlan.accepted, true);

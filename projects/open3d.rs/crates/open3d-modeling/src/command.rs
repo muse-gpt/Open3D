@@ -688,7 +688,7 @@ pub enum ModelingCommand {
         /// Partial parameters merged over the current style.
         patch: MaterialStylePatch,
     },
-    /// Declares one mask-selected region on the shared surface of a definition ().
+    /// Declares one mask-selected region on the shared surface of a definition.
     DefineSurfaceRegion {
         /// Definition whose shared surface carries the region.
         definition: u32,
@@ -701,7 +701,7 @@ pub enum ModelingCommand {
         /// Mask channel that gates the region: `r`, `g`, `b` or `a`.
         channel: char,
     },
-    /// Writes a local response patch onto one named surface region ().
+    /// Writes a local response patch onto one named surface region.
     SetSurfacePatch {
         /// Caller-chosen patch identity that `RemoveSurfacePatch` clears.
         id: String,
@@ -714,12 +714,12 @@ pub enum ModelingCommand {
         /// Local response replacements merged into the region.
         patch: SurfaceResponse,
     },
-    /// Clears the response one surface patch authored, keeping its region bound ().
+    /// Clears the response one surface patch authored, keeping its region bound.
     RemoveSurfacePatch {
         /// Patch identity previously passed to `SetSurfacePatch`.
         id: String,
     },
-    /// Applies a partial style override to one object's material slot ().
+    /// Applies a partial style override to one object's material slot.
     SetObjectMaterialStyle {
         /// Object id the override belongs to.
         object: u32,

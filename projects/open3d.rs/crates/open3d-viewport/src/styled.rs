@@ -158,7 +158,7 @@ struct Scene<'a> {
 }
 
 impl<'a> Scene<'a> {
-    /// : soft terminator for a rectangular/area key light.
+    /// Soft terminator for a rectangular/area key light.
     fn facing(&self, dot: f32) -> f32 {
         let width = self.styling.display.as_ref().map_or(0.0, |display| display.rect_light_width);
         if width > 0.0 {
@@ -168,7 +168,7 @@ impl<'a> Scene<'a> {
         }
     }
 
-    /// : constant environment fill scaled by surface roughness.
+    /// Constant environment fill scaled by surface roughness.
     fn environment(&self, roughness: f32) -> [f32; 3] {
         let Some(env) = self.styling.display.as_ref().and_then(|display| display.environment) else {
             return [0.0; 3];
@@ -502,7 +502,7 @@ struct SurfaceSample {
     flow: [f32; 2],
     hair_mask: f32,
     bang: f32,
-    ///  region weight from the mask map (`1` when no mask is bound or UV
+    /// Surface region weight from the mask map (`1` when no mask is bound or UV
     /// is missing); scales the narrow reflection peak per pixel.
     region_weight: f32,
 }
@@ -646,7 +646,7 @@ fn strand_direction(buffers: &Buffers, index: usize, normal: Vec3, flow: [f32; 2
     normalize3(add3(scale3(along_u, flow[0]), scale3(along_v, flow[1]))).unwrap_or(along_u)
 }
 
-///  dual-peak budget: wetness lowers both authored roughness values and
+/// Surface dual-peak budget: wetness lowers both authored roughness values and
 /// the region mask weighs the narrow peak. Zero narrow weight yields one lobe.
 fn physical_lobes(style: &MaterialStyle, roughness: f32, region_weight: f32) -> Vec<ReflectionLobe> {
     let wet = (1.0 - style.wetness.clamp(0.0, 1.0) * 0.85).clamp(0.15, 1.0);
@@ -716,7 +716,7 @@ fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRen
     let hair_transmission = slot.style.hair_transmission.clamp(0.0, 1.0)
         * dot3(normal, scale3(scene.light, -1.0)).max(0.0);
 
-    // : when physical specular is requested, share the boost microfacet
+    // When physical specular is requested, share the boost microfacet
     // model for the highlight and deduct its reserved share from the ramp
     // diffuse; the legacy phong term is skipped so old styles stay identical.
     let physical = slot.style.physical_specular;
@@ -845,7 +845,7 @@ fn rgb_byte(color: [u8; 3]) -> [u8; 4] {
     [color[0], color[1], color[2], 255]
 }
 
-/// : bloom only spreads energy from bright pixels; zero strength is a no-op.
+/// Bloom only spreads energy from bright pixels; zero strength is a no-op.
 fn apply_bloom(image: &mut [u8], width: u32, height: u32, strength: f32) {
     if strength <= 0.0 {
         return;
@@ -881,7 +881,7 @@ fn apply_bloom(image: &mut [u8], width: u32, height: u32, strength: f32) {
     }
 }
 
-/// : optional linear HDR display transform; absent keeps legacy bytes.
+/// Optional linear HDR display transform; absent keeps legacy bytes.
 fn encode_linear(scene: &Scene<'_>, rgb: [f32; 3]) -> [u8; 4] {
     let Some(display) = &scene.styling.display else {
         return [linear_to_srgb_byte(rgb[0]), linear_to_srgb_byte(rgb[1]), linear_to_srgb_byte(rgb[2]), 255];

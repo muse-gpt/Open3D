@@ -7,6 +7,7 @@
 use geometry::{Affine3, Mat3, Quat, Vec3};
 use media_types::Error;
 
+
 /// One batch transform: a frame and the points and directions to move.
 #[derive(Debug, Clone)]
 pub struct TransformRequest {

@@ -69,7 +69,7 @@ impl Snapshot {
         Ok((&self.document.document, &self.document.styling))
     }
 
-    /// Reads the pinned document with styling and neutral identities (architecture).
+    /// Reads the pinned document with styling and neutral identities.
     ///
     /// # Errors
     /// Returns `closed` after [`Snapshot::dispose`] or once the owning session
@@ -252,7 +252,7 @@ impl DocumentSession {
     }
 
     /// Runs one atomic transaction that may edit the document, styling and
-    /// neutral definition/use identities together (architecture).
+    /// neutral definition/use identities together.
     ///
     /// # Errors
     /// Same refusals as [`DocumentSession::transact`].
@@ -278,7 +278,7 @@ impl DocumentSession {
         Ok(SessionCommit { result, revision, changes })
     }
 
-    /// 按当前会话状态发一张观察票据（architecture）；只固定派生观察的输入，
+    /// Issues an observation ticket for the current session state, fixing only the observation inputs,
     /// 不修改文档、历史或修订。
     ///
     /// # Errors
@@ -301,7 +301,7 @@ impl DocumentSession {
         self.observation.bind(ticket, outputs).map_err(observation_error)
     }
 
-    /// 显式推进运行状态（architecture）；只改演化时间线，不改文档修订。
+    /// Advances the run state explicitly without changing the document revision.
     ///
     /// # Errors
     /// 会话关闭或步骤非法时返回 `invalid_input`。
@@ -310,7 +310,7 @@ impl DocumentSession {
         self.evolution.advance(step).map_err(|error| Error::invalid_input(format!("evolution {:?}: {}", error.code(), error.message())))
     }
 
-    /// 撤销一步运行状态推进（architecture）。
+    /// Undoes one run-state step.
     ///
     /// # Errors
     /// 会话关闭时返回 `closed`。
@@ -319,7 +319,7 @@ impl DocumentSession {
         Ok(self.evolution.undo())
     }
 
-    /// 重做一步运行状态推进（architecture）。
+    /// Redoes one run-state step.
     ///
     /// # Errors
     /// 会话关闭时返回 `closed`。
@@ -337,7 +337,7 @@ impl DocumentSession {
         Ok(self.evolution.observe())
     }
 
-    /// 对象当前经使用表与定义修订目录解析出的文档定义（architecture/A7）。
+    /// 对象当前经使用表与定义修订目录解析出的文档定义。
     ///
     /// # Errors
     /// 会话关闭或对象未绑定使用身份时返回 `invalid_input`。

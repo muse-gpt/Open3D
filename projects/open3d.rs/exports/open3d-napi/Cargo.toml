@@ -15,7 +15,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 open3d = { path = "../../crates/open3d" }
 media-audio = { workspace = true }
-wae-napi = { workspace = true, features = ["desktop"] }
+wae-napi = { workspace = true }
 
 [features]
 # Builds the addon with the real D3D12 preview path.

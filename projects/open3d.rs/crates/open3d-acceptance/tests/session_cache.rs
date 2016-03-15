@@ -1,4 +1,4 @@
-//!  resident session cache and stale-handle acceptance.
+//! Resident session cache and stale-handle acceptance.
 //!
 //! A repeated hot pick on the same resident frame must not run the visibility
 //! evaluator again; an edit, undo, redo, pose or topology change moves the

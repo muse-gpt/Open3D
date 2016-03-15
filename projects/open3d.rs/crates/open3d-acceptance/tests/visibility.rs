@@ -1,10 +1,10 @@
-//!  transparent-policy acceptance: MASK boundary levels, zero-alpha ghosts,
+//! Transparent-policy acceptance: MASK boundary levels, zero-alpha ghosts,
 //! OPAQUE alpha ignore and BLEND layering.
 //!
 //! Every scene is synthetic: two twenty-millimetre quads on one orthographic
 //! camera, flat lighting, hand-computed RGB readings. No reference model, GLB or
 //! texture asset is required. These cases pin the contract the R1/R2 authority
-//! frame must satisfy; the numbers come from the design notes §.
+//! frame must satisfy; the numbers come from the alpha coverage contract.
 
 use geometry::Affine3;
 use media_image::DecodeLimits;
@@ -212,7 +212,7 @@ fn two_layer_custom(
 
 #[test]
 fn zero_alpha_blend_over_opaque_back_reveals_the_back_layer() {
-    // alpha: a near Blend with alpha 0 is dropped by the shared evaluator, so the
+    // A near Blend with alpha 0 is dropped by the shared evaluator, so the
     // pixel and the hit belong to the opaque back layer, not the empty near one.
     let (doc, near, far) = two_layer_custom(
         MaterialAlphaMode::Blend,

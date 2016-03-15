@@ -17,7 +17,8 @@ out/
 *.wasm
 *.node
 
-# Models
+# Local render cache
 .reference/
 
 # Generated wasm staged by scripts/build-wasm.mjs (binary build output)
+projects/open3d.ts/platforms/open-3d-unknown-wasm32/lib/

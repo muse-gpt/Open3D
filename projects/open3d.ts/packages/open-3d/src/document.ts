@@ -1591,7 +1591,7 @@ export type ShadingClass = 'classic' | 'skin' | 'hair' | 'cloth' | 'metal' | 'ey
 
 /**
  * Partial material style patch. All numeric fields are authored values; the
- * rendering math stays native.  adds the dual-lobe and wetness controls.
+ * rendering math stays native. Surface styles add the dual-lobe and wetness controls.
  */
 export interface MaterialStylePatch {
     readonly class?: ShadingClass;
@@ -1635,7 +1635,7 @@ export interface MaterialStylePatch {
 }
 
 /**
- * Local response values one surface patch writes inside its mask ().
+ * Local response values one surface patch writes inside its mask.
  * Absent members keep the region's own value; the hardware contract ranges are
  * enforced natively.
  */

@@ -40,7 +40,8 @@ pub struct SessionStep {
     pub changes: ChangeSet,
 }
 
-/// 观察票据固定下的会话身份与修订摘要（architecture）。
+
+/// Session identity and revision summary fixed by an observation ticket.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectObservation {
     /// 会话当前修订。
@@ -353,7 +354,7 @@ impl Project {
         self.session.save()
     }
 
-    /// 发一张观察票据并立即校验它与当前修订一致（architecture）。
+    /// Issues an observation ticket and checks it matches the current revision.
     ///
     /// # Errors
     /// 会话关闭或请求非法时返回错误。
@@ -363,7 +364,7 @@ impl Project {
         Ok(ProjectObservation { revision, ticket_revision: ticket.revision, ticket })
     }
 
-    /// 显式推进运行状态（architecture）；不修改文档修订或渲染缓存键。
+    /// Advances run state without modifying the document revision or render cache key.
     ///
     /// # Errors
     /// 会话关闭或步骤非法时返回错误。
@@ -395,7 +396,7 @@ impl Project {
         self.session.run_state().cloned()
     }
 
-    /// 经使用表与定义修订目录解析对象的实际定义（architecture/A7）。
+    /// 经使用表与定义修订目录解析对象的实际定义。
     ///
     /// # Errors
     /// 会话关闭或对象未绑定使用身份时返回错误。
@@ -403,7 +404,7 @@ impl Project {
         self.session.effective_definition(media_mesh::ObjectId(object)).map(|id| id.0)
     }
 
-    /// 只重绑该对象的语义定义引用（architecture）。
+    /// Rebinds only the semantic definition reference of this object.
     ///
     /// # Errors
     /// 会话关闭、对象未绑定或目标定义不存在时返回错误。

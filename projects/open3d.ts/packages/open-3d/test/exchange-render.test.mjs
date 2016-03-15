@@ -310,6 +310,7 @@ test('GLB material factors, MASK cutoffs, double-sided culling and BLEND layers 
     assert.deepEqual(renderMaterial(blend.project.current()).pixel(16, 16), [188, 0, 188, 255], 'half red blends over blue in linear space');
 });
 
+
 function vrmMaterialPlane() {
     const plane = templateQuad();
     return mutateGlb(Buffer.from(plane.current().exportGlb()), (json) => {
@@ -342,6 +343,7 @@ test('a VRM material-only pose changes colour and pick coverage after reopening'
     assert.equal(pick(blink), null);
     assert.deepEqual(render(undefined), [255, 0, 0, 255]);
 });
+
 
 function cubicSmileAction() {
     // Zero endpoints and opposing tangents give w(t) = 4t(1-t). Linear

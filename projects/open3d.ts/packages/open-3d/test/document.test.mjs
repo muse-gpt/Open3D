@@ -2229,9 +2229,6 @@ test('patch commands build ruled sheets, ellipsoid caps and closed shells', () =
     assert.equal(report.closed, true, 'the shell is a closed outward body');
 });
 
-test('the workbench adapter stays headless and refuses a missing UI directory', () => {
-});
-
 test('presets store parts, params and overrides without copying meshes', () => {
     const project = Project.create();
     project.model.place(AnimeSoftHead, { key: 'head', params: { faceWidth: 1, withHair: 0 } });
