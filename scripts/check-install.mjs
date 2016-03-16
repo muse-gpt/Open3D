@@ -5,7 +5,7 @@
  * Set `OPEN3D_CHECK_KEEP=1` to keep the temporary directory for triage.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -135,13 +135,23 @@ function tarballs(directory) {
     return readdirSync(directory).filter((name) => name.endsWith('.tgz')).sort();
 }
 
+function moveFile(from, to) {
+    try {
+        renameSync(from, to);
+    } catch (error) {
+        if (error?.code !== 'EXDEV') throw error;
+        copyFileSync(from, to);
+        unlinkSync(from);
+    }
+}
+
 function pack(name, pkgDir, destination) {
     const before = tarballs(pkgDir);
     run('pnpm', ['--filter', name, 'pack'], pkgDir);
     const added = tarballs(pkgDir).filter((file) => !before.includes(file));
     if (added.length !== 1) throw new Error(`packing ${name} produced ${added.length} tarballs`);
     const target = join(destination, added[0]);
-    renameSync(join(pkgDir, added[0]), target);
+    moveFile(join(pkgDir, added[0]), target);
     return target;
 }
 

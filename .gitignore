@@ -1,5 +1,9 @@
 # OS
 
+# Local publish secrets and nifty cache
+.secrets/
+.cache/
+
 # IDE
 .idea/
 *.iml

@@ -3,8 +3,16 @@
     "version": "0.0.1",
     "description": "Open3D native addon for Windows x64",
     "license": "Apache-2.0",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/muse-gpt/Open3D.git",
+        "directory": "projects/open3d.ts/platforms/open-3d-win32-x64"
+    },
     "os": ["win32"],
     "cpu": ["x64"],
     "main": "./open-3d.win32-x64.node",
-    "files": ["open-3d.win32-x64.node", "README.md", "License.md"]
+    "files": ["open-3d.win32-x64.node", "readme.md"],
+    "engines": {
+        "node": ">=18"
+    }
 }
