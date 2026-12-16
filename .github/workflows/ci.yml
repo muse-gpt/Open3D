@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+
+jobs:
+  build:
+    name: check and build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The staged native package is win32-x64 only (scripts/stage-native.mjs
+        # copies target/release/*.dll), so the full build runs on Windows while
+        # the workspace check runs on both hosts.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: acceptance
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile
+      - run: cargo check --locked --workspace --all-targets
+      # Unit, axis, identity and mesh contract regressions owned by this product.
+      - run: cargo test --locked -p open3d-acceptance
+      - run: pnpm run typecheck
+      - name: build native binding and TypeScript
+        if: runner.os == 'Windows'
+        run: pnpm run build
+      - if: runner.os == 'Windows'
+        run: node --test packages/open-3d/test/contract.test.mjs

@@ -1,0 +1,34 @@
+/**
+ * `@wae/open-3d` — modelling and rigging authoring surface.
+ *
+ * The neutral mesh domain, the three-dimensional math and the export encoders
+ * live in `boost.rs`; this module types the contract and forwards. Before any
+ * modelling verb is used, {@link contract} reports the basis a host must agree
+ * with: millimetres, Y up, +Z toward the viewer, right-handed, every object
+ * stored in local space with an explicit pivot, and stable ids that survive
+ * reordering.
+ */
+import { native } from './native.js';
+
+export type { BuildInfo, ContractSurface } from './native.js';
+export { native } from './native.js';
+
+/** Version of the addon that answered, for host compatibility gates. */
+export function version(): string {
+    return native.version();
+}
+
+/** Build provenance: crate version, source revision and the geometry pin. */
+export function build() {
+    return native.build();
+}
+
+/**
+ * The frozen authoring contract: units, axes, local space and identity.
+ *
+ * A host that cannot honour this basis is expected to refuse an asset instead
+ * of reinterpreting it.
+ */
+export function contract() {
+    return native.contractSurface();
+}

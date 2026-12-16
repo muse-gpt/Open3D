@@ -1,0 +1,15 @@
+[package]
+name = "open3d-acceptance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Open3D acceptance: unit, axis, identity and mesh contract regressions owned by this product"
+
+[dev-dependencies]
+geometry = { workspace = true }
+media-types = { workspace = true }
+serde_json = { workspace = true }
