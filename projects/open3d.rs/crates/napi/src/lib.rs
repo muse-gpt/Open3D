@@ -188,6 +188,17 @@ fn rig_ik(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
+/// Samples a keyed clip at one frame and answers the turns a pose can take.
+///
+/// The answer is axis-and-angle rotations for every joint the clip actually
+/// moves, so it feeds straight back into `rigPose`, `rigDeform` or a render.
+#[function(js_name = "rigSample")]
+fn rig_sample(ctx: CallContext) -> Result<JsValue> {
+    let request = ctx.arg(0)?.as_string()?;
+    let text = rig::sample(&request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
 /// Writes the visible scene as one binary glTF and answers `{ bytes, glb }`.
 #[function(js_name = "docExportGlb")]
 fn doc_export_glb(ctx: CallContext) -> Result<JsValue> {
@@ -256,5 +267,6 @@ register_module![
     rig_pose,
     rig_deform,
     rig_ik,
+    rig_sample,
     doc_export_glb
 ];

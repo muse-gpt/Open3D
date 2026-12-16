@@ -59,6 +59,10 @@ export { ModelDocument, RenderImage, createDocument } from './document.js';
 export type { ChangeSet, ProjectCommit, Snapshot } from './project.js';
 export { Project } from './project.js';
 export type {
+    Clip,
+    ClipKey,
+    ClipSampleOptions,
+    ClipSampleResult,
     DeformOptions,
     DeformResult,
     IkOptions,
@@ -66,12 +70,13 @@ export type {
     Influence,
     JointDeclaration,
     JointRotation,
+    JointTrack,
     PoseOptions,
     PoseResult,
     PosedJoint,
     SkeletonDeclaration,
 } from './rig.js';
-export { deformSkin, poseSkeleton, solveTwoBone } from './rig.js';
+export { deformSkin, poseSkeleton, sampleClip, solveTwoBone } from './rig.js';
 
 /** Version of the addon that answered, for host compatibility gates. */
 export function version(): string {

@@ -57,6 +57,8 @@ export interface NativeBinding {
     rigDeform(request: string): string;
     /** Solves a two-bone chain; answers `{ elbow, effector, reached, residual }`. */
     rigIk(request: string): string;
+    /** Samples a keyed clip; answers `{ rotations, clamped, frame, length }`. */
+    rigSample(request: string): string;
 }
 
 const PLATFORM_PACKAGE = '@wae/open-3d-win32-x64';

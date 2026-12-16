@@ -101,6 +101,49 @@ export interface IkSolution {
     readonly residual: number;
 }
 
+/** One key of a joint track: a turn about an axis at a frame. */
+export interface ClipKey {
+    /** Frame the key lands on; frames are whole and keys ascend. */
+    readonly at: number;
+    readonly axis: Vec3;
+    readonly degrees: number;
+}
+
+/** One joint's keys over a clip. */
+export interface JointTrack {
+    readonly joint: string;
+    readonly keys: readonly ClipKey[];
+}
+
+/** Keyed joints over a length in frames. */
+export interface Clip {
+    readonly name: string;
+    /** Clip length in frames; a looping clip returns to its first pose here. */
+    readonly length: number;
+    readonly looping?: boolean;
+    readonly tracks: readonly JointTrack[];
+}
+
+/** A skeleton, a clip and the frame to evaluate. */
+export interface ClipSampleOptions {
+    readonly joints: readonly JointDeclaration[];
+    readonly clip: Clip;
+    readonly frame: number;
+    /** Clamp hinged joints to their range; defaults to true. */
+    readonly clamp?: boolean;
+}
+
+/** What one sample produced. */
+export interface ClipSampleResult {
+    /** Turns at the sampled frame, ready to pass as `pose.rotations`. */
+    readonly rotations: readonly JointRotation[];
+    /** Names of the joints a hinge limited; empty when nothing was clamped. */
+    readonly clamped?: readonly string[];
+    readonly frame: number;
+    readonly length: number;
+    readonly looping: boolean;
+}
+
 /** Poses a declared skeleton and answers every joint's head and tail. */
 export function poseSkeleton(skeleton: SkeletonDeclaration, options: PoseOptions = {}): PoseResult {
     const request = { ...skeleton, clamp: options.clamp ?? true };
@@ -115,4 +158,16 @@ export function deformSkin(options: DeformOptions): DeformResult {
 /** Solves a two-bone chain; an unreachable target keeps the bone lengths. */
 export function solveTwoBone(chain: IkOptions): IkSolution {
     return JSON.parse(native.rigIk(JSON.stringify(chain))) as IkSolution;
+}
+
+/**
+ * Samples a keyed clip at one frame and answers the turns it produced.
+ *
+ * The result is the same axis-and-angle shape a pose takes, so it can be handed
+ * straight to `poseSkeleton`, `deformSkin` or a render's `pose`. Joints the clip
+ * does not key stay at rest and are left out of `rotations`.
+ */
+export function sampleClip(options: ClipSampleOptions): ClipSampleResult {
+    const request = { ...options, clamp: options.clamp ?? true };
+    return JSON.parse(native.rigSample(JSON.stringify(request))) as ClipSampleResult;
 }
