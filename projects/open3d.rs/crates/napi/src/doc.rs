@@ -18,7 +18,7 @@ use media_mesh::{
     ObjOptions, UnwrapOptions, VertexId, WeightedVertex, to_obj_with,
 };
 use crate::rig::ClipDeclaration;
-use media_rig::{Influence, JointId, JointRecord, Skin};
+use media_rig::{Influence, JointId, JointRecord, Pose, Skeleton, Skin};
 use media_types::Error;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -208,9 +208,11 @@ fn stage_mesh(document: &MeshDocument, id: DefinitionId, stage: Option<&str>) ->
 pub fn render(document: &str, request: &str) -> Result<String, Error> {
     let document = decode_document(document)?;
     let request: RenderRequest = decode_request(request)?;
-    let posed = match &request.pose {
-        Some(pose) => Some(pose_document(&document, pose)?),
-        None => None,
+    let posed = match (&request.pose, &request.clip) {
+        (Some(_), Some(_)) => return Err(Error::invalid_input("a render takes a pose or a clip, not both")),
+        (Some(pose), None) => Some(pose_document(&document, pose)?),
+        (None, Some(clip)) => Some(clip_document(&document, clip)?),
+        (None, None) => None,
     };
     let subject = posed.as_ref().unwrap_or(&document);
     let review = media_viewport::review(subject, &request.camera, request.width, request.height, &request.options)?;
@@ -242,8 +244,55 @@ pub fn render(document: &str, request: &str) -> Result<String, Error> {
 /// shape and not the document's identity.
 fn pose_document(document: &MeshDocument, request: &RenderPose) -> Result<MeshDocument, Error> {
     let (skeleton, pose) = crate::rig::posed(&request.skeleton, request.clamp)?;
-    let world = skeleton.world(&pose)?;
-    let skin = Skin::bind(&skeleton, Affine3::IDENTITY)?;
+    deformed_document(document, &skeleton, &pose)
+}
+
+/// A copy of the document posed by one clip stored in it.
+///
+/// The project frame goes through the clip's `TimeWindow`, so the picture shows
+/// the frame the window covers rather than assuming the clip starts at zero.
+/// A clip that also moves placements or shape keys is refused: this path answers
+/// rotations, and dropping the rest silently would make the picture lie.
+fn clip_document(document: &MeshDocument, request: &RenderClip) -> Result<MeshDocument, Error> {
+    let skeleton = document
+        .skeleton()
+        .cloned()
+        .ok_or_else(|| Error::invalid_input("a clip render needs a document skeleton"))?;
+    let record = document
+        .clip(&request.name)
+        .ok_or_else(|| Error::invalid_input(format!("the document has no clip `{}`", request.name)))?;
+    if !record.translations.is_empty() || !record.objects.is_empty() || !record.morphs.is_empty() {
+        return Err(Error::invalid_input(format!(
+            "clip `{}` also moves joints, placements or shape keys, which a render does not apply",
+            request.name
+        )));
+    }
+    let frame = match &record.window {
+        Some(window) => window.local(request.frame).ok_or_else(|| {
+            Error::invalid_input(format!("frame {} is outside the window of `{}`", request.frame, request.name))
+        })?,
+        None => request.frame,
+    };
+    let mut clip = media_rig::Clip::new(&record.name, record.length)?;
+    clip.set_loop_mode(record.loop_mode);
+    for track in &record.tracks {
+        let joint = skeleton
+            .joint_by_name(&track.joint)
+            .ok_or_else(|| Error::invalid_input(format!("clip `{}` names the unknown joint `{}`", record.name, track.joint)))?;
+        for key in &track.keys {
+            let rotation = Quat::from_axis_angle(key.axis, key.degrees)
+                .ok_or_else(|| Error::invalid_input(format!("the key at frame {} of `{}` has no axis", key.at, track.joint)))?;
+            clip.insert_key(joint, media_rig::Key { at: key.at, value: rotation, ease: key.ease, curve: key.curve })?;
+        }
+    }
+    let pose = clip.sample(frame)?.fitted(&skeleton);
+    deformed_document(document, &skeleton, &pose)
+}
+
+/// The document with every visible placement deformed by one solved pose.
+fn deformed_document(document: &MeshDocument, skeleton: &Skeleton, pose: &Pose) -> Result<MeshDocument, Error> {
+    let world = skeleton.world(pose)?;
+    let skin = Skin::bind(skeleton, Affine3::IDENTITY)?;
     let mut posed = MeshDocument::new();
     for slot in document.materials().iter().skip(1) {
         posed.add_material(&slot.name, &slot.color)?;
@@ -1362,9 +1411,21 @@ struct RenderRequest {
     /// Optional pose applied to skinned definitions for this picture only.
     #[serde(default)]
     pose: Option<RenderPose>,
+    /// Optional stored clip, sampled at a project frame through its window.
+    #[serde(default)]
+    clip: Option<RenderClip>,
     /// Passes, colours, line width and depth range, flattened into this object.
     #[serde(flatten)]
     options: media_viewport::ReviewOptions,
+}
+
+/// One stored clip sampled at a project frame.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderClip {
+    name: String,
+    /// Project frame; a clip with a window maps it to one of its own frames.
+    frame: f32,
 }
 
 /// One review pose: a declared skeleton plus the rotations to apply.
@@ -1821,6 +1882,59 @@ mod tests {
         let summary_json: Value = serde_json::from_str(&summary(&removed).expect("summary")).expect("json");
         assert_eq!(summary_json["counts"]["clips"].as_u64(), Some(0));
         assert!(summary_json["clips"].as_array().is_some_and(Vec::is_empty));
+    }
+
+    #[test]
+    fn a_render_samples_a_stored_clip_through_its_window() {
+        let document = boxed();
+        let bound = (0..8).map(|vertex| json!({ "vertex": vertex, "influences": [{ "joint": 0, "weight": 1 }] })).collect::<Vec<_>>();
+        let commands = json!([
+            { "kind": "place", "name": "crate", "definition": 0 },
+            { "kind": "skeleton-set", "joints": [{ "name": "root", "head": [0, 0, 0], "tail": [0, 50, 0], "up": [0, 0, 1] }] },
+            { "kind": "set-weights", "definition": 0, "weights": bound },
+            { "kind": "clip-add", "clip": {
+                "name": "wave",
+                "length": 4,
+                "loopMode": "once",
+                "window": { "start": 10, "len": 4, "loopMode": "once" },
+                "tracks": [{ "joint": "root", "keys": [
+                    { "at": 0, "axis": [0, 0, 1], "degrees": 0 },
+                    { "at": 4, "axis": [0, 0, 1], "degrees": 90 }
+                ] }]
+            } }
+        ])
+        .to_string();
+        let stored = apply(&document, &commands, None).expect("a stored clip");
+        let camera = json!({ "eye": [0, 0, 500], "target": [0, 0, 0], "projection": { "kind": "orthographic", "verticalSize": 200 } });
+        // Project frame twelve is local frame two under the window, so the crate
+        // turns forty-five degrees; the same picture must come from an explicit
+        // pose, which is the equivalence this path has to keep.
+        let clipped = json!({ "camera": camera, "width": 32, "height": 32, "passes": ["clay"], "clip": { "name": "wave", "frame": 12 } }).to_string();
+        let by_clip: Value = serde_json::from_str(&render(&stored, &clipped).expect("a render")).expect("json");
+        let posed = json!({ "camera": camera, "width": 32, "height": 32, "passes": ["clay"], "pose": {
+            "joints": [{ "name": "root", "head": [0, 0, 0], "tail": [0, 50, 0], "up": [0, 0, 1] }],
+            "rotations": [{ "joint": "root", "axis": [0, 0, 1], "degrees": 45 }]
+        } }).to_string();
+        let by_pose: Value = serde_json::from_str(&render(&stored, &posed).expect("a render")).expect("json");
+        assert_eq!(by_clip["images"]["clay"], by_pose["images"]["clay"], "the clip and the pose reach the same picture");
+        assert_eq!(by_clip["revision"], by_pose["revision"], "a render never edits the document");
+        // A frame before the window, a clip that moves placements and a request
+        // that asks for both a pose and a clip are all refused.
+        let early = json!({ "camera": camera, "width": 32, "height": 32, "passes": ["clay"], "clip": { "name": "wave", "frame": 9 } }).to_string();
+        let error = render(&stored, &early).expect_err("before the window");
+        assert!(error.message.contains("outside the window"), "{}", error.message);
+        let both = json!({ "camera": camera, "width": 32, "height": 32, "passes": ["clay"], "clip": { "name": "wave", "frame": 11 }, "pose": { "joints": [] } }).to_string();
+        let error = render(&stored, &both).expect_err("both");
+        assert!(error.message.contains("not both"), "{}", error.message);
+        let with_hop = apply(
+            &stored,
+            r#"[{"kind":"clip-add","clip":{"name":"hop","length":4,"tracks":[],"objects":[{"object":"crate","keys":[{"at":0,"offset":[0,10,0]}]}]}}]"#,
+            None,
+        )
+        .expect("a clip that moves the crate");
+        let by_hop = json!({ "camera": camera, "width": 32, "height": 32, "passes": ["clay"], "clip": { "name": "hop", "frame": 1 } }).to_string();
+        let error = render(&with_hop, &by_hop).expect_err("a clip that moves a placement");
+        assert!(error.message.contains("does not apply"), "{}", error.message);
     }
 
     #[test]

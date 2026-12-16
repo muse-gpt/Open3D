@@ -436,6 +436,18 @@ const scheduled = mapped
     ]).document;
 assert.equal(scheduled.summary().counts.clips, 2, 'the document holds both clips');
 assert.deepEqual(scheduled.summary().clips, ['wave', 'hop']);
+// A stored clip is also a picture source: frame six through the clip must reach
+// the same pixels the explicit pose produced earlier, so the document's clip is
+// not a second evaluation path.
+const fromClip = scheduled.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['clay'], clip: { name: 'wave', frame: 6 } });
+assert.deepEqual(
+    Buffer.from(fromClip.png('clay')),
+    readFileSync(resolve(out, 'wave-06-clay.png')),
+    'the stored clip reproduces the sampled frame',
+);
+const clipFigure = resolve(out, 'wave-06-from-clip.png');
+writeFileSync(clipFigure, fromClip.png('clay'));
+wrote.push(clipFigure);
 const glb = scheduled.exportGlb({ generator: 'open3d-character-blockout', fps: 24, clips: ['wave', 'hop'] });
 const glbPath = resolve(out, 'character-blockout.glb');
 writeFileSync(glbPath, glb);
