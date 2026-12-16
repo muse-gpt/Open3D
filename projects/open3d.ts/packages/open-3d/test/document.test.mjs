@@ -152,6 +152,23 @@ test('a box offers its six sides and a named region round-trips', () => {
     );
 });
 
+test('a rim bevel chamfers the top four edges and stays inside the box', () => {
+    const document = crate();
+    const { document: beveled, results } = document.edit([
+        { kind: 'bevel', definition: 0, width: 5, edgesOf: { kind: 'group', name: '+y' } },
+    ]);
+    assert.equal(results[0].edges, 4, 'the top rim has four edges');
+    assert.equal(results[0].preview.faces, 10, 'six faces and four strips');
+    assert.deepEqual(results[0].preview.bounds.max, [50, 50, 50], 'a chamfer never grows the box');
+    assert.equal(beveled.diagnose({ definition: 0 }).closed, true, 'the chamfer stays a closed body');
+    assert.ok(beveled.diagnose({ definition: 0 }).meshes[0].surfaceArea < 60_000, 'a chamfer removes area');
+    assert.throws(
+        () => beveled.edit([{ kind: 'bevel', definition: 0, width: 2, segments: 2, edgesOf: { kind: 'group', name: '+y' } }]),
+        /rounded bevel/,
+        'a multi-segment bevel is refused instead of pretending',
+    );
+});
+
 test('every accepted batch moves the revision once', () => {    const empty = createDocument();
     assert.equal(empty.revision, 0, 'a fresh document has not been edited yet');
     const one = empty.edit([{ kind: 'add-boxy', name: 'crate', size: [10, 10, 10] }]);

@@ -50,6 +50,7 @@ dependencies = [
 [[package]]
 name = "geometry"
 version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=44592772dde24004d5ab232f37914c6f2491aa9e#44592772dde24004d5ab232f37914c6f2491aa9e"
 dependencies = [
  "geometry-motion",
  "geometry-types",
@@ -58,6 +59,7 @@ dependencies = [
 [[package]]
 name = "geometry-motion"
 version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=44592772dde24004d5ab232f37914c6f2491aa9e#44592772dde24004d5ab232f37914c6f2491aa9e"
 dependencies = [
  "geometry-types",
  "serde",
@@ -66,6 +68,7 @@ dependencies = [
 [[package]]
 name = "geometry-types"
 version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=44592772dde24004d5ab232f37914c6f2491aa9e#44592772dde24004d5ab232f37914c6f2491aa9e"
 dependencies = [
  "serde",
 ]
@@ -95,6 +98,7 @@ dependencies = [
 [[package]]
 name = "media-mesh"
 version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=44592772dde24004d5ab232f37914c6f2491aa9e#44592772dde24004d5ab232f37914c6f2491aa9e"
 dependencies = [
  "geometry",
  "media-types",
@@ -105,6 +109,7 @@ dependencies = [
 [[package]]
 name = "media-types"
 version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=44592772dde24004d5ab232f37914c6f2491aa9e#44592772dde24004d5ab232f37914c6f2491aa9e"
 
 [[package]]
 name = "memchr"

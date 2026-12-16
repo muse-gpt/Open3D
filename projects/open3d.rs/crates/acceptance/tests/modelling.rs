@@ -210,6 +210,25 @@ fn the_box_offers_its_six_sides_and_a_named_region_round_trips() {
 }
 
 #[test]
+fn a_rim_bevel_keeps_the_crate_closed_and_stays_inside_the_box() {
+    let document = boxed();
+    let (document, results) = run(&document, r#"[{"kind":"bevel","definition":0,"width":5,"edgesOf":{"kind":"group","name":"+y"}}]"#);
+    assert_eq!(results[0]["edges"].as_u64(), Some(4), "the top rim has four edges");
+    assert_eq!(results[0]["preview"]["faces"].as_u64(), Some(10), "six faces and four strips");
+    assert_eq!(results[0]["preview"]["bounds"]["max"][1].as_f64(), Some(50.0), "a chamfer never grows the box");
+    let report: Value = serde_json::from_str(&diagnose(&document, "{}").expect("a diagnosis")).expect("json");
+    assert_eq!(report["closed"].as_bool(), Some(true), "{report}");
+
+    let error = apply(
+        &document,
+        r#"[{"kind":"bevel","definition":0,"width":2,"segments":2,"edgesOf":{"kind":"group","name":"+y"}}]"#,
+        None,
+    )
+    .expect_err("a rounded bevel is not implemented");
+    assert!(error.message.contains("rounded bevel"), "{}", error.message);
+}
+
+#[test]
 fn a_refused_command_names_the_command_index() {
     let document = boxed();
     let error = apply(&document, r#"[{"kind":"extrude","definition":0,"point":[0,900,0],"distance":5}]"#, None).expect_err("no such face");

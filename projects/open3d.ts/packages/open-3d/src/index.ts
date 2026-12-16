@@ -16,6 +16,7 @@ import { native } from './native.js';
 export type { BuildInfo, ContractSurface } from './native.js';
 export { native } from './native.js';
 export type {
+    BevelResult,
     Bounds,
     Command,
     CommandResult,
