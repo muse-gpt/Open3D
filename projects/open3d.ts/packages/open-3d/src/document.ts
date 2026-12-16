@@ -320,7 +320,7 @@ export interface ReviewBone {
 }
 
 /** One picture a render can produce. */
-export type RenderPass = 'clay' | 'wire' | 'normals' | 'depth' | 'objectId' | 'checker' | 'material' | 'bones';
+export type RenderPass = 'clay' | 'wire' | 'normals' | 'depth' | 'objectId' | 'checker' | 'material' | 'bones' | 'weights';
 
 /** Colours of the neutral clay pass; every member has a default. */
 export interface RenderShade {
@@ -354,6 +354,8 @@ export interface RenderOptions {
     readonly bone?: Vec3;
     /** Bone thickness in pixels, rounded and clamped to 1..=4. */
     readonly boneWidth?: number;
+    /** Joint whose weight the `weights` pass reads; defaults to joint 0. */
+    readonly weightJoint?: number;
     /** Deforms skinned definitions for this picture alone; the document is untouched. */
     readonly pose?: RenderPose;
     /** Explicit depth range; the covered range is used when omitted. */

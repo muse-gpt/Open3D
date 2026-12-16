@@ -228,6 +228,15 @@ for (const pass of raised.passes()) {
     writeFileSync(file, raised.png(pass));
     wrote.push(file);
 }
+// The binding as a picture: the spine is joint zero, so every part it carries
+// reads white, every part another bone carries reads black, and a part that was
+// never bound would read neutral grey.
+const spine = boneIndex.get('spine');
+assert.ok(spine !== undefined, 'the spine is joint zero');
+const weights = rigged.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['weights'], weightJoint: spine });
+const weightsFile = resolve(out, 'front-weights.png');
+writeFileSync(weightsFile, weights.png('weights'));
+wrote.push(weightsFile);
 project.close();
 
 console.log(JSON.stringify({ path, native: build(), objects: base.summary.counts.visibleObjects,

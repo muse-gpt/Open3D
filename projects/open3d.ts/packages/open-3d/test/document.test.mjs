@@ -354,6 +354,20 @@ test('a posed render deforms a bound crate for the picture alone', () => {
     assert.equal(again.png('clay').toString('hex'), rest.png('clay').toString('hex'), 'an unposed picture is repeatable');
 });
 
+test('a weights pass reads the joint a host asks for', () => {
+    const document = crate();
+    const weights = document
+        .vertices(0)
+        .map((vertex) => ({ vertex: vertex.id, influences: [{ joint: 0, weight: 1 }] }));
+    const bound = document.edit([{ kind: 'set-weights', definition: 0, weights }]).document;
+    const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 2000 } };
+    const image = bound.render({ camera, width: 64, height: 64, passes: ['weights', 'clay'], weightJoint: 0 });
+    assert.ok(image.passes().includes('weights'));
+    assert.notEqual(image.png('weights').toString('hex'), image.png('clay').toString('hex'), 'a bound body lights the map');
+    const unbound = document.render({ camera, width: 64, height: 64, passes: ['weights'] });
+    assert.equal(unbound.png('weights').length > 0, true, 'an unskinned body still answers a picture');
+});
+
 test('a checker pass follows the unwrapped atlas', () => {
     const empty = createDocument();
     const { document } = empty.edit([

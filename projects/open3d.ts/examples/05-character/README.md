@@ -41,4 +41,6 @@ glance.
 Every part is then bound to the one bone that carries it (`boneFor` names that
 mapping), and the right arm is raised in a review picture. Weights live in the
 document, the pose lives in the render call, and the rest pose is one call away.
-The document itself holds no pose, so there is no animation, UV or material yet.
+A weight map for the spine is drawn from the same binding: white where the spine
+carries the part, red everywhere another bone does. The document itself holds no
+pose, so there is no animation, UV or material yet.
