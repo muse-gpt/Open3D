@@ -52,3 +52,13 @@ The check measures that drop on world bounds at weight 1, 0.4 and 0, proves the
 cage comes back exactly when the weight is zero, and confirms no other part
 moves. Three head close-ups at one camera show the sweep: rest, forty percent and
 the whole turn, each in clay and in wire.
+
+The wave is a clip, not a pose: `sampleClip` takes the same skeleton plus keyed
+turns on the right upper arm, the right forearm and the spine, and answers the
+rotations at one frame, which the check feeds straight into a render. Frame zero
+and frame twenty-four are the rest pose, the raised hand is well above the rest
+hand, frame three sits between them, the swinging forearm moves the hand more
+than a hundred millimetres and frame eighteen puts it back exactly where it
+started. Four frames of the wave are drawn at the front camera, the raised one
+also in wire, and the document keeps its revision because a sample is never an
+edit.

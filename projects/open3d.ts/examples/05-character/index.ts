@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { build, deformSkin, poseSkeleton, Project, solveTwoBone, type DocumentSummary, type Vec3 } from '@wae/open-3d';
+import { build, deformSkin, poseSkeleton, Project, sampleClip, solveTwoBone, type DocumentSummary, type Vec3 } from '@wae/open-3d';
 import { boneFor, buildBlockout, jawHinge, openJaw, type BlockoutOptions } from './character-blockout.model.ts';
 
 const distance = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -312,6 +312,73 @@ for (const [name, document] of mouths) {
         wrote.push(file);
     }
 }
+// D4 on the clock: a twenty-four frame wave, keyed once and sampled per frame.
+// The clip is data, so a strip of poses costs one sample each and no second
+// evaluation path; the document keeps its revision and the pose stays a render
+// argument.
+const wave = {
+    name: 'wave',
+    length: 24,
+    looping: true,
+    tracks: [
+        { joint: 'upper-arm.R', keys: [
+            { at: 0, axis: [0, 0, 1] as Vec3, degrees: 0 },
+            { at: 6, axis: [0, 0, 1] as Vec3, degrees: -60 },
+            { at: 12, axis: [0, 0, 1] as Vec3, degrees: -60 },
+            { at: 18, axis: [0, 0, 1] as Vec3, degrees: 0 },
+        ] },
+        { joint: 'forearm.R', keys: [
+            { at: 0, axis: [0, 0, 1] as Vec3, degrees: 0 },
+            { at: 6, axis: [0, 0, 1] as Vec3, degrees: -25 },
+            { at: 12, axis: [0, 0, 1] as Vec3, degrees: 25 },
+            { at: 18, axis: [0, 0, 1] as Vec3, degrees: 0 },
+        ] },
+        { joint: 'spine', keys: [
+            { at: 0, axis: [0, 1, 0] as Vec3, degrees: 0 },
+            { at: 6, axis: [0, 1, 0] as Vec3, degrees: 6 },
+            { at: 12, axis: [0, 1, 0] as Vec3, degrees: -6 },
+            { at: 18, axis: [0, 1, 0] as Vec3, degrees: 0 },
+        ] },
+    ],
+};
+const turnsAt = (frame: number) => sampleClip({ joints: base.bones, clip: wave, frame });
+const sampled = new Map([0, 6, 12, 18, 24].map((frame) => [frame, turnsAt(frame)]));
+assert.deepEqual(sampled.get(0)?.rotations, [], 'frame zero is the rest pose, so only keyed joints are reported');
+assert.deepEqual(sampled.get(24)?.rotations, [], 'a loop ends where it began');
+const handTip = (rotations: readonly { joint: string; axis: Vec3; degrees: number }[]) => {
+    const posed = poseSkeleton({ joints: base.bones, rotations });
+    const hand = posed.joints.find((joint) => joint.name === 'hand.R');
+    assert.ok(hand, 'the posed hand answers');
+    return hand.tail;
+};
+const restTip = handTip([]);
+const raisedTip = handTip(sampled.get(6)!.rotations);
+const swungTip = handTip(sampled.get(12)!.rotations);
+const shutTip = handTip(sampled.get(18)!.rotations);
+const halfTip = handTip(turnsAt(3).rotations);
+assert.ok(raisedTip[1] > restTip[1] + 100, `the raised hand is well above the rest hand: ${raisedTip[1]} vs ${restTip[1]}`);
+assert.ok(restTip[1] < halfTip[1] && halfTip[1] < raisedTip[1], `frame three sits between rest and raised: ${restTip[1]} < ${halfTip[1]} < ${raisedTip[1]}`);
+assert.ok(distance(raisedTip, swungTip) > 100, `the forearm swings the hand across: ${distance(raisedTip, swungTip)} mm`);
+assert.deepEqual(shutTip, restTip, 'frame eighteen returns the hand to where it started');
+// The picture follows the sample: four frames of the wave, and the raised frame
+// once more in wire.
+const waveFigures: readonly number[] = [0, 6, 12, 18];
+for (const frame of waveFigures) {
+    const image = rigged.render({
+        camera: frontCamera,
+        width: 1000,
+        height: 1000,
+        passes: frame === 6 ? ['clay', 'wire'] : ['clay'],
+        pose: { joints: base.bones, rotations: sampled.get(frame)!.rotations },
+    });
+    assert.ok(image.coveredPixels > 0, `wave frame ${frame}: the figure is in frame`);
+    for (const pass of image.passes()) {
+        const file = resolve(out, `wave-${String(frame).padStart(2, '0')}-${pass}.png`);
+        writeFileSync(file, image.png(pass));
+        wrote.push(file);
+    }
+}
+assert.equal(rigged.summary().revision, restSummary.revision, 'a sampled frame never edits the document');
 project.close();
 
 console.log(JSON.stringify({ path, native: build(), objects: base.summary.counts.visibleObjects,
