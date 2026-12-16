@@ -323,7 +323,9 @@ const wave = {
     tracks: [
         { joint: 'upper-arm.R', keys: [
             { at: 0, axis: [0, 0, 1] as Vec3, degrees: 0 },
-            { at: 6, axis: [0, 0, 1] as Vec3, degrees: -60 },
+            // The raise is timed, not just placed: out-cubic reaches seven eighths
+            // of the turn by the halfway frame.
+            { at: 6, axis: [0, 0, 1] as Vec3, degrees: -60, ease: 'out-cubic' as const },
             { at: 12, axis: [0, 0, 1] as Vec3, degrees: -60 },
             { at: 18, axis: [0, 0, 1] as Vec3, degrees: 0 },
         ] },
@@ -358,6 +360,12 @@ const shutTip = handTip(sampled.get(18)!.rotations);
 const halfTip = handTip(turnsAt(3).rotations);
 assert.ok(raisedTip[1] > restTip[1] + 100, `the raised hand is well above the rest hand: ${raisedTip[1]} vs ${restTip[1]}`);
 assert.ok(restTip[1] < halfTip[1] && halfTip[1] < raisedTip[1], `frame three sits between rest and raised: ${restTip[1]} < ${halfTip[1]} < ${raisedTip[1]}`);
+// The ease is data: out-cubic on the frame-six key means frame three already
+// covers seven eighths of the turn, so the sampled angle is 52.5 degrees and not
+// the 30 a linear key would give.
+const quarter = turnsAt(3).rotations.find((rotation) => rotation.joint === 'upper-arm.R');
+assert.ok(quarter, 'the upper arm answers at frame three');
+close(Math.abs(quarter.degrees), 52.5, 'an eased key covers seven eighths by half a frame', 0.01);
 assert.ok(distance(raisedTip, swungTip) > 100, `the forearm swings the hand across: ${distance(raisedTip, swungTip)} mm`);
 assert.deepEqual(shutTip, restTip, 'frame eighteen returns the hand to where it started');
 // The picture follows the sample: four frames of the wave, and the raised frame

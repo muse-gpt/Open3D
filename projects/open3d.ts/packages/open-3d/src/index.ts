@@ -60,6 +60,8 @@ export type { ChangeSet, ProjectCommit, Snapshot } from './project.js';
 export { Project } from './project.js';
 export type {
     Clip,
+    ClipCurve,
+    ClipEase,
     ClipKey,
     ClipSampleOptions,
     ClipSampleResult,

@@ -93,6 +93,20 @@ test('a looping clip closes on its first pose', () => {
     assert.ok(Math.abs(beyond.rotations[0].degrees - 90) < 1e-3, `a single pass holds its last key: ${beyond.rotations[0].degrees}`);
 });
 
+test('a key carries its own ease and a bad curve is refused', () => {
+    // The same span, timed twice: out-cubic is nearly there by half a frame.
+    const eased = { ...wave, tracks: [{ joint: 'lid', keys: [{ at: 0, axis: [1, 0, 0], degrees: 0 }, { at: 6, axis: [1, 0, 0], degrees: 90, ease: 'out-cubic' }] }] };
+    const fast = sampleClip({ joints: [lid], clip: eased, frame: 3 });
+    assert.ok(Math.abs(fast.rotations[0].degrees - 78.75) < 1e-2, `out-cubic covers 87.5 percent by half a frame: ${fast.rotations[0].degrees}`);
+    const linear = sampleClip({ joints: [lid], clip: wave, frame: 3 });
+    assert.ok(Math.abs(linear.rotations[0].degrees - 45) < 1e-3, 'the linear key keeps half the angle');
+    const curved = { ...wave, tracks: [{ joint: 'lid', keys: [{ at: 0, axis: [1, 0, 0], degrees: 0 }, { at: 6, axis: [1, 0, 0], degrees: 90, curve: { x1: 0.6, y1: 0.05, x2: 0.9, y2: 0.4 } }] }] };
+    const slow = sampleClip({ joints: [lid], clip: curved, frame: 3 });
+    assert.ok(slow.rotations[0].degrees < 40, `a slow-then-fast curve lands behind: ${slow.rotations[0].degrees}`);
+    const broken = { ...wave, tracks: [{ joint: 'lid', keys: [{ at: 0, axis: [1, 0, 0], degrees: 0 }, { at: 6, axis: [1, 0, 0], degrees: 90, curve: { x1: 1.2, y1: 0, x2: 0.5, y2: 1 } }] }] };
+    assert.throws(() => sampleClip({ joints: [lid], clip: broken, frame: 3 }), /curve/, 'a curve outside 0..=1 is refused');
+});
+
 test('a clip is refused when it cannot be evaluated', () => {
     assert.throws(
         () => sampleClip({ joints: [lid], clip: wave, frame: 3, rotations: [] }),

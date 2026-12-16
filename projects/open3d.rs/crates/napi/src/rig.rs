@@ -9,8 +9,8 @@
 
 use std::collections::BTreeMap;
 
-use geometry::{Quat, Vec3};
-use media_rig::{Clip, Influence, JointId, Pose, Skeleton, Skin, solve_two_bone};
+use geometry::{Ease, Quat, Vec3};
+use media_rig::{Clip, Curve, Influence, JointId, Key, Pose, Skeleton, Skin, solve_two_bone};
 use media_types::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -111,7 +111,7 @@ struct IkRequest {
     pole: Vec3,
 }
 
-/// One key of a joint track: a turn on a frame.
+/// One key of a joint track: a turn on a frame, with the ease that leads into it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct KeyDeclaration {
@@ -119,6 +119,12 @@ struct KeyDeclaration {
     at: i32,
     axis: Vec3,
     degrees: f32,
+    /// Named ease from the previous key to this one; defaults to linear.
+    #[serde(default)]
+    ease: Ease,
+    /// Custom cubic bezier from the previous key, overriding `ease`.
+    #[serde(default)]
+    curve: Option<Curve>,
 }
 
 /// One joint's keys.
@@ -309,7 +315,7 @@ pub fn sample(request: &str) -> Result<String, Error> {
         for key in &track.keys {
             let rotation = Quat::from_axis_angle(key.axis, key.degrees)
                 .ok_or_else(|| Error::invalid_input(format!("the key at frame {} of `{}` has no axis", key.at, track.joint)))?;
-            clip.add_key(joint, key.at, rotation)?;
+            clip.insert_key(joint, Key { at: key.at, value: rotation, ease: key.ease, curve: key.curve })?;
         }
     }
     let mut pose = clip.sample(request.frame)?.fitted(&skeleton);
@@ -450,6 +456,23 @@ mod tests {
         assert!((degrees - 45.0).abs() < 1e-3, "末键到片段结尾收回首姿势：{answer}");
         let seam: Value = serde_json::from_str(&sample(&waving(12.0).replace("\"length\":12", "\"length\":12,\"looping\":true")).expect("a sample")).expect("json");
         assert_eq!(seam["rotations"], json!([]), "末帧与首帧同为静止，没有非恒等旋转");
+    }
+
+    #[test]
+    fn a_key_ease_arrives_through_the_protocol() {
+        // 同一段 0°→90° 的关键帧，换成 out-cubic 后第三帧已经走过 78.75°。
+        let eased = waving(3.0).replace("{\"at\":6,\"axis\":[1,0,0],\"degrees\":90}", "{\"at\":6,\"axis\":[1,0,0],\"degrees\":90,\"ease\":\"out-cubic\"}");
+        let answer: Value = serde_json::from_str(&sample(&eased).expect("a sample")).expect("json");
+        let degrees = answer["rotations"][0]["degrees"].as_f64().expect("degrees");
+        assert!((degrees - 78.75).abs() < 1e-2, "缓动改变了半帧的进度：{answer}");
+        // A curve with an out-of-range control point refuses the key instead of
+        // sampling a progress nobody authored.
+        let broken = waving(3.0).replace(
+            "{\"at\":6,\"axis\":[1,0,0],\"degrees\":90}",
+            "{\"at\":6,\"axis\":[1,0,0],\"degrees\":90,\"curve\":{\"x1\":1.2,\"y1\":0,\"x2\":0.5,\"y2\":1}}",
+        );
+        let error = sample(&broken).expect_err("x must stay within 0..=1");
+        assert!(error.message.contains("curve"), "{}", error.message);
     }
 
     #[test]

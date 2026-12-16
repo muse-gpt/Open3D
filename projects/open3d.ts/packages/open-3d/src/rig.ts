@@ -101,12 +101,36 @@ export interface IkSolution {
     readonly residual: number;
 }
 
+/** Named easing curves a clip key can carry into itself. */
+export type ClipEase =
+    | 'linear'
+    | 'in-out-cubic'
+    | 'out-cubic'
+    | 'out-quint'
+    | 'in-out-sine'
+    | 'out-expo'
+    | 'in-expo'
+    | 'in-out-quart'
+    | 'out-back';
+
+/** A cubic bezier from the previous key, in the same shape as CSS. */
+export interface ClipCurve {
+    readonly x1: number;
+    readonly y1: number;
+    readonly x2: number;
+    readonly y2: number;
+}
+
 /** One key of a joint track: a turn about an axis at a frame. */
 export interface ClipKey {
     /** Frame the key lands on; frames are whole and keys ascend. */
     readonly at: number;
     readonly axis: Vec3;
     readonly degrees: number;
+    /** Ease from the previous key into this one; defaults to linear. */
+    readonly ease?: ClipEase;
+    /** Custom curve from the previous key, overriding `ease`. */
+    readonly curve?: ClipCurve;
 }
 
 /** One joint's keys over a clip. */
