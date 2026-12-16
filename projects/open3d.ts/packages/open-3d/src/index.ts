@@ -63,6 +63,7 @@ export type {
     Influence,
     JointDeclaration,
     JointRotation,
+    PoseOptions,
     PoseResult,
     PosedJoint,
     SkeletonDeclaration,

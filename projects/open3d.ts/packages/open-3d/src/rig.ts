@@ -21,6 +21,8 @@ export interface JointDeclaration {
     readonly tail: Vec3;
     /** Up hint; it only has to stay off the bone axis. */
     readonly up: Vec3;
+    /** One allowed turn about an axis in the joint's own rest space, in degrees. */
+    readonly hinge?: { readonly axis: Vec3; readonly low: number; readonly high: number };
 }
 
 /** One turn about an axis in the joint's own rest space. */
@@ -47,6 +49,14 @@ export interface PosedJoint {
 /** The posed skeleton. */
 export interface PoseResult {
     readonly joints: readonly PosedJoint[];
+    /** Names of the joints a hinge limited; empty when nothing was clamped. */
+    readonly clamped?: readonly string[];
+}
+
+/** How a pose is solved. */
+export interface PoseOptions {
+    /** Clamp hinged joints to their range; defaults to true. */
+    readonly clamp?: boolean;
 }
 
 /** One vertex's link to a joint; the links of one vertex sum to one. */
@@ -57,6 +67,8 @@ export interface Influence {
 
 /** A skinning request; positions are in the node's local space. */
 export interface DeformOptions extends SkeletonDeclaration {
+    /** Clamp hinged joints to their range; defaults to true. */
+    readonly clamp?: boolean;
     /** Node transform at bind time; it defaults to the identity. */
     readonly node?: Trs;
     readonly positions: readonly Vec3[];
@@ -90,8 +102,9 @@ export interface IkSolution {
 }
 
 /** Poses a declared skeleton and answers every joint's head and tail. */
-export function poseSkeleton(skeleton: SkeletonDeclaration): PoseResult {
-    return JSON.parse(native.rigPose(JSON.stringify(skeleton))) as PoseResult;
+export function poseSkeleton(skeleton: SkeletonDeclaration, options: PoseOptions = {}): PoseResult {
+    const request = { ...skeleton, clamp: options.clamp ?? true };
+    return JSON.parse(native.rigPose(JSON.stringify(request))) as PoseResult;
 }
 
 /** Deforms local positions with linear blend skinning under one pose. */
