@@ -41,3 +41,6 @@ jobs:
         run: pnpm run build
       - if: runner.os == 'Windows'
         run: pnpm run test
+      - name: install the packed packages into an empty project
+        if: runner.os == 'Windows'
+        run: pnpm run test:install

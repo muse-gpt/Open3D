@@ -8,6 +8,7 @@
         "build:ts": "pnpm --filter @wae/open-3d run build",
         "build:napi": "cargo build -p open3d-napi --release && node scripts/stage-native.mjs",
         "test": "pnpm --filter @wae/open-3d run test",
+        "test:install": "node scripts/check-install.mjs",
         "typecheck": "pnpm --filter @wae/open-3d run typecheck"
     }
 }
