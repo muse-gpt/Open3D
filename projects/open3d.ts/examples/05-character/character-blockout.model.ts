@@ -60,7 +60,7 @@ const SIDED_BONES = new Set(['upper-arm', 'forearm', 'hand', 'thigh', 'shin', 'w
 /** The parts one bone carries when a blockout is bound rigidly, one part per bone. */
 const CARRIED_BY: Record<string, string> = {
     chest: 'spine',
-    pelvis: 'spine',
+    pelvis: 'root',
     waist: 'spine',
     neck: 'neck',
     cranium: 'head',
@@ -261,8 +261,13 @@ export function buildBlockout(options: BlockoutOptions = {}) {
 
     // A rig over the same joints: one bone per declared link. A pose can then be
     // checked against the blockout it would deform without touching the mesh.
+    //
+    // The hips are their own bone so the legs and the tail hang off the pelvis
+    // rather than the spine: turning the chest must not drag the tail root, and
+    // raising an arm must not move a wing.
     const bones: JointDeclaration[] = [
-        { name: 'spine', head: pelvis, tail: chest, up: [0, 0, 1] },
+        { name: 'root', head: pelvis, tail: waistLow, up: [0, 0, 1] },
+        { name: 'spine', parent: 'root', head: waistLow, tail: chest, up: [0, 0, 1] },
         { name: 'neck', parent: 'spine', head: chest, tail: onChest([0, .118, .015]), up: [0, 0, 1] },
         { name: 'head', parent: 'neck', head: onChest([0, .118, .015]), tail: onChest([0, .250, .015]), up: [0, 0, 1] },
     ];
@@ -274,7 +279,7 @@ export function buildBlockout(options: BlockoutOptions = {}) {
             bone('upper-arm.' + side, 'shoulder.' + side, 'elbow.' + side, 'spine'),
             bone('forearm.' + side, 'elbow.' + side, 'wrist.' + side, 'upper-arm.' + side),
             bone('hand.' + side, 'wrist.' + side, 'hand.tip.' + side, 'forearm.' + side),
-            bone('thigh.' + side, 'hip.' + side, 'knee.' + side, 'spine'),
+            bone('thigh.' + side, 'hip.' + side, 'knee.' + side, 'root'),
             bone('shin.' + side, 'knee.' + side, 'ankle.' + side, 'thigh.' + side),
             bone('wing-upper.' + side, 'wing.root.' + side, 'wing.fold.' + side, 'spine'),
             bone('wing-fore.' + side, 'wing.fold.' + side, 'wing.wrist.' + side, 'wing-upper.' + side),
@@ -283,7 +288,7 @@ export function buildBlockout(options: BlockoutOptions = {}) {
     }
     // The tail bones lie along -Z, so their up hint is +Y rather than +Z.
     for (let index = 1; index <= 11; index += 1) {
-        bones.push(bone('tail-' + index, index === 1 ? 'tail.root' : 'tail.' + (index - 1), 'tail.' + index, index === 1 ? 'spine' : 'tail-' + (index - 1), [0, 1, 0]));
+        bones.push(bone('tail-' + index, index === 1 ? 'tail.root' : 'tail.' + (index - 1), 'tail.' + index, index === 1 ? 'root' : 'tail-' + (index - 1), [0, 1, 0]));
     }
 
     const project = Project.create();

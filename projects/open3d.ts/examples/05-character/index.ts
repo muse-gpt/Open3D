@@ -83,6 +83,19 @@ close(distance(hand.head, wrist), 0, 'a wrist turn keeps its own head');
 const elbowTurn = poseSkeleton({ joints: base.bones, rotations: [{ joint: 'forearm.R', axis: [0, 0, 1], degrees: 25 }] });
 const carried = elbowTurn.joints.find((joint) => joint.name === 'hand.R');
 assert.ok(carried && distance(carried.head, wrist) > 10, 'a forearm turn carries the hand with it');
+// D4 at the rig: an arm is a sibling of the wings, and the tail hangs off the
+// hips, so raising an arm leaves every wing and tail bone where it was and a
+// chest turn leaves the tail root alone.
+const restByName = new Map(rest.joints.map((joint) => [joint.name, joint]));
+const raisedArm = new Map(poseSkeleton({ joints: base.bones, rotations: [{ joint: 'upper-arm.R', axis: [0, 0, 1], degrees: -35 }] }).joints.map((joint) => [joint.name, joint]));
+for (const name of ['wing-hand.L', 'wing-hand.R', 'tail-11', 'shin.L']) {
+    assert.deepEqual(raisedArm.get(name), restByName.get(name), `raising the arm leaves ${name} alone`);
+}
+assert.notDeepEqual(raisedArm.get('hand.R'), restByName.get('hand.R'), 'the raised hand moves');
+const chestTurn = new Map(poseSkeleton({ joints: base.bones, rotations: [{ joint: 'spine', axis: [0, 1, 0], degrees: 20 }] }).joints.map((joint) => [joint.name, joint]));
+assert.deepEqual(chestTurn.get('tail-1'), restByName.get('tail-1'), 'a chest turn does not drag the tail root');
+assert.deepEqual(chestTurn.get('thigh.L'), restByName.get('thigh.L'), 'a chest turn does not move a leg');
+assert.notDeepEqual(chestTurn.get('head'), restByName.get('head'), 'the head follows the chest');
 const bone = base.bones.find((candidate) => candidate.name === 'hand.R')!;
 const up = bone.up;
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
