@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/napi", "crates/acceptance"]
-default-members = ["crates/napi", "crates/acceptance"]
+members = ["projects/open3d.rs/crates/napi", "projects/open3d.rs/crates/acceptance"]
+default-members = ["projects/open3d.rs/crates/napi", "projects/open3d.rs/crates/acceptance"]
 
 [workspace.package]
 version = "0.0.1"

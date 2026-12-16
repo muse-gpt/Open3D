@@ -8,5 +8,5 @@ dist/
 out/
 .cargo/
 *.node
-packages/open-3d-win32-x64/*.node
+projects/open3d.ts/platforms/*/*.node
 .reference/

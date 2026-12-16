@@ -40,4 +40,4 @@ jobs:
         if: runner.os == 'Windows'
         run: pnpm run build
       - if: runner.os == 'Windows'
-        run: node --test packages/open-3d/test/contract.test.mjs
+        run: pnpm run test

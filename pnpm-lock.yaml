@@ -8,7 +8,7 @@ importers:
 
   .: {}
 
-  packages/open-3d:
+  projects/open3d.ts/packages/open-3d:
     devDependencies:
       '@types/node':
         specifier: ^22.20.4
@@ -19,9 +19,9 @@ importers:
     optionalDependencies:
       '@wae/open-3d-win32-x64':
         specifier: workspace:*
-        version: link:../open-3d-win32-x64
+        version: link:../../platforms/open-3d-win32-x64
 
-  packages/open-3d-win32-x64: {}
+  projects/open3d.ts/platforms/open-3d-win32-x64: {}
 
 packages:
 
