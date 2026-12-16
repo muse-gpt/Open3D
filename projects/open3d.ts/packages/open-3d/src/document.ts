@@ -8,7 +8,7 @@
  * `translation · pivot · rotation · scale · -pivot`.
  */
 import { native } from './native.js';
-import type { JointDeclaration, SkeletonDeclaration } from './rig.js';
+import type { Clip, JointDeclaration, SkeletonDeclaration } from './rig.js';
 
 /** A three-component vector; millimetres wherever it names a position. */
 export type Vec3 = readonly [number, number, number];
@@ -555,6 +555,10 @@ export interface ExportRequest {
 export interface GlbOptions {
     /** Stored in `asset.generator`. */
     readonly generator?: string;
+    /** Frames per second used to turn key frames into glTF seconds; defaults to 24. */
+    readonly fps?: number;
+    /** Clips baked into the file; each one needs the document skeleton. */
+    readonly animations?: readonly Clip[];
 }
 
 /** The outcome of one atomic batch. */

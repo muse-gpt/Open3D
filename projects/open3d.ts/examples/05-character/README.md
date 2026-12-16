@@ -55,10 +55,11 @@ the whole turn, each in clay and in wire.
 
 The key also leaves the document: `out/character-blockout.glb` carries every
 visible placement as a node, the jaw as a glTF morph target over a neutral cage
-with the authored weight beside it, and the whole rig as one skin — thirty-two
-joint nodes with their rest transforms, inverse bind matrices and per-corner
-`JOINTS_0`/`WEIGHTS_0`. A consumer can pose the figure and open the mouth without
-the editor's state.
+with the authored weight beside it, the whole rig as one skin — thirty-two joint
+nodes with their rest transforms, inverse bind matrices and per-corner
+`JOINTS_0`/`WEIGHTS_0` — and the wave as one animation channel per keyed joint,
+baked once per frame so the easing needs no curve evaluator. A consumer can play
+the wave and open the mouth without the editor's state.
 
 The wave is a clip, not a pose: `sampleClip` takes the same skeleton plus keyed
 turns on the right upper arm, the right forearm and the spine, and answers the

@@ -316,26 +316,6 @@ for (const [name, document] of mouths) {
         wrote.push(file);
     }
 }
-// The mouth also leaves the document: the GLB writes the jaw as a glTF morph
-// target over a neutral cage, so a consumer can open it without any editor state.
-const glb = opened.exportGlb({ generator: 'open3d-character-blockout' });
-const glbPath = resolve(out, 'character-blockout.glb');
-writeFileSync(glbPath, glb);
-assert.equal(String.fromCharCode(...glb.subarray(0, 4)), 'glTF', 'the export is a binary glTF');
-const glbView = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
-const glbHeader = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + glbView.getUint32(12, true)))) as {
-    nodes: { skin?: number }[];
-    meshes: { weights?: number[]; primitives: { targets?: unknown[] }[] }[];
-    skins?: { joints: number[] }[];
-};
-assert.equal(glbHeader.nodes.length, 43 + base.bones.length, 'one node per bone and per visible placement');
-const keyedMeshes = glbHeader.meshes.filter((mesh) => mesh.primitives.some((primitive) => primitive.targets));
-assert.equal(keyedMeshes.length, 1, 'one mesh carries the jaw key');
-assert.deepEqual(keyedMeshes[0]?.weights, [1], 'the key is written at the weight the document holds');
-assert.equal(glbHeader.skins?.length, 1, 'the document skeleton becomes one skin');
-assert.equal(glbHeader.skins?.[0].joints.length, base.bones.length, 'one joint node per bone');
-assert.equal(glbHeader.nodes.filter((node) => node.skin === 0).length, 43, 'every placement is drawn through the skin');
-wrote.push(glbPath);
 // D4 on the clock: a twenty-four frame wave, keyed once and sampled per frame.
 // The clip is data, so a strip of poses costs one sample each and no second
 // evaluation path; the document keeps its revision and the pose stays a render
@@ -411,6 +391,33 @@ for (const frame of waveFigures) {
     }
 }
 assert.equal(rigged.summary().revision, restSummary.revision, 'a sampled frame never edits the document');
+// The whole asset leaves the document: every visible placement as a node, the rig
+// as one skin with inverse bind matrices, the jaw as a morph target over a neutral
+// cage, and the wave as a baked animation channel per keyed joint.
+const glb = opened.exportGlb({ generator: 'open3d-character-blockout', fps: 24, animations: [wave] });
+const glbPath = resolve(out, 'character-blockout.glb');
+writeFileSync(glbPath, glb);
+assert.equal(String.fromCharCode(...glb.subarray(0, 4)), 'glTF', 'the export is a binary glTF');
+const glbView = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
+const glbHeader = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + glbView.getUint32(12, true)))) as {
+    nodes: { skin?: number }[];
+    meshes: { weights?: number[]; primitives: { targets?: unknown[] }[] }[];
+    skins?: { joints: number[] }[];
+    animations?: { name: string; channels: { target: { path: string } }[]; samplers: { input: number; interpolation: string }[] }[];
+};
+assert.equal(glbHeader.nodes.length, 43 + base.bones.length, 'one node per bone and per visible placement');
+const keyedMeshes = glbHeader.meshes.filter((mesh) => mesh.primitives.some((primitive) => primitive.targets));
+assert.equal(keyedMeshes.length, 1, 'one mesh carries the jaw key');
+assert.deepEqual(keyedMeshes[0]?.weights, [1], 'the key is written at the weight the document holds');
+assert.equal(glbHeader.skins?.length, 1, 'the document skeleton becomes one skin');
+assert.equal(glbHeader.skins?.[0].joints.length, base.bones.length, 'one joint node per bone');
+assert.equal(glbHeader.nodes.filter((node) => node.skin === 0).length, 43, 'every placement is drawn through the skin');
+const baked = glbHeader.animations?.[0];
+assert.ok(baked, 'the wave is in the file');
+assert.equal(baked.channels.length, 3, 'one channel per keyed joint');
+assert.ok(baked.channels.every((channel) => channel.target.path === 'rotation'), 'a joint channel turns a node');
+assert.ok(baked.samplers.every((sampler) => sampler.interpolation === 'LINEAR'), 'the easing is baked into samples');
+wrote.push(glbPath);
 project.close();
 
 console.log(JSON.stringify({ path, native: build(), objects: base.summary.counts.visibleObjects,
