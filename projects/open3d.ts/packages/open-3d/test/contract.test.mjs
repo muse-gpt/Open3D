@@ -17,7 +17,7 @@ test('the reported basis is millimetres, Y up, right-handed, local with pivots',
     assert.equal(surface.handedness, 'right');
     assert.deepEqual(surface.space, { stored: 'local', pivot: 'explicit', worldDerived: true });
     assert.deepEqual(surface.identity, { objects: 'stable-id', elements: 'stable-id', reorderStable: true });
-    assert.deepEqual(surface.formats.export, ['obj'], 'OBJ is the one shipped encoder');
+    assert.deepEqual(surface.formats.export, ['obj', 'glb'], 'both shipped encoders are named, and only those');
 });
 
 test('the addon names the version, the source revision and the geometry pin', () => {

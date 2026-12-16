@@ -16,6 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 geometry = { workspace = true }
+media-gltf = { workspace = true }
 media-mesh = { workspace = true }
 media-rig = { workspace = true }
 media-types = { workspace = true }

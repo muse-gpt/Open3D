@@ -70,7 +70,7 @@ fn contract_surface(ctx: CallContext) -> Result<JsValue> {
             "handedness": "right",
             "space": { "stored": "local", "pivot": "explicit", "worldDerived": true },
             "identity": { "objects": "stable-id", "elements": "stable-id", "reorderStable": true },
-            "formats": { "export": ["obj"], "planned": ["gltf", "glb"] },
+            "formats": { "export": ["obj", "glb"], "planned": ["usdz"] },
         }),
     )
 }
@@ -179,6 +179,15 @@ fn rig_ik(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
+/// Writes the visible scene as one binary glTF and answers `{ bytes, glb }`.
+#[function(js_name = "docExportGlb")]
+fn doc_export_glb(ctx: CallContext) -> Result<JsValue> {
+    let document = ctx.arg(0)?.as_string()?;
+    let request = optional_argument(&ctx, 1)?;
+    let text = doc::export_glb(&document, &request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
 /// A positional string argument, or `{}` when the caller omitted it.
 fn optional_argument(ctx: &CallContext, index: usize) -> Result<String> {
     ctx.args().get(index).map(|value| value.as_string()).transpose().map(|value| value.unwrap_or_else(|| "{}".to_owned()))
@@ -236,5 +245,6 @@ register_module![
     doc_render,
     rig_pose,
     rig_deform,
-    rig_ik
+    rig_ik,
+    doc_export_glb
 ];
