@@ -1,9 +1,15 @@
 # Winged character blockout
 
-C0/C1 proportion study with 43 editable boxes. Default body scale: 1650 mm.
+C0/C1 proportion study with 43 editable parts. Default body scale: 1650 mm.
 +Y is up, +Z is forward, +X is the character left. The official reference
 guides the silhouette; auxiliary views inform proportions. Hidden wing and
 tail roots are estimates. References stay outside the example.
+
+The trunk is lofted from three eight-corner sections per part, so the chest
+widens at the shoulders and the pelvis narrows into the waist. Each horn is one
+swept octagon that tapers to a point, and each wing membrane is an open loft
+with a real boundary, never a capped tube. Limbs, the tail and the head are
+still boxes.
 
 On Windows x64 with Node 24, pnpm 10 and the Rust build prerequisites, start
 at the repository root:
@@ -15,7 +21,9 @@ at the repository root:
     pnpm run check
 
 The example uses the SDK package root and needs no resolver or native override.
-The check writes out/character-blockout.json and verifies save/reopen, feet on
-the ground, adjustable wing span, and independent chest and pelvis offsets.
-buildBlockout accepts heightMm, wingReach, chestOffsetMm and pelvisOffsetMm.
-These parameters rebuild the model. There is no live rig, skinning or rendering.
+The check writes out/character-blockout.json and the four review views, and it
+verifies save/reopen, feet on the ground, adjustable wing span, independent
+chest and pelvis offsets, and that the trunk and horns close while the membrane
+keeps its boundary. buildBlockout accepts heightMm, wingReach, chestOffsetMm and
+pelvisOffsetMm. These parameters rebuild the model. There is no live rig,
+skinning, UV or material yet.

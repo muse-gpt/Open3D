@@ -9,6 +9,7 @@ export interface BlockoutOptions {
 
 const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mix = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
 function alongY(a: Vec3, b: Vec3): { length: number; rotation: Quaternion } {
     const [dx, dy, dz] = sub(b, a);
@@ -18,6 +19,37 @@ function alongY(a: Vec3, b: Vec3): { length: number; rotation: Quaternion } {
     const half = Math.atan2(radial, dy) / 2;
     const factor = Math.sin(half) / radial;
     return { length, rotation: [dz * factor, 0, -dx * factor, Math.cos(half)] };
+}
+
+/**
+ * A closed eight-corner ring in the XZ plane.
+ *
+ * The corner order is the one a loft needs for its bands to face outwards: the
+ * same order a box's top face uses, walked from -X towards -Z.
+ */
+function ring(centre: Vec3, halfWidth: number, halfDepth: number): Vec3[] {
+    const points: Vec3[] = [];
+    for (let index = 0; index < 8; index += 1) {
+        const angle = (Math.PI / 4) * index;
+        points.push([centre[0] + Math.cos(angle) * halfWidth, centre[1], centre[2] - Math.sin(angle) * halfDepth]);
+    }
+    return points;
+}
+
+/** The same corner order as a two-dimensional outline a sweep turns into rings. */
+function outline(radius: number): [number, number][] {
+    const points: [number, number][] = [];
+    for (let index = 0; index < 8; index += 1) {
+        const angle = (Math.PI / 4) * index;
+        points.push([Math.cos(angle) * radius, -Math.sin(angle) * radius]);
+    }
+    return points;
+}
+
+interface Part {
+    readonly name: string;
+    readonly command: Command;
+    readonly transform: { translation: Vec3; rotation?: Quaternion; pivot?: Vec3 };
 }
 
 /** C0/C1 study in mm: +Y up, +Z forward, +X character left. */
@@ -31,24 +63,73 @@ export function buildBlockout(options: BlockoutOptions = {}) {
     const chest = add(mm([0, .75, 0]), options.chestOffsetMm ?? [0, 0, 0]);
     const pelvis = add(mm([0, .545, 0]), options.pelvisOffsetMm ?? [0, 0, 0]);
     const joints: Record<string, Vec3> = { chest, pelvis };
-    const boxes = new Map<string, { size: Vec3; translation: Vec3; rotation?: Quaternion; pivot?: Vec3 }>();
+    const parts: Part[] = [];
     const connections: { part: string; joint: string; local: Vec3 }[] = [];
     const joint = (name: string, point: Vec3) => { joints[name] = point; };
-    const box = (name: string, center: Vec3, size: Vec3) => boxes.set(name, { size: mm(size), translation: center });
+    const box = (name: string, center: Vec3, size: Vec3) => {
+        parts.push({ name, command: { kind: 'add-boxy', name, size: mm(size) }, transform: { translation: center } });
+    };
     const segment = (name: string, from: string, to: string, width: number, depth = width) => {
         const base = joints[from]!;
         const { length, rotation } = alongY(base, joints[to]!);
         const pivot: Vec3 = [0, -length / 2, 0];
-        boxes.set(name, { size: [width * height, length + 2, depth * height], translation: sub(base, pivot), rotation, pivot });
+        parts.push({
+            name,
+            command: { kind: 'add-boxy', name, size: [width * height, length + 2, depth * height] },
+            transform: { translation: sub(base, pivot), rotation, pivot },
+        });
         connections.push({ part: name, joint: from, local: pivot }, { part: name, joint: to, local: [0, length / 2, 0] });
+    };
+    /** A loft whose sections are given in world millimetres and placed at `at`. */
+    const loft = (name: string, sections: readonly (readonly Vec3[])[], at: Vec3, open = false) => {
+        parts.push({
+            name,
+            command: {
+                kind: 'loft',
+                name,
+                sections: sections.map((section) => section.map((point) => sub(point, at))),
+                closedProfile: !open,
+                capEnds: !open,
+            },
+            transform: { translation: at },
+        });
+    };
+    /** A swept outline; `path` is in world millimetres and placed at its first point. */
+    const swept = (name: string, path: readonly Vec3[], radius: number, scales: readonly number[]) => {
+        const origin = path[0]!;
+        parts.push({
+            name,
+            command: {
+                kind: 'sweep',
+                name,
+                path: path.map((point) => sub(point, origin)),
+                profile: outline(radius),
+                up: [0, 0, 1],
+                scales,
+            },
+            transform: { translation: origin },
+        });
     };
     const onChest = (v: Vec3) => add(chest, mm(v));
     const onPelvis = (v: Vec3) => add(pelvis, mm(v));
-    box('chest', chest, [.202, .155, .122]);
-    box('pelvis', pelvis, [.18, .135, .123]);
-    joint('waist.low', onPelvis([0, .052, 0]));
-    joint('waist.high', onChest([0, -.063, 0]));
-    segment('waist', 'waist.low', 'waist.high', .13, .091);
+    const waistLow = onPelvis([0, .052, 0]);
+    const waistHigh = onChest([0, -.063, 0]);
+    joint('waist.low', waistLow);
+    joint('waist.high', waistHigh);
+    // The trunk is three rings rather than a box: the chest widens at the
+    // shoulders and the pelvis narrows into the waist, so the silhouette of the
+    // side view is a shape rather than two stacked cuboids.
+    loft('chest', [
+        ring(onChest([0, -.063, 0]), .070 * height, .048 * height),
+        ring(onChest([0, .005, 0]), .101 * height, .061 * height),
+        ring(onChest([0, .0775, 0]), .088 * height, .052 * height),
+    ], chest);
+    loft('pelvis', [
+        ring(onPelvis([0, -.0675, 0]), .075 * height, .052 * height),
+        ring(onPelvis([0, 0, 0]), .090 * height, .0615 * height),
+        ring(onPelvis([0, .052, 0]), .072 * height, .048 * height),
+    ], pelvis);
+    loft('waist', [ring(waistLow, .066 * height, .046 * height), ring(waistHigh, .062 * height, .044 * height)], waistLow);
     box('neck', onChest([0, .09, .011]), [.057, .076, .063]);
     box('cranium', onChest([0, .184, .015]), [.122, .132, .128]);
     box('jaw', onChest([0, .126, .039]), [.088, .062, .085]);
@@ -71,9 +152,39 @@ export function buildBlockout(options: BlockoutOptions = {}) {
             const tip = 'wing.tip' + index;
             j(tip, c(.075 + x * reach, y, z)); s('wing.ray' + index, 'wing.wrist', tip, .014);
         }
+        // The membrane is an open sheet: its leading edge follows the arm and its
+        // trailing edge hangs behind the wing, so it keeps a real boundary and is
+        // never capped into a tube.
+        const root = joints['wing.root.' + side]!;
+        const fold = joints['wing.fold.' + side]!;
+        const wrist = joints['wing.wrist.' + side]!;
+        const tip = joints['wing.tip1.' + side]!;
+        const leading = [root, fold, wrist, tip];
+        const trailing = [
+            add(root, mm([0, -.10, -.06])),
+            add(fold, mm([0, -.05, -.09])),
+            add(wrist, mm([0, -.05, -.09])),
+            add(tip, mm([0, -.06, -.09])),
+        ];
+        const sections = leading.map((point, index) => {
+            const back = trailing[index]!;
+            return [point, add(mix(point, back, 0.5), mm([0, -.01, -.015])), back];
+        });
+        loft('wing.membrane.' + side, sections, root, true);
+        connections.push(
+            { part: 'wing.membrane.' + side, joint: 'wing.root.' + side, local: [0, 0, 0] },
+            { part: 'wing.membrane.' + side, joint: 'wing.fold.' + side, local: sub(fold, root) },
+            { part: 'wing.membrane.' + side, joint: 'wing.wrist.' + side, local: sub(wrist, root) },
+        );
         j('horn.root', c(.05, .203, .002)); j('horn.bend', c(.073, .254, -.009));
         j('horn.tip', c(.06, .297, -.02));
-        s('horn.base', 'horn.root', 'horn.bend', .033); s('horn.point', 'horn.bend', 'horn.tip', .017);
+        // One swept horn tapering to a point replaces the two stacked boxes, so
+        // the bend reads as a curve instead of a step.
+        swept('horn.' + side, [joints['horn.root.' + side]!, joints['horn.bend.' + side]!, joints['horn.tip.' + side]!], .015 * height, [1, .62, .14]);
+        connections.push(
+            { part: 'horn.' + side, joint: 'horn.root.' + side, local: [0, 0, 0] },
+            { part: 'horn.' + side, joint: 'horn.tip.' + side, local: sub(joints['horn.tip.' + side]!, joints['horn.root.' + side]!) },
+        );
     }
     const tail: readonly Vec3[] = [
         [0, -.011, -.055], [.006, -.026, -.137], [.03, -.07, -.215], [.066, -.127, -.274],
@@ -86,10 +197,9 @@ export function buildBlockout(options: BlockoutOptions = {}) {
     });
 
     const project = Project.create();
-    const parts = [...boxes];
-    const defs = project.edit(parts.map(([name, { size }]): Command => ({ kind: 'add-boxy', name, size })));
-    project.edit(parts.map(([name, { translation, rotation, pivot }], i): Command => ({
-        kind: 'place', name, definition: defs.changed.definitions[i]!, transform: { translation, rotation, pivot },
+    const defs = project.edit(parts.map((part) => part.command));
+    project.edit(parts.map((part, index): Command => ({
+        kind: 'place', name: part.name, definition: defs.changed.definitions[index]!, transform: part.transform,
     })));
     return { project, joints, connections };
 }

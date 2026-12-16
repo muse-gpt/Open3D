@@ -49,6 +49,39 @@ assert.ok(span(wide.summary) > span(base.summary));
 // The first batch is a proportion study, so the clay pass is the deliverable and
 // the wire pass is the evidence behind it.
 const project = Project.open(readFileSync(path, 'utf8'));
+const shape = project.current();
+const previews = new Map(shape.summary().previews.map((preview) => [preview.name, preview]));
+const previewOf = (name: string) => {
+    const preview = previews.get(name);
+    assert.ok(preview, name);
+    return preview;
+};
+const measured = new Map(shape.diagnose().meshes.map((mesh) => [mesh.definition, mesh]));
+const meshOf = (name: string) => {
+    const mesh = measured.get(previewOf(name).definition);
+    assert.ok(mesh, name);
+    return mesh;
+};
+// The trunk, the shelf and the horn are closed bodies that face outwards, so a
+// later export cannot inherit an inside-out normals bug.
+for (const name of ['chest', 'pelvis', 'waist', 'horn.L', 'horn.R']) {
+    const mesh = meshOf(name);
+    assert.equal(mesh.closed, true, `${name} closes`);
+    assert.ok(mesh.signedVolume > 0, `${name} faces outwards: ${mesh.signedVolume}`);
+    assert.deepEqual(mesh.degenerateFaces, [], `${name} has no collapsed face`);
+}
+assert.equal(previewOf('chest').faces, 18, 'two bands of eight quads and two caps');
+assert.equal(previewOf('pelvis').faces, 18);
+assert.equal(previewOf('waist').faces, 10, 'one band of eight quads and two caps');
+assert.equal(previewOf('horn.L').faces, 18, 'two bands of eight quads and two caps');
+// The membrane is a sheet: its boundary is the leading and trailing edge, and a
+// cap would have sealed the wing into a tube.
+for (const name of ['wing.membrane.L', 'wing.membrane.R']) {
+    const mesh = meshOf(name);
+    assert.equal(mesh.closed, false, `${name} keeps its boundary`);
+    assert.ok(mesh.boundaryEdges.length > 0, `${name} has an open edge`);
+    assert.equal(previewOf(name).faces, 6, 'three sections of two quads');
+}
 const centre = base.summary.worldBounds;
 const middle: Vec3 = [(centre.min[0] + centre.max[0]) / 2, (centre.min[1] + centre.max[1]) / 2, (centre.min[2] + centre.max[2]) / 2];
 const eyeHeight = middle[1];
