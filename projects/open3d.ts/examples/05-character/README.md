@@ -28,5 +28,11 @@ save/reopen, feet on the ground, adjustable wing span, independent chest and
 pelvis offsets, a wider chest ring that leaves every other part's world bounds
 untouched, and that the trunk and horns close while the membrane keeps its
 boundary. buildBlockout accepts heightMm, wingReach, chestOffsetMm,
-pelvisOffsetMm and chestSection. These parameters rebuild the model. There is
-no live rig, skinning, UV or material yet.
+pelvisOffsetMm and chestSection. These parameters rebuild the model.
+
+`buildBlockout` also returns one bone per declared link, and the check poses that
+skeleton: every bone keeps its declared length, a turn of the hand leaves its own
+head alone, each weighted sample vertex lands exactly where a rotation about that
+bone puts it, and a two-bone solve reaches a target inside the arm's span without
+stretching either bone. The document itself holds meshes only, so there is no
+live deformation, UV or material yet.

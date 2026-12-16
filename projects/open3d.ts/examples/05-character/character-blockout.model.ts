@@ -1,4 +1,4 @@
-import { Project, type Command, type Quaternion, type Vec3 } from '@wae/open-3d';
+import { Project, type Command, type JointDeclaration, type Quaternion, type Vec3 } from '@wae/open-3d';
 
 export interface BlockoutOptions {
     heightMm?: number;
@@ -217,10 +217,37 @@ export function buildBlockout(options: BlockoutOptions = {}) {
         segment('tail.link' + (i + 1), i === 0 ? 'tail.root' : 'tail.' + i, 'tail.' + (i + 1), .115 - .010 * i);
     });
 
+    // A rig over the same joints: one bone per declared link. A pose can then be
+    // checked against the blockout it would deform without touching the mesh.
+    const bones: JointDeclaration[] = [
+        { name: 'spine', head: pelvis, tail: chest, up: [0, 0, 1] },
+        { name: 'neck', parent: 'spine', head: chest, tail: onChest([0, .118, .015]), up: [0, 0, 1] },
+        { name: 'head', parent: 'neck', head: onChest([0, .118, .015]), tail: onChest([0, .250, .015]), up: [0, 0, 1] },
+    ];
+    const bone = (name: string, from: string, to: string, parent: string, up: Vec3 = [0, 0, 1]): JointDeclaration => ({
+        name, parent, head: joints[from]!, tail: joints[to]!, up,
+    });
+    for (const side of ['L', 'R'] as const) {
+        bones.push(
+            bone('upper-arm.' + side, 'shoulder.' + side, 'elbow.' + side, 'spine'),
+            bone('forearm.' + side, 'elbow.' + side, 'wrist.' + side, 'upper-arm.' + side),
+            bone('hand.' + side, 'wrist.' + side, 'hand.tip.' + side, 'forearm.' + side),
+            bone('thigh.' + side, 'hip.' + side, 'knee.' + side, 'spine'),
+            bone('shin.' + side, 'knee.' + side, 'ankle.' + side, 'thigh.' + side),
+            bone('wing-upper.' + side, 'wing.root.' + side, 'wing.fold.' + side, 'spine'),
+            bone('wing-fore.' + side, 'wing.fold.' + side, 'wing.wrist.' + side, 'wing-upper.' + side),
+            bone('wing-hand.' + side, 'wing.wrist.' + side, 'wing.tip1.' + side, 'wing-fore.' + side),
+        );
+    }
+    // The tail bones lie along -Z, so their up hint is +Y rather than +Z.
+    for (let index = 1; index <= 11; index += 1) {
+        bones.push(bone('tail-' + index, index === 1 ? 'tail.root' : 'tail.' + (index - 1), 'tail.' + index, index === 1 ? 'spine' : 'tail-' + (index - 1), [0, 1, 0]));
+    }
+
     const project = Project.create();
     const defs = project.edit(parts.map((part) => part.command));
     project.edit(parts.map((part, index): Command => ({
         kind: 'place', name: part.name, definition: defs.changed.definitions[index]!, transform: part.transform,
     })));
-    return { project, joints, connections };
+    return { project, joints, connections, bones };
 }

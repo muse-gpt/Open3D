@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { build, Project, type DocumentSummary, type Vec3 } from '@wae/open-3d';
+import { build, deformSkin, poseSkeleton, Project, solveTwoBone, type DocumentSummary, type Vec3 } from '@wae/open-3d';
 import { buildBlockout, type BlockoutOptions } from './character-blockout.model.ts';
 
+const distance = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const close = (actual: number, expected: number, message: string, tolerance = 0.02) => {
+    assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: ${actual} vs ${expected}`);
+};
+
 function sample(options: BlockoutOptions = {}) {
-    const { project, joints } = buildBlockout(options);
+    const { project, joints, bones } = buildBlockout(options);
     const summary = project.current().summary();
     const bytes = project.save();
     project.close();
-    return { summary, joints, bytes };
+    return { summary, joints, bones, bytes };
 }
 
 function bounds(summary: DocumentSummary, name: string) {
@@ -58,6 +63,65 @@ for (const object of bulge.summary.objects) {
 }
 const width = (s: DocumentSummary) => bounds(s, 'chest').max[0] - bounds(s, 'chest').min[0];
 assert.ok(width(bulge.summary) > width(base.summary), 'the chest ring widens the chest');
+
+// Rig: the bones are declared over the same joints, so a pose keeps every bone
+// length, a wrist turn leaves its own head alone, and a vertex weighted to the
+// hand must land exactly where a rotation about that bone puts it.
+const rest = poseSkeleton({ joints: base.bones });
+for (const bone of base.bones) {
+    const posed = rest.joints.find((joint) => joint.name === bone.name);
+    assert.ok(posed, bone.name);
+    close(posed.length, distance(bone.head, bone.tail), `${bone.name} keeps its declared length`);
+}
+const turn = 40;
+const rotations = [{ joint: 'hand.R', axis: [0, 0, 1] as Vec3, degrees: turn }];
+const posed = poseSkeleton({ joints: base.bones, rotations });
+const wrist = base.joints['wrist.R']!;
+const hand = posed.joints.find((joint) => joint.name === 'hand.R');
+assert.ok(hand, 'the posed hand answers');
+close(distance(hand.head, wrist), 0, 'a wrist turn keeps its own head');
+const elbowTurn = poseSkeleton({ joints: base.bones, rotations: [{ joint: 'forearm.R', axis: [0, 0, 1], degrees: 25 }] });
+const carried = elbowTurn.joints.find((joint) => joint.name === 'hand.R');
+assert.ok(carried && distance(carried.head, wrist) > 10, 'a forearm turn carries the hand with it');
+const bone = base.bones.find((candidate) => candidate.name === 'hand.R')!;
+const up = bone.up;
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const unit = (v: Vec3): Vec3 => {
+    const length = Math.hypot(v[0], v[1], v[2]);
+    return [v[0] / length, v[1] / length, v[2] / length];
+};
+const y = unit([bone.tail[0] - bone.head[0], bone.tail[1] - bone.head[1], bone.tail[2] - bone.head[2]]);
+const z = unit([up[0] - y[0] * dot(up, y), up[1] - y[1] * dot(up, y), up[2] - y[2] * dot(up, y)]);
+const angle = (turn * Math.PI) / 180;
+const turnAbout = (v: Vec3): Vec3 => {
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const cross = [z[1] * v[2] - z[2] * v[1], z[2] * v[0] - z[0] * v[2], z[0] * v[1] - z[1] * v[0]];
+    const alongAxis = dot(z, v) * (1 - cos);
+    return [v[0] * cos + cross[0] * sin + z[0] * alongAxis, v[1] * cos + cross[1] * sin + z[1] * alongAxis, v[2] * cos + cross[2] * sin + z[2] * alongAxis];
+};
+const samples: Vec3[] = [
+    [wrist[0], wrist[1], wrist[2]],
+    [wrist[0] + 20, wrist[1] - 30, wrist[2] + 10],
+    [wrist[0] - 15, wrist[1] - 60, wrist[2] - 25],
+    [bone.tail[0], bone.tail[1], bone.tail[2]],
+];
+const skinned = deformSkin({ joints: base.bones, rotations, positions: samples, influences: samples.map(() => [{ joint: 'hand.R', weight: 1 }]) });
+samples.forEach((point, index) => {
+    const expected = turnAbout([point[0] - wrist[0], point[1] - wrist[1], point[2] - wrist[2]]);
+    close(distance(skinned.positions[index]!, [wrist[0] + expected[0], wrist[1] + expected[1], wrist[2] + expected[2]]), 0, `vertex ${index} turns about the wrist`);
+});
+// A two-bone solve on the same arm reaches a target inside its span and keeps
+// both bone lengths.
+const shoulder = base.joints['shoulder.R']!;
+const elbow = base.joints['elbow.R']!;
+const target: Vec3 = [wrist[0], wrist[1] + 200, wrist[2]];
+const solution = solveTwoBone({ head: shoulder, joint: elbow, end: wrist, target, pole: [0, 0, 1] });
+assert.equal(solution.reached, true);
+close(solution.residual, 0, 'the arm reaches the target');
+close(distance(shoulder, solution.elbow), distance(shoulder, elbow), 'the upper arm keeps its length');
+close(distance(solution.elbow, solution.effector), distance(elbow, wrist), 'the forearm keeps its length');
+close(distance(solution.effector, target), 0, 'the effector lands on the target');
 
 // Review pictures: one revision, one orthographic scale, the same ground plane.
 // The first batch is a proportion study, so the clay pass is the deliverable and
