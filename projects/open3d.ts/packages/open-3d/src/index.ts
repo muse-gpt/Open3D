@@ -33,6 +33,8 @@ export type {
     MaterialResult,
     MeshDiagnosis,
     MeshPreview,
+    Modifier,
+    ModifierResult,
     ObjectResult,
     Projection,
     Quaternion,

@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 
 use geometry::{Affine3, Mat3, Quat, Vec3};
 use media_mesh::{
-    Axis, DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, ObjectId, ObjOptions,
-    UnwrapOptions, VertexId, to_obj_with,
+    Axis, DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, Modifier, ObjectId,
+    ObjOptions, UnwrapOptions, VertexId, to_obj_with,
 };
 use media_types::Error;
 use serde::de::DeserializeOwned;
@@ -78,19 +78,16 @@ pub fn stamp(document: &str, request: &str) -> Result<String, Error> {
 pub fn summary(document: &str) -> Result<String, Error> {
     let document = decode_document(document)?;
     let counts = document.summary();
-    let objects: Vec<Value> = document
-        .objects()
-        .iter()
-        .map(|object| {
-            json!({
-                "id": object.id.0,
-                "name": object.name,
-                "definition": object.definition.0,
-                "visible": object.visible,
-                "worldBounds": document.object_world_bounds(object.id),
-            })
-        })
-        .collect();
+    let mut objects = Vec::with_capacity(document.objects().len());
+    for object in document.objects() {
+        objects.push(json!({
+            "id": object.id.0,
+            "name": object.name,
+            "definition": object.definition.0,
+            "visible": object.visible,
+            "worldBounds": document.evaluated_object_bounds(object.id)?,
+        }));
+    }
     Ok(json!({
         "schema": DOCUMENT_SCHEMA,
         "revision": document.revision,
@@ -105,7 +102,7 @@ pub fn summary(document: &str) -> Result<String, Error> {
         "previews": document.previews(),
         "materials": document.materials(),
         "objects": objects,
-        "worldBounds": document.world_bounds(),
+        "worldBounds": document.evaluated_world_bounds()?,
     })
     .to_string())
 }
@@ -124,11 +121,17 @@ pub fn diagnose(document: &str, request: &str) -> Result<String, Error> {
         if request.definition.is_some_and(|only| only != definition.id.0) {
             continue;
         }
-        let mesh = &definition.mesh;
+        let stage = request.stage.as_deref().unwrap_or("evaluated");
+        let mesh = match stage_mesh(&document, definition.id, request.stage.as_deref()) {
+            Ok(mesh) => mesh,
+            Err(error) => return Err(error),
+        };
         let facts = mesh.diagnose(tolerance);
         meshes.push(json!({
             "definition": definition.id.0,
             "name": definition.name,
+            "stage": stage,
+            "modifiers": definition.modifiers.len(),
             "closed": facts.is_closed_body(),
             "boundaryEdges": facts.boundary_edges,
             "nonManifoldEdges": facts.non_manifold_edges,
@@ -160,13 +163,19 @@ pub fn export_obj(document: &str, request: &str) -> Result<String, Error> {
     let materials = document.materials().iter().map(|slot| slot.name.clone()).collect::<Vec<_>>();
     let options = ObjOptions { name: request.name, materials, precision: request.precision };
     let mesh = match request.definition {
-        Some(id) => document
-            .definition_mesh(DefinitionId(id))
-            .ok_or_else(|| Error::invalid_input(format!("no definition {id}")))?
-            .clone(),
+        Some(id) => stage_mesh(&document, DefinitionId(id), request.stage.as_deref())?,
         None => merged(&document)?,
     };
     Ok(to_obj_with(&mesh, &options))
+}
+
+/// 按 `stage` 取控制笼或求值网格；缺省是求值网格。
+fn stage_mesh(document: &MeshDocument, id: DefinitionId, stage: Option<&str>) -> Result<Mesh, Error> {
+    match stage.unwrap_or("evaluated") {
+        "evaluated" => document.evaluated_mesh(id)?.ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0))),
+        "control" => Ok(mesh_of(document, id)?.clone()),
+        other => Err(Error::invalid_input(format!("stage `{other}` is neither `control` nor `evaluated`"))),
+    }
 }
 
 /// Renders the document through one camera and answers the requested passes.
@@ -338,6 +347,49 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.set_definition_mesh(id, mesh)?;
             Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
         }
+        "modifier-add" => {
+            let command: ModifierAdd = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let index = document.add_modifier(id, command.modifier)?;
+            Ok(json!({
+                "definition": id.0,
+                "index": index,
+                "modifiers": document.definition(id).map_or(0, |definition| definition.modifiers.len()),
+                "preview": preview(document, id)?,
+            }))
+        }
+        "modifier-remove" => {
+            let command: ModifierIndex = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let removed = document.remove_modifier(id, command.index)?;
+            Ok(json!({
+                "definition": id.0,
+                "removed": removed.kind(),
+                "modifiers": document.definition(id).map_or(0, |definition| definition.modifiers.len()),
+                "preview": preview(document, id)?,
+            }))
+        }
+        "modifier-reorder" => {
+            let command: ModifierReorder = decode(command)?;
+            let id = DefinitionId(command.definition);
+            document.reorder_modifier(id, command.from, command.to)?;
+            Ok(json!({
+                "definition": id.0,
+                "from": command.from,
+                "to": command.to,
+                "preview": preview(document, id)?,
+            }))
+        }
+        "modifier-apply" => {
+            let command: ModifierIndex = decode(command)?;
+            let id = DefinitionId(command.definition);
+            document.apply_modifier(id, command.index)?;
+            Ok(json!({
+                "definition": id.0,
+                "modifiers": document.definition(id).map_or(0, |definition| definition.modifiers.len()),
+                "preview": preview(document, id)?,
+            }))
+        }
         "place" => {
             let command: Place = decode(command)?;
             let transform = command.transform.affine()?;
@@ -488,6 +540,10 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "unwrap" => &["kind", "definition", "padding", "resolution"],
         "set-uvs" => &["kind", "definition", "samples"],
         "clear-uvs" => &["kind", "definition"],
+        "modifier-add" => &["kind", "definition", "modifier"],
+        "modifier-remove" => &["kind", "definition", "index"],
+        "modifier-reorder" => &["kind", "definition", "from", "to"],
+        "modifier-apply" => &["kind", "definition", "index"],
         "place" => &["kind", "name", "definition", "transform"],
         "transform-object" => &["kind", "object", "transform"],
         "show-object" => &["kind", "object", "visible"],
@@ -533,7 +589,9 @@ fn face_of(document: &MeshDocument, definition: u32, point: Vec3, tolerance: Opt
 fn merged(document: &MeshDocument) -> Result<Mesh, Error> {
     let mut merged = Mesh::new();
     for object in document.objects().iter().filter(|object| object.visible) {
-        let mut mesh = mesh_of(document, object.definition)?.clone();
+        let mut mesh = document
+            .evaluated_mesh(object.definition)?
+            .ok_or_else(|| Error::invalid_input(format!("no definition {}", object.definition.0)))?;
         mesh.transform(&object.transform)?;
         let mut remap: BTreeMap<VertexId, VertexId> = BTreeMap::new();
         for vertex in mesh.vertices() {
@@ -739,6 +797,29 @@ struct ClearUvs {
     definition: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModifierAdd {
+    definition: u32,
+    /// The stack layer to append.
+    modifier: Modifier,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModifierIndex {
+    definition: u32,
+    index: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModifierReorder {
+    definition: u32,
+    from: usize,
+    to: usize,
+}
+
 /// The edges a face region uses exactly once: its own outline.
 fn boundary_edges(mesh: &Mesh, selection: &FaceSelection) -> Result<Vec<Edge>, Error> {
     let mut counts: BTreeMap<Edge, usize> = BTreeMap::new();
@@ -888,6 +969,8 @@ struct WorldPoint {
 struct DiagnoseRequest {
     definition: Option<u32>,
     tolerance: Option<f32>,
+    /// `evaluated` (the default) or `control`.
+    stage: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -910,6 +993,8 @@ struct ExportRequest {
     definition: Option<u32>,
     name: Option<String>,
     precision: Option<usize>,
+    /// `evaluated` (the default) or `control`.
+    stage: Option<String>,
 }
 
 /// One review request: a camera, a frame size and the passes to produce.
@@ -1088,6 +1173,47 @@ mod tests {
         assert!(error.message.contains("no face"), "{}", error.message);
         let summary: Value = serde_json::from_str(&summary(&applied).expect("summary")).expect("json");
         assert_eq!(summary["previews"][0]["uvCorners"].as_u64(), Some(0), "the refused batch wrote nothing");
+    }
+
+    #[test]
+    fn a_modifier_stack_arrives_through_the_protocol_and_the_export_follows_it() {
+        let empty = new_document().expect("new");
+        let boxed = apply(&empty, r#"[{"kind":"add-boxy","name":"crate","size":[10,10,10]}]"#, None).expect("a box");
+        let added = apply(&boxed, r#"[{"kind":"modifier-add","definition":0,"modifier":{"kind":"subdivide","levels":1}}]"#, None)
+            .expect("a layer");
+        let envelope: Value = serde_json::from_str(&added).expect("json");
+        assert_eq!(envelope["results"][0]["index"].as_u64(), Some(0));
+        assert_eq!(envelope["results"][0]["modifiers"].as_u64(), Some(1));
+        assert_eq!(envelope["results"][0]["preview"]["faces"].as_u64(), Some(6), "the cage keeps six faces");
+        assert_eq!(envelope["results"][0]["preview"]["evaluatedFaces"].as_u64(), Some(24));
+        assert_eq!(envelope["results"][0]["preview"]["stackOk"].as_bool(), Some(true));
+        let document = envelope["document"].to_string();
+        let evaluated = export_obj(&document, r#"{"definition":0}"#).expect("an evaluated obj");
+        assert_eq!(evaluated.lines().filter(|line| line.starts_with("f ")).count(), 24, "the export is the evaluated mesh");
+        let control = export_obj(&document, r#"{"definition":0,"stage":"control"}"#).expect("a cage obj");
+        assert_eq!(control.lines().filter(|line| line.starts_with("f ")).count(), 6);
+        let report: Value = serde_json::from_str(&diagnose(&document, "{}").expect("diagnose")).expect("json");
+        assert_eq!(report["meshes"][0]["stage"].as_str(), Some("evaluated"));
+        assert_eq!(report["meshes"][0]["closed"].as_bool(), Some(true));
+        let baked = apply(&document, r#"[{"kind":"modifier-apply","definition":0,"index":0}]"#, None).expect("bake");
+        let envelope: Value = serde_json::from_str(&baked).expect("json");
+        assert_eq!(envelope["results"][0]["modifiers"].as_u64(), Some(0));
+        assert_eq!(envelope["results"][0]["preview"]["faces"].as_u64(), Some(24), "the cage is now the evaluated mesh");
+        let removed = apply(&document, r#"[{"kind":"modifier-remove","definition":0,"index":0}]"#, None).expect("remove");
+        let envelope: Value = serde_json::from_str(&removed).expect("json");
+        assert_eq!(envelope["results"][0]["removed"].as_str(), Some("subdivide"));
+    }
+
+    #[test]
+    fn a_modifier_that_cannot_evaluate_is_refused_whole() {
+        let empty = new_document().expect("new");
+        let boxed = apply(&empty, r#"[{"kind":"add-boxy","name":"crate","size":[10,10,10]}]"#, None).expect("a box");
+        let error =
+            apply(&boxed, r#"[{"kind":"modifier-add","definition":0,"modifier":{"kind":"subdivide","levels":4}}]"#, None)
+                .expect_err("four levels is too many");
+        assert!(error.message.contains("levels"), "{}", error.message);
+        let summary: Value = serde_json::from_str(&summary(&boxed).expect("summary")).expect("json");
+        assert_eq!(summary["previews"][0]["modifiers"].as_u64(), Some(0), "the refused layer was not kept");
     }
 
     #[test]
