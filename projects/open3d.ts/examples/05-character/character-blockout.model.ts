@@ -66,6 +66,8 @@ const CARRIED_BY: Record<string, string> = {
     cranium: 'head',
     jaw: 'head',
     horn: 'head',
+    eye: 'head',
+    eyelid: 'head',
     'upper-arm': 'upper-arm',
     forearm: 'forearm',
     hand: 'hand',
@@ -207,6 +209,31 @@ export function buildBlockout(options: BlockoutOptions = {}) {
             transform: { translation: origin },
         });
     };
+    /** A flat octagonal plate facing `normal`, centred at `centre`. */
+    const plate = (name: string, centre: Vec3, radius: number, thickness: number, normal: Vec3) => {
+        // Turn +Z onto the face normal, so a plate on a curved head hugs it
+        // instead of floating beside the silhouette.
+        const length = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+        const n: Vec3 = [normal[0] / length, normal[1] / length, normal[2] / length];
+        const half = Math.acos(Math.max(-1, Math.min(1, n[2]))) / 2;
+        const axis: Vec3 = [-n[1], n[0], 0];
+        const axisLength = Math.hypot(axis[0], axis[1], axis[2]);
+        const rotation: Quaternion = axisLength < 1e-8
+            ? (n[2] >= 0 ? [0, 0, 0, 1] : [0, 1, 0, 0])
+            : [axis[0] / axisLength * Math.sin(half), axis[1] / axisLength * Math.sin(half), 0, Math.cos(half)];
+        parts.push({
+            name,
+            command: {
+                kind: 'sweep',
+                name,
+                path: [[0, 0, -thickness], [0, 0, thickness]],
+                profile: outline(radius),
+                up: [0, 1, 0],
+                scales: [1, 1],
+            },
+            transform: { translation: centre, rotation },
+        });
+    };
     const onChest = (v: Vec3) => add(chest, mm(v));
     const onPelvis = (v: Vec3) => add(pelvis, mm(v));
     const waistLow = onPelvis([0, .052, 0]);
@@ -242,6 +269,14 @@ export function buildBlockout(options: BlockoutOptions = {}) {
         const c = (x: number, y: number, z: number) => onChest([sign * x, y, z]);
         const h = (x: number, y: number, z: number) => onPelvis([sign * x, y, z]);
         const j = (name: string, point: Vec3) => joint(name + '.' + side, point);
+        // The eye is a small patch proud of the face and the lid is its own part
+        // just above it, so a blink keys only the lid and leaves the eye still.
+        const headCentre = c(0, .184, .015);
+        const eye = c(.030, .184, .079);
+        const outward = sub(eye, headCentre);
+        plate('eye.' + side, eye, .013 * height, .002 * height, outward);
+        const lid = add(add(eye, [0, .022 * height, 0]), [outward[0] * 0.05, outward[1] * 0.05, outward[2] * 0.05]);
+        plate('eyelid.' + side, lid, .015 * height, .002 * height, outward);
         const s = (part: string, a: string, b: string, w: number, d?: number) => segment(part + '.' + side, a + '.' + side, b + '.' + side, w, d);
         j('shoulder', c(.093, .045, .004)); j('elbow', c(.154, -.103, -.008));
         j('wrist', c(.218, -.235, .018)); j('hand.tip', c(.245, -.284, .039));

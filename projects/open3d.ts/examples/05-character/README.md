@@ -1,6 +1,6 @@
 # Winged character blockout
 
-C0/C1 proportion study with 43 editable parts. Default body scale: 1650 mm.
+C0/C1 proportion study with 47 editable parts. Default body scale: 1650 mm.
 +Y is up, +Z is forward, +X is the character left. The official reference
 guides the silhouette; auxiliary views inform proportions. Hidden wing and
 tail roots are estimates. References stay outside the example.
@@ -10,7 +10,9 @@ widens at the shoulders and the pelvis narrows into the waist. Each horn is one
 swept octagon that tapers to a point, and each wing membrane is an open loft
 with a real boundary, never a capped tube. Limbs, the tail links, the neck, the
 cranium, the jaw and the feet are two-ring or three-ring tubes, so no part of
-the blockout is a box any more.
+the blockout is a box any more. Each eye and each eyelid is a flat octagonal
+plate turned to the face normal, so a plate hugs the curve instead of floating
+beside the silhouette.
 
 On Windows x64 with Node 24, pnpm 10 and the Rust build prerequisites, start
 at the repository root:
@@ -43,7 +45,8 @@ mapping), and the right arm is raised in a review picture. Weights live in the
 document, the pose lives in the render call, and the rest pose is one call away.
 A weight map for the spine is drawn from the same binding: white where the spine
 carries the part, red everywhere another bone does. The document itself holds no
-pose, so there is no animation, UV or material yet.
+pose: a pose is a render argument, while an action clip is data the document
+keeps.
 
 The mouth is a shape key rather than a bone: `openJaw` turns every jaw vertex
 about one transverse hinge in front of the ear line (`jawHinge`), so the chin
@@ -53,14 +56,27 @@ cage comes back exactly when the weight is zero, and confirms no other part
 moves. Three head close-ups at one camera show the sweep: rest, forty percent and
 the whole turn, each in clay and in wire.
 
+The eyelid is the second shape key: each lid is its own part on the head bone, so
+a blink keys only that lid and the eye beneath it must hold still. The key drops
+each lid thirty-six millimetres, which the check measures on world bounds while
+the eye and the cranium keep theirs, and two close-ups show the open and closed
+states in clay and in wire.
+
 The key also leaves the document: `out/character-blockout.glb` carries every
-visible placement as a node, the jaw as a glTF morph target over a neutral cage
-with the authored weight beside it, the whole rig as one skin — thirty-two joint
-nodes with their rest transforms, inverse bind matrices and per-corner
-`JOINTS_0`/`WEIGHTS_0` — the wave as one animation channel per keyed joint, baked
-once per frame so the easing needs no curve evaluator, and a sixty-four pixel clay
-shot baked into the file as the base-colour map. A consumer can play the wave,
-open the mouth and read the texture without the editor's state.
+visible placement as a node, the jaw as a glTF morph target at weight one and the
+two lids as targets at weight zero over a neutral cage, the whole rig as one skin
+— thirty-two joint nodes with their rest transforms, inverse bind matrices and
+per-corner `JOINTS_0`/`WEIGHTS_0` — the wave as one rotation channel per keyed
+joint and a hop as a placement translation channel, baked once per frame so the
+easing needs no curve evaluator, and a sixty-four pixel clay shot baked into the
+file as the base-colour map. A consumer can play both clips, open the mouth,
+close the lids and read the texture without the editor's state.
+
+The clips are stored in the document before the export, so the file is written by
+name rather than from keys passed beside it. The same stored wave is also a
+picture source: a render may name a clip and a project frame, the frame goes
+through the clip's window, and the resulting picture is byte-identical to the one
+an explicit pose produced at that frame.
 
 The wave is a clip, not a pose: `sampleClip` takes the same skeleton plus keyed
 turns on the right upper arm, the right forearm and the spine, and answers the

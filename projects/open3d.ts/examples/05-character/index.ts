@@ -24,7 +24,7 @@ function bounds(summary: DocumentSummary, name: string) {
 }
 
 const base = sample();
-assert.equal(base.summary.counts.visibleObjects, 43);
+assert.equal(base.summary.counts.visibleObjects, 47);
 const out = resolve(process.argv[2] ?? 'out');
 mkdirSync(out, { recursive: true });
 const path = resolve(out, 'character-blockout.json');
@@ -316,6 +316,40 @@ for (const [name, document] of mouths) {
         wrote.push(file);
     }
 }
+// D3 again, now the eyelid: each lid is its own part on the head bone, so a
+// blink keys only that lid and the eye below it must not move. The key is a
+// straight drop, which is what a blockout needs to state "closed" as data.
+const blinkDropMm = 36;
+const withBlink = (base: typeof opened, weight: number) => {
+    let out = base;
+    for (const name of ['eyelid.L', 'eyelid.R']) {
+        const definition = previewOf(name).definition;
+        const offsets = rigged.vertices(definition).map((vertex) => ({ vertex: vertex.id, offset: [0, -blinkDropMm, 0] as Vec3 }));
+        assert.ok(offsets.length > 0, `${name} has vertices to move`);
+        out = out.edit([{ kind: 'morph-add', definition, morph: { name: 'blink', weight, offsets } }]).document;
+    }
+    return out;
+};
+const blinking = withBlink(opened, 1);
+// The exported asset keeps the blink as a key at weight nought, so the head is
+// open in the file and a player can close it without a second definition.
+const sleeping = withBlink(opened, 0);
+const eyelidRest = bounds(base.summary, 'eyelid.L');
+const eyelidShut = bounds(blinking.summary(), 'eyelid.L');
+close(eyelidRest.min[1] - eyelidShut.min[1], blinkDropMm, 'the lid drops by the keyed distance', 1e-4);
+const eyeRest = bounds(base.summary, 'eye.L');
+assert.deepEqual(bounds(blinking.summary(), 'eye.L'), eyeRest, 'the eye stays still under a closed lid');
+assert.deepEqual(bounds(blinking.summary(), 'cranium'), bounds(opened.summary(), 'cranium'), 'a blink does not dent the head');
+for (const name of ['head-blink-rest', 'head-blink-shut'] as const) {
+    const document = name === 'head-blink-rest' ? rigged : blinking;
+    const image = document.render({ camera: headCamera, width: 1000, height: 1000, passes: ['clay', 'wire'] });
+    assert.ok(image.coveredPixels > 0, `${name}: the head is in frame`);
+    for (const pass of image.passes()) {
+        const file = resolve(out, `${name}-${pass}.png`);
+        writeFileSync(file, image.png(pass));
+        wrote.push(file);
+    }
+}
 // D4 on the clock: a twenty-four frame wave, keyed once and sampled per frame.
 // The clip is data, so a strip of poses costs one sample each and no second
 // evaluation path; the document keeps its revision and the pose stays a render
@@ -414,7 +448,7 @@ const bake = rigged.render({ camera: headCamera, width: 64, height: 64, passes: 
 // instead of hiding it: a review is where that is allowed, a production asset
 // would cut seams first.
 const headParts = ['cranium', 'jaw', 'horn.L', 'horn.R'];
-const atlas = opened.edit(headParts.map((name) => ({ kind: 'unwrap' as const, definition: previewOf(name).definition, resolution: 256 })));
+const atlas = sleeping.edit(headParts.map((name) => ({ kind: 'unwrap' as const, definition: previewOf(name).definition, resolution: 256 })));
 for (const [index, result] of atlas.results.entries()) {
     const report = result as UnwrapResult;
     assert.equal(report.missing.length, 0, `${headParts[index]} unwraps every face`);
@@ -461,13 +495,13 @@ const glbHeader = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + glbV
     materials: { pbrMetallicRoughness: { baseColorTexture?: { index: number } } }[];
     animations?: { name: string; channels: { target: { path: string } }[]; samplers: { input: number; interpolation: string }[] }[];
 };
-assert.equal(glbHeader.nodes.length, 43 + base.bones.length, 'one node per bone and per visible placement');
+assert.equal(glbHeader.nodes.length, 47 + base.bones.length, 'one node per bone and per visible placement');
 const keyedMeshes = glbHeader.meshes.filter((mesh) => mesh.primitives.some((primitive) => primitive.targets));
-assert.equal(keyedMeshes.length, 1, 'one mesh carries the jaw key');
-assert.deepEqual(keyedMeshes[0]?.weights, [1], 'the key is written at the weight the document holds');
+assert.equal(keyedMeshes.length, 3, 'the jaw and both lids carry a key');
+assert.deepEqual(keyedMeshes.map((mesh) => mesh.weights), [[1], [0], [0]], 'each key is written at the weight the document holds');
 assert.equal(glbHeader.skins?.length, 1, 'the document skeleton becomes one skin');
 assert.equal(glbHeader.skins?.[0].joints.length, base.bones.length, 'one joint node per bone');
-assert.equal(glbHeader.nodes.filter((node) => node.skin === 0).length, 43, 'every placement is drawn through the skin');
+assert.equal(glbHeader.nodes.filter((node) => node.skin === 0).length, 47, 'every placement is drawn through the skin');
 const baked = glbHeader.animations?.[0];
 assert.ok(baked, 'the wave is in the file');
 assert.equal(baked.channels.length, 3, 'one channel per keyed joint');
