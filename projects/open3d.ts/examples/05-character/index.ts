@@ -191,6 +191,21 @@ for (const [name, eye, target, verticalSize] of views) {
         wrote.push(file);
     }
 }
+// The rig over the same revision: the four orthogonal views with every declared
+// bone drawn through the body, so a bone that leaves its part reads immediately.
+const declared = base.bones.map((bone) => ({ head: bone.head, tail: bone.tail }));
+for (const [name, eye, target, verticalSize] of views.slice(0, 4)) {
+    const image = project.render({
+        camera: { eye, target, projection: { kind: 'orthographic', verticalSize } },
+        width: 1000,
+        height: 1000,
+        passes: ['bones'],
+        bones: declared,
+    });
+    const file = resolve(out, `${name}-bones.png`);
+    writeFileSync(file, image.png('bones'));
+    wrote.push(file);
+}
 project.close();
 
 console.log(JSON.stringify({ path, native: build(), objects: base.summary.counts.visibleObjects,

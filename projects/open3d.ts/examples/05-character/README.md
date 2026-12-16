@@ -34,5 +34,7 @@ pelvisOffsetMm and chestSection. These parameters rebuild the model.
 skeleton: every bone keeps its declared length, a turn of the hand leaves its own
 head alone, each weighted sample vertex lands exactly where a rotation about that
 bone puts it, and a two-bone solve reaches a target inside the arm's span without
-stretching either bone. The document itself holds meshes only, so there is no
-live deformation, UV or material yet.
+stretching either bone. The four orthogonal views are also rendered once more with
+the bones drawn through the body, so a bone that leaves its part is visible at a
+glance. The document itself holds meshes only, so there is no live deformation,
+UV or material yet.
