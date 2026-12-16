@@ -319,7 +319,7 @@ for (const [name, document] of mouths) {
 const wave = {
     name: 'wave',
     length: 24,
-    looping: true,
+    loopMode: 'repeat' as const,
     tracks: [
         { joint: 'upper-arm.R', keys: [
             { at: 0, axis: [0, 0, 1] as Vec3, degrees: 0 },

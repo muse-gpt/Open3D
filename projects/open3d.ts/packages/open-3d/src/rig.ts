@@ -139,12 +139,16 @@ export interface JointTrack {
     readonly keys: readonly ClipKey[];
 }
 
+/** What happens after one pass of a clip. */
+export type ClipLoopMode = 'once' | 'repeat' | 'ping-pong';
+
 /** Keyed joints over a length in frames. */
 export interface Clip {
     readonly name: string;
-    /** Clip length in frames; a looping clip returns to its first pose here. */
+    /** Clip length in frames; a repeating clip returns to its first pose here. */
     readonly length: number;
-    readonly looping?: boolean;
+    /** Hold the last key, repeat from the start, or retrace; defaults to once. */
+    readonly loopMode?: ClipLoopMode;
     readonly tracks: readonly JointTrack[];
 }
 
@@ -165,7 +169,7 @@ export interface ClipSampleResult {
     readonly clamped?: readonly string[];
     readonly frame: number;
     readonly length: number;
-    readonly looping: boolean;
+    readonly loopMode: ClipLoopMode;
 }
 
 /** Poses a declared skeleton and answers every joint's head and tail. */

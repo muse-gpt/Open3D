@@ -63,6 +63,7 @@ export type {
     ClipCurve,
     ClipEase,
     ClipKey,
+    ClipLoopMode,
     ClipSampleOptions,
     ClipSampleResult,
     DeformOptions,
