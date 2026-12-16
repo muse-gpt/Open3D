@@ -346,6 +346,19 @@ test('a checker pass follows the unwrapped atlas', () => {
     );
 });
 
+test('a material pass uses the slot colours', () => {
+    const { document } = crate().edit([{ kind: 'add-material', name: 'brass', color: '#c04040' }]);
+    const { document: assigned } = document.edit([{ kind: 'assign-material', definition: 0, point: [0, 0, 50], slot: 1 }]);
+    const camera = { eye: [3000, 3000, 3000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 300 } };
+    const image = assigned.render({ camera, width: 96, height: 96, passes: ['material', 'clay'] });
+    assert.ok(image.passes().includes('material'));
+    assert.notEqual(
+        image.png('material').toString('hex'),
+        image.png('clay').toString('hex'),
+        'a slot colour changes the picture',
+    );
+});
+
 test('a render answers one png per requested pass at the frame size', () => {
     const document = crate();
     const image = document.render({
