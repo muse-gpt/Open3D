@@ -22,10 +22,11 @@ at the repository root:
     pnpm run check
 
 The example uses the SDK package root and needs no resolver or native override.
-The check writes out/character-blockout.json and the four review views, and it
-verifies save/reopen, feet on the ground, adjustable wing span, independent
-chest and pelvis offsets, a wider chest ring that leaves every other part's
-world bounds untouched, and that the trunk and horns close while the membrane
-keeps its boundary. buildBlockout accepts heightMm, wingReach, chestOffsetMm,
+The check writes out/character-blockout.json and seven review views (front, side,
+back, both three-quarters, a low angle and a wing-root close-up), and it verifies
+save/reopen, feet on the ground, adjustable wing span, independent chest and
+pelvis offsets, a wider chest ring that leaves every other part's world bounds
+untouched, and that the trunk and horns close while the membrane keeps its
+boundary. buildBlockout accepts heightMm, wingReach, chestOffsetMm,
 pelvisOffsetMm and chestSection. These parameters rebuild the model. There is
 no live rig, skinning, UV or material yet.

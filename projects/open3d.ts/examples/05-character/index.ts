@@ -99,16 +99,23 @@ for (const name of ['wing.membrane.L', 'wing.membrane.R']) {
 const centre = base.summary.worldBounds;
 const middle: Vec3 = [(centre.min[0] + centre.max[0]) / 2, (centre.min[1] + centre.max[1]) / 2, (centre.min[2] + centre.max[2]) / 2];
 const eyeHeight = middle[1];
-const views: readonly (readonly [string, Vec3])[] = [
-    ['front', [0, eyeHeight, 5000]],
-    ['side', [5000, eyeHeight, 0]],
-    ['back', [0, eyeHeight, -5000]],
-    ['three-quarter', [3200, eyeHeight + 260, 3800]],
+const mix = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const roots = mix(base.joints['wing.root.L']!, base.joints['tail.root']!, 0.5);
+// Second batch: the same four views plus the right three-quarter, a low angle
+// and a close-up of the wing and tail roots that the back view cannot resolve.
+const views: readonly (readonly [string, Vec3, Vec3, number])[] = [
+    ['front', [0, eyeHeight, 5000], middle, 2000],
+    ['side', [5000, eyeHeight, 0], middle, 2000],
+    ['back', [0, eyeHeight, -5000], middle, 2000],
+    ['three-quarter', [3200, eyeHeight + 260, 3800], middle, 2000],
+    ['three-quarter-right', [-3200, eyeHeight + 260, 3800], middle, 2000],
+    ['low', [0, eyeHeight - 1100, 4800], middle, 2000],
+    ['wing-root', [roots[0] + 1500, roots[1] + 620, roots[2] - 1700], roots, 900],
 ];
 const wrote: string[] = [];
-for (const [name, eye] of views) {
+for (const [name, eye, target, verticalSize] of views) {
     const image = project.render({
-        camera: { eye, target: middle, projection: { kind: 'orthographic', verticalSize: 2000 } },
+        camera: { eye, target, projection: { kind: 'orthographic', verticalSize } },
         width: 1000,
         height: 1000,
         passes: ['clay', 'wire'],
