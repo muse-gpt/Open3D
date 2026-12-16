@@ -130,6 +130,15 @@ fn doc_diagnose(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
+/// Lists the live vertices of one definition, so a host can bind weights by id.
+#[function(js_name = "docVertices")]
+fn doc_vertices(ctx: CallContext) -> Result<JsValue> {
+    let document = ctx.arg(0)?.as_string()?;
+    let request = ctx.arg(1)?.as_string()?;
+    let text = doc::vertices(&document, &request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
 /// Static OBJ text of one definition, or of every visible placement merged.
 #[function(js_name = "docExportObj")]
 fn doc_export_obj(ctx: CallContext) -> Result<JsValue> {
@@ -241,6 +250,7 @@ register_module![
     doc_stamp,
     doc_summary,
     doc_diagnose,
+    doc_vertices,
     doc_export_obj,
     doc_render,
     rig_pose,

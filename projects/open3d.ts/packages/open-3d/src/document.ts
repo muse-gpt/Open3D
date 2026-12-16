@@ -50,6 +50,10 @@ export interface MeshPreview {
     readonly evaluatedVertices: number;
     /** Whether the stack evaluates; when false the counts fall back to the cage. */
     readonly stackOk: boolean;
+    /** Whether the definition carries per-vertex skin weights. */
+    readonly skinned: boolean;
+    /** Vertices with weights; zero when the definition is not skinned. */
+    readonly weightedVertices: number;
 }
 
 /** One non-destructive operator on a definition. */
@@ -69,6 +73,26 @@ export type FaceSelection =
     | { readonly kind: 'ids'; readonly ids: readonly number[] }
     | { readonly kind: 'group'; readonly name: string }
     | { readonly kind: 'bounds'; readonly min: Vec3; readonly max: Vec3 };
+
+/** One vertex's link to a joint inside the host's skeleton. */
+export interface SkinInfluence {
+    /** Index into the skeleton the definition is bound to. */
+    readonly joint: number;
+    /** Weight in (0, 1]; the influences of one vertex sum to one. */
+    readonly weight: number;
+}
+
+/** One vertex and the joints that carry it. */
+export interface VertexWeights {
+    readonly vertex: number;
+    readonly influences: readonly SkinInfluence[];
+}
+
+/** One live vertex of a definition, with its stable id. */
+export interface DocumentVertex {
+    readonly id: number;
+    readonly position: Vec3;
+}
 
 /** One command of a batch. Anything else is refused by the core. */
 export type Command =
@@ -135,6 +159,13 @@ export type Command =
           readonly samples: readonly UvSample[];
       }
     | { readonly kind: 'clear-uvs'; readonly definition: number }
+    | {
+          readonly kind: 'set-weights';
+          readonly definition: number;
+          /** One record per live vertex; the binding must cover all of them. */
+          readonly weights: readonly VertexWeights[];
+      }
+    | { readonly kind: 'clear-weights'; readonly definition: number }
     | { readonly kind: 'modifier-add'; readonly definition: number; readonly modifier: Modifier }
     | { readonly kind: 'modifier-remove'; readonly definition: number; readonly index: number }
     | { readonly kind: 'modifier-reorder'; readonly definition: number; readonly from: number; readonly to: number }
@@ -177,6 +208,8 @@ export interface DefinitionResult {
     readonly preview: MeshPreview;
     /** The face a point-addressed verb acted on, when there was one. */
     readonly face?: number;
+    /** Vertices the binding now covers, for a weight write. */
+    readonly weighted?: number;
 }
 
 /** A placement was created, moved or hidden. */
@@ -532,6 +565,19 @@ export class ModelDocument {
     /** Measures the topology of one definition or of all of them. */
     diagnose(request: DiagnoseRequest = {}): DiagnoseReport {
         return JSON.parse(native.docDiagnose(this.text, JSON.stringify(request))) as DiagnoseReport;
+    }
+
+    /**
+     * The live vertices of one definition, in local millimetres.
+     *
+     * A host that binds weights needs the same stable ids the commands answer
+     * with, not positions it would have to match by eye.
+     */
+    vertices(definition: number): readonly DocumentVertex[] {
+        const answer = JSON.parse(native.docVertices(this.text, JSON.stringify({ definition }))) as {
+            readonly vertices: readonly DocumentVertex[];
+        };
+        return answer.vertices;
     }
 
     /** Static OBJ text of one definition, or of every visible placement merged. */
