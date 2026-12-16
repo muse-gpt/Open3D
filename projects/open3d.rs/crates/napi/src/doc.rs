@@ -1666,6 +1666,72 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_moves_a_joint_and_a_shape_key_through_the_export() {
+        let document = boxed();
+        let bound = (0..8).map(|vertex| json!({ "vertex": vertex, "influences": [{ "joint": 0, "weight": 1 }] })).collect::<Vec<_>>();
+        let commands = json!([
+            { "kind": "place", "name": "crate", "definition": 0 },
+            { "kind": "skeleton-set", "joints": [{ "name": "root", "head": [0, -50, 0], "tail": [0, 50, 0], "up": [0, 0, 1] }] },
+            { "kind": "set-weights", "definition": 0, "weights": bound },
+            { "kind": "morph-add", "definition": 0, "morph": { "name": "puff", "weight": 0.25, "offsets": [
+                { "vertex": 0, "offset": [0, 100, 0] },
+                { "vertex": 1, "offset": [0, 100, 0] }
+            ] } }
+        ])
+        .to_string();
+        let shaped = apply(&document, &commands, None).expect("a shaped placement");
+        let request = json!({
+            "fps": 24,
+            "animations": [{
+                "name": "nod",
+                "length": 4,
+                "tracks": [],
+                "translations": [{ "joint": "root", "keys": [
+                    { "at": 0, "offset": [0, 0, 0] },
+                    { "at": 4, "offset": [0, 250, 0] }
+                ] }],
+                "morphs": [{ "definition": 0, "morph": "puff", "keys": [
+                    { "at": 0, "weight": 0 },
+                    { "at": 4, "weight": 1 }
+                ] }]
+            }]
+        })
+        .to_string();
+        let answer: Value = serde_json::from_str(&export_glb(&shaped, &request).expect("a glb")).expect("json");
+        let bytes = media_mesh::base64::decode(answer["glb"].as_str().expect("a payload")).expect("the glb decodes");
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().expect("length")) as usize;
+        let header: Value = serde_json::from_slice(&bytes[20..20 + json_len]).expect("json chunk");
+        let animation = &header["animations"][0];
+        let paths: Vec<&str> = animation["channels"].as_array().expect("channels").iter().map(|channel| channel["target"]["path"].as_str().expect("a path")).collect();
+        assert_eq!(paths, vec!["translation", "weights"], "one channel per keyed property");
+        // Read the sampler outputs straight out of the binary chunk.
+        let bin_start = 20 + json_len + 8;
+        let floats = |sampler: &Value, components: usize| -> Vec<f32> {
+            let accessor = &header["accessors"][sampler["output"].as_u64().expect("an output") as usize];
+            let view = &header["bufferViews"][accessor["bufferView"].as_u64().expect("a view") as usize];
+            let start = bin_start + view["byteOffset"].as_u64().expect("an offset") as usize;
+            let count = accessor["count"].as_u64().expect("a count") as usize;
+            (0..count * components)
+                .map(|index| f32::from_le_bytes(bytes[start + index * 4..start + index * 4 + 4].try_into().expect("four bytes")))
+                .collect()
+        };
+        let translation = floats(&animation["samplers"][0], 3);
+        let rest = -0.05f32;
+        assert!((translation[1] - rest).abs() < 1e-6, "frame zero keeps the rest translation: {translation:?}");
+        assert!((translation[2 * 3 + 1] - (rest + 0.125)).abs() < 1e-6, "half the lift at frame two: {translation:?}");
+        assert!((translation[4 * 3 + 1] - (rest + 0.25)).abs() < 1e-6, "250 mm up is a quarter of a metre: {translation:?}");
+        let weights = floats(&animation["samplers"][1], 1);
+        assert!((weights[0]).abs() < 1e-6 && (weights[4] - 1.0).abs() < 1e-6, "the key closes and opens: {weights:?}");
+        // A typo is refused rather than written as a channel that names nothing.
+        let typo = json!({ "animations": [{ "name": "nod", "length": 4, "tracks": [], "morphs": [
+            { "definition": 0, "morph": "shut", "keys": [{ "at": 0, "weight": 0 }] }
+        ] }] })
+        .to_string();
+        let error = export_glb(&shaped, &typo).expect_err("no such morph");
+        assert!(error.message.contains("unknown morph"), "{}", error.message);
+    }
+
+    #[test]
     fn a_render_answers_one_png_per_requested_pass() {
         let document = boxed();
         let placed = apply(&document, r#"[{"kind":"place","name":"crate","definition":0}]"#, None).expect("place");
