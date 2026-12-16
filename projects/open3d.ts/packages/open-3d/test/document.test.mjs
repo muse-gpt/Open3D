@@ -169,7 +169,24 @@ test('a rim bevel chamfers the top four edges and stays inside the box', () => {
     );
 });
 
-test('every accepted batch moves the revision once', () => {    const empty = createDocument();
+test('a hinge swing maps a local point through the placement', () => {
+    const document = crate();
+    const quarter = -Math.PI / 4;
+    const { document: placed, results } = document.edit([
+        { kind: 'place', name: 'lid', definition: 0, transform: { rotation: [Math.sin(quarter), 0, 0, Math.cos(quarter)] } },
+    ]);
+    assert.equal(results[0].object, 1, 'the crate already owns object 0');
+    const { results: swung } = placed.edit([{ kind: 'world-point', object: 1, point: [0, 0, 200] }]);
+    const [x, y, z] = swung[0].point;
+    assert.ok(Math.abs(x) < 1e-3, `the front edge stays on the axis: ${swung[0].point}`);
+    assert.ok(Math.abs(y - 200) < 1e-3, `a -90 degree turn about +X lifts it: ${swung[0].point}`);
+    assert.ok(Math.abs(z) < 1e-3, `it lands on the hinge plane: ${swung[0].point}`);
+    const { results: still } = placed.edit([{ kind: 'world-point', object: 0, point: [0, 0, 200] }]);
+    assert.ok(Math.abs(still[0].point[1]) < 1e-3, `the unrotated placement stays flat: ${still[0].point}`);
+});
+
+test('every accepted batch moves the revision once', () => {
+    const empty = createDocument();
     assert.equal(empty.revision, 0, 'a fresh document has not been edited yet');
     const one = empty.edit([{ kind: 'add-boxy', name: 'crate', size: [10, 10, 10] }]);
     assert.equal(one.document.revision, 1);

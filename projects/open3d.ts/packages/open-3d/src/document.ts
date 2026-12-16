@@ -78,7 +78,8 @@ export type Command =
           readonly edges?: readonly (readonly [number, number])[];
           /** The boundary edges of a face region, so a rim needs no id list. */
           readonly edgesOf?: FaceSelection;
-      };
+      }
+    | { readonly kind: 'world-point'; readonly object: number; readonly point: Vec3 };
 
 /** A definition was created or edited. */
 export interface DefinitionResult {
@@ -112,7 +113,13 @@ export interface BevelResult {
     readonly preview: MeshPreview;
 }
 
-export type CommandResult = DefinitionResult | ObjectResult | MaterialResult | SelectionResult | BevelResult;
+/** A local point mapped into world space by one placement. */
+export interface WorldPointResult {
+    readonly object: number;
+    readonly point: Vec3;
+}
+
+export type CommandResult = DefinitionResult | ObjectResult | MaterialResult | SelectionResult | BevelResult | WorldPointResult;
 
 /** A selection answered with the faces it names, in ascending id order. */
 export interface SelectionResult {

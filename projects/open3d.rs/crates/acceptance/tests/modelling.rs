@@ -229,6 +229,36 @@ fn a_rim_bevel_keeps_the_crate_closed_and_stays_inside_the_box() {
 }
 
 #[test]
+fn a_hinge_swing_matches_the_hand_computed_world_point() {
+    let document = boxed();
+    // D1's hinge: the axis sits at the object origin, the lid's front edge is
+    // 200 mm along +Z, and a -90 degree turn about +X lands it at (0, 200, 0).
+    let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
+    let (document, placed) = run(
+        &document,
+        &format!(
+            r#"[{{"kind":"place","name":"flat","definition":0}},{{"kind":"place","name":"lid","definition":0,"transform":{{"rotation":[{},0,0,{}]}}}}]"#,
+            -sin, cos
+        ),
+    );
+    let flat = placed[0]["object"].as_u64().expect("the first placement answers its object") as u32;
+    let lid = placed[1]["object"].as_u64().expect("the second placement answers its object") as u32;
+    assert_eq!((flat, lid), (0, 1), "the box added no object, so the placements take the first two ids");
+    let (_, results) = run(&document, &format!(r#"[{{"kind":"world-point","object":{lid},"point":[0,0,200]}}]"#));
+    let point = &results[0]["point"];
+    assert!(near(&point[0], 0.0, 1e-3), "{point}");
+    assert!(near(&point[1], 200.0, 1e-3), "the front edge swings up: {point}");
+    assert!(near(&point[2], 0.0, 1e-3), "{point}");
+    // A hinge is a placement, not a definition edit: the flat copy under it stays put.
+    let (_, still) = run(&document, &format!(r#"[{{"kind":"world-point","object":{flat},"point":[0,0,200]}}]"#));
+    let origin = &still[0]["point"];
+    assert!(near(&origin[1], 0.0, 1e-3) && near(&origin[2], 200.0, 1e-3), "the unrotated placement does not move: {origin}");
+    let error = apply(&document, r#"[{"kind":"world-point","object":9,"point":[0,0,200]}]"#, None)
+        .expect_err("an object that does not exist is refused");
+    assert!(error.message.contains("no object 9"), "{}", error.message);
+}
+
+#[test]
 fn a_refused_command_names_the_command_index() {
     let document = boxed();
     let error = apply(&document, r#"[{"kind":"extrude","definition":0,"point":[0,900,0],"distance":5}]"#, None).expect_err("no such face");
