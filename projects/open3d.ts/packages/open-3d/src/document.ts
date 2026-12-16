@@ -55,6 +55,8 @@ export interface MeshPreview {
     readonly skinned: boolean;
     /** Vertices with weights; zero when the definition is not skinned. */
     readonly weightedVertices: number;
+    /** Shape keys on this definition. */
+    readonly morphs: number;
 }
 
 /** One non-destructive operator on a definition. */
@@ -87,6 +89,21 @@ export interface SkinInfluence {
 export interface VertexWeights {
     readonly vertex: number;
     readonly influences: readonly SkinInfluence[];
+}
+
+/** One vertex's displacement inside a shape key. */
+export interface VertexOffset {
+    readonly vertex: number;
+    readonly offset: Vec3;
+}
+
+/** A named shape key: per-vertex offsets scaled by a weight. */
+export interface Morph {
+    readonly name: string;
+    /** Defaults to zero, which leaves the mesh untouched. */
+    readonly weight?: number;
+    /** Vertices this shape key moves; the rest stay put. */
+    readonly offsets?: readonly VertexOffset[];
 }
 
 /** One live vertex of a definition, with its stable id. */
@@ -179,6 +196,9 @@ export type Command =
           /** Target weight at the centre, from 0 to 1. */
           readonly weight: number;
       }
+    | { readonly kind: 'morph-add'; readonly definition: number; readonly morph: Morph }
+    | { readonly kind: 'morph-weight'; readonly definition: number; readonly name: string; readonly weight: number }
+    | { readonly kind: 'morph-remove'; readonly definition: number; readonly name: string }
     | { readonly kind: 'modifier-add'; readonly definition: number; readonly modifier: Modifier }
     | { readonly kind: 'modifier-remove'; readonly definition: number; readonly index: number }
     | { readonly kind: 'modifier-reorder'; readonly definition: number; readonly from: number; readonly to: number }

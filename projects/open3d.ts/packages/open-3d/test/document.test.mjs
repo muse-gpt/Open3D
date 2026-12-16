@@ -386,6 +386,22 @@ test('a weight brush blends a second joint into a bound crate', () => {
     assert.throws(() => crate().edit([{ kind: 'paint-weights', definition: 0, joint: 1, point: [0, 0, 0], radius: 50, weight: 1 }]), /no weights/);
 });
 
+test('a shape key reshapes the evaluated mesh by its weight', () => {
+    const document = crate();
+    const top = document.vertices(0).filter((vertex) => vertex.position[1] > 0);
+    assert.equal(top.length, 4, 'the crate has four top corners');
+    const offsets = top.map((vertex) => ({ vertex: vertex.id, offset: [0, 40, 0] }));
+    const boundsOf = (doc) => doc.diagnose({ definition: 0 }).meshes[0].bounds;
+    const raised = document.edit([{ kind: 'morph-add', definition: 0, morph: { name: 'taller', weight: 1, offsets } }]).document;
+    assert.equal(raised.summary().previews[0].morphs, 1);
+    assert.equal(boundsOf(raised).max[1], 90, 'weight one lifts the top by 40 mm');
+    const half = raised.edit([{ kind: 'morph-weight', definition: 0, name: 'taller', weight: 0.5 }]).document;
+    assert.equal(boundsOf(half).max[1], 70, 'half the weight is half the lift');
+    const removed = half.edit([{ kind: 'morph-remove', definition: 0, name: 'taller' }]).document;
+    assert.equal(boundsOf(removed).max[1], 50, 'removing the key restores the cage');
+    assert.throws(() => raised.edit([{ kind: 'morph-add', definition: 0, morph: { name: 'taller', offsets: [] } }]), /already has a morph/);
+});
+
 test('a checker pass follows the unwrapped atlas', () => {
     const empty = createDocument();
     const { document } = empty.edit([
