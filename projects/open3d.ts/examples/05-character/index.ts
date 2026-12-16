@@ -312,6 +312,22 @@ for (const [name, document] of mouths) {
         wrote.push(file);
     }
 }
+// The mouth also leaves the document: the GLB writes the jaw as a glTF morph
+// target over a neutral cage, so a consumer can open it without any editor state.
+const glb = opened.exportGlb({ generator: 'open3d-character-blockout' });
+const glbPath = resolve(out, 'character-blockout.glb');
+writeFileSync(glbPath, glb);
+assert.equal(String.fromCharCode(...glb.subarray(0, 4)), 'glTF', 'the export is a binary glTF');
+const glbView = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
+const glbHeader = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + glbView.getUint32(12, true)))) as {
+    nodes: unknown[];
+    meshes: { weights?: number[]; primitives: { targets?: unknown[] }[] }[];
+};
+assert.equal(glbHeader.nodes.length, 43, 'every visible placement is a node');
+const keyedMeshes = glbHeader.meshes.filter((mesh) => mesh.primitives.some((primitive) => primitive.targets));
+assert.equal(keyedMeshes.length, 1, 'one mesh carries the jaw key');
+assert.deepEqual(keyedMeshes[0]?.weights, [1], 'the key is written at the weight the document holds');
+wrote.push(glbPath);
 // D4 on the clock: a twenty-four frame wave, keyed once and sampled per frame.
 // The clip is data, so a strip of poses costs one sample each and no second
 // evaluation path; the document keeps its revision and the pose stays a render
@@ -391,4 +407,4 @@ project.close();
 
 console.log(JSON.stringify({ path, native: build(), objects: base.summary.counts.visibleObjects,
     revision: base.summary.revision, worldBoundsMm: base.summary.worldBounds,
-    wingSpanMm: [span(base.summary), span(wide.summary)], roundTrip: true, renders: wrote }, null, 2));
+    wingSpanMm: [span(base.summary), span(wide.summary)], roundTrip: true, glb: glbPath, glbBytes: glb.length, renders: wrote }, null, 2));

@@ -53,6 +53,11 @@ cage comes back exactly when the weight is zero, and confirms no other part
 moves. Three head close-ups at one camera show the sweep: rest, forty percent and
 the whole turn, each in clay and in wire.
 
+The key also leaves the document: `out/character-blockout.glb` carries every
+visible placement as a node and the jaw as a glTF morph target over a neutral
+cage, with the authored weight beside it, so a consumer can open the mouth
+without the editor's state.
+
 The wave is a clip, not a pose: `sampleClip` takes the same skeleton plus keyed
 turns on the right upper arm, the right forearm and the spine, and answers the
 rotations at one frame, which the check feeds straight into a render. Frame zero
