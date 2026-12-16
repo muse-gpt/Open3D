@@ -10,7 +10,8 @@ use serde_json::Value;
 
 /// Runs a batch and returns the new document text plus the per-command results.
 fn run(document: &str, commands: &str) -> (String, Value) {
-    let envelope: Value = serde_json::from_str(&apply(document, commands).expect("the batch applies")).expect("json");
+    let envelope: Value =
+        serde_json::from_str(&apply(document, commands, None).expect("the batch applies")).expect("json");
     (envelope["document"].to_string(), envelope["results"].clone())
 }
 
@@ -170,8 +171,25 @@ fn ids_keep_growing_after_a_save_and_reload() {
 #[test]
 fn a_refused_command_names_the_command_index() {
     let document = boxed();
-    let error = apply(&document, r#"[{"kind":"extrude","definition":0,"point":[0,900,0],"distance":5}]"#).expect_err("no such face");
+    let error = apply(&document, r#"[{"kind":"extrude","definition":0,"point":[0,900,0],"distance":5}]"#, None).expect_err("no such face");
     assert_eq!(error.code(), "invalid_input");
     assert!(error.message.contains("900"), "{}", error.message);
     assert!(error.context().iter().any(|(key, _)| *key == "command"), "{:?}", error.context());
+}
+
+#[test]
+fn an_edit_based_on_an_old_revision_is_refused_whole() {
+    let document = boxed();
+    let revision = serde_json::from_str::<Value>(&document).expect("json")["revision"].as_u64().expect("revision");
+    assert_eq!(revision, 1, "the box batch already moved the revision");
+    let error = apply(&document, r#"[{"kind":"add-boxy","name":"lid","size":[10,10,10]}]"#, Some(0)).expect_err("stale base");
+    assert_eq!(error.code(), "stale_revision");
+    assert!(error.message.contains("revision 1"), "the message names the current revision: {}", error.message);
+
+    let accepted: Value =
+        serde_json::from_str(&apply(&document, r#"[{"kind":"add-boxy","name":"lid","size":[10,10,10]}]"#, Some(1)).expect("current base"))
+            .expect("json");
+    assert_eq!(accepted["revision"].as_u64(), Some(2), "an accepted batch moves the revision once");
+    assert_eq!(accepted["document"]["revision"].as_u64(), Some(2), "the document carries the revision it was saved at");
+    assert_eq!(counts(&accepted["document"].to_string())["definitions"].as_u64(), Some(2));
 }

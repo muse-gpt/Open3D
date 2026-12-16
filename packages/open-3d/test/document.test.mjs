@@ -123,3 +123,28 @@ test('a saved document re-opens and keeps growing ids', () => {
     assert.equal(results[0].definition, 1, 'a re-opened document never reuses an id');
     assert.equal(grown.summary().counts.faces, 12);
 });
+
+test('every accepted batch moves the revision once', () => {
+    const empty = createDocument();
+    assert.equal(empty.revision, 0, 'a fresh document has not been edited yet');
+    const one = empty.edit([{ kind: 'add-boxy', name: 'crate', size: [10, 10, 10] }]);
+    assert.equal(one.document.revision, 1);
+    assert.equal(one.document.summary().revision, 1, 'the saved revision is the one the batch produced');
+    const two = one.document.edit([{ kind: 'place', name: 'a', definition: 0 }]);
+    assert.equal(two.document.revision, 2);
+    assert.equal(ModelDocument.open(two.document.text).revision, 2, 're-opening keeps the revision');
+});
+
+test('an edit based on an old revision is refused as stale', () => {
+    const document = crate();
+    assert.equal(document.revision, 1);
+    assert.throws(
+        () => document.edit([{ kind: 'add-boxy', name: 'lid', size: [10, 10, 10] }], { base: 0 }),
+        /stale_revision/,
+        'a base the document has moved past is refused',
+    );
+    assert.equal(document.summary().counts.definitions, 1, 'the refused batch changed nothing');
+    const { document: accepted } = document.edit([{ kind: 'add-boxy', name: 'lid', size: [10, 10, 10] }], { base: 1 });
+    assert.equal(accepted.revision, 2);
+    assert.equal(accepted.summary().counts.definitions, 2);
+});

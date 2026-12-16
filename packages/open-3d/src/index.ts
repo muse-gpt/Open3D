@@ -26,6 +26,7 @@ export type {
     DocumentCounts,
     DocumentObjectSummary,
     DocumentSummary,
+    EditOptions,
     ExportRequest,
     MaterialResult,
     MeshDiagnosis,

@@ -102,6 +102,8 @@ export interface DocumentObjectSummary {
 
 export interface DocumentSummary {
     readonly schema: string;
+    /** Revision the document was saved at. */
+    readonly revision: number;
     readonly counts: DocumentCounts;
     readonly previews: readonly MeshPreview[];
     readonly materials: readonly { readonly name: string; readonly color: string }[];
@@ -151,6 +153,17 @@ export interface Commit {
     readonly results: readonly CommandResult[];
 }
 
+/** Options of one atomic batch. */
+export interface EditOptions {
+    /**
+     * Revision the caller believes it is editing.
+     *
+     * The batch is refused as `stale_revision` when the document has moved on,
+     * so a host working from an outdated copy cannot overwrite unseen work.
+     */
+    readonly base?: number;
+}
+
 /**
  * One modelling document: shared definitions, placements and material slots.
  *
@@ -160,9 +173,12 @@ export interface Commit {
 export class ModelDocument {
     /** Canonical JSON text of the document. */
     readonly text: string;
+    /** Revision the document was saved at; every accepted batch moves it once. */
+    readonly revision: number;
 
     private constructor(text: string) {
         this.text = text;
+        this.revision = readRevision(text);
     }
 
     /** A fresh document: one neutral material, no geometry. */
@@ -181,13 +197,15 @@ export class ModelDocument {
      *
      * A failing command throws and leaves this document untouched, so a host
      * can keep the previous revision. Ids of anything created are in the
-     * results, in command order.
+     * results, in command order. Passing `base` makes the batch conditional on
+     * the revision the caller read.
      */
-    edit(commands: readonly Command[]): Commit {
-        const envelope = JSON.parse(native.docApply(this.text, JSON.stringify(commands))) as {
-            document: unknown;
-            results: CommandResult[];
-        };
+    edit(commands: readonly Command[], options: EditOptions = {}): Commit {
+        const batch = JSON.stringify(commands);
+        // The binding reads exactly the arguments it was given, so a batch
+        // without a base is sent as a two-argument call instead of `undefined`.
+        const text = options.base === undefined ? native.docApply(this.text, batch) : native.docApply(this.text, batch, JSON.stringify({ base: options.base }));
+        const envelope = JSON.parse(text) as { document: unknown; results: CommandResult[] };
         return { document: new ModelDocument(JSON.stringify(envelope.document)), results: envelope.results };
     }
 
@@ -210,4 +228,10 @@ export class ModelDocument {
 /** A fresh document; the same value as {@link ModelDocument.create}. */
 export function createDocument(): ModelDocument {
     return ModelDocument.create();
+}
+
+/** Revision carried by a document text; a document written before revisions reads as zero. */
+function readRevision(text: string): number {
+    const revision = (JSON.parse(text) as { revision?: unknown }).revision;
+    return typeof revision === 'number' ? revision : 0;
 }

@@ -35,8 +35,8 @@ export interface NativeBinding {
     contractSurface(): ContractSurface;
     /** Canonical JSON text of a fresh document. */
     docNew(): string;
-    /** Applies a batch; answers `{ document, results }` as JSON text. */
-    docApply(document: string, commands: string): string;
+    /** Applies a batch; answers `{ document, results, revision }` as JSON text. */
+    docApply(document: string, commands: string, request?: string): string;
     /** Counts, ids and bounds as JSON text. */
     docSummary(document: string): string;
     /** Measured topology as JSON text; the request defaults to `{}`. */
