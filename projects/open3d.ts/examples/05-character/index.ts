@@ -347,8 +347,20 @@ const wave = {
         ] },
     ],
 };
-const turnsAt = (frame: number) => sampleClip({ joints: base.bones, clip: wave, frame });
-const sampled = new Map([0, 6, 12, 18, 24].map((frame) => [frame, turnsAt(frame)]));
+// A second clip moves one placement instead of a joint: the waist lifts twenty
+// millimetres at the top of the wave, which the export writes on the mesh node.
+const hop = {
+    name: 'hop',
+    length: 24,
+    loopMode: 'repeat' as const,
+    tracks: [],
+    objects: [{ object: 'waist', keys: [
+        { at: 0, offset: [0, 0, 0] as Vec3 },
+        { at: 12, offset: [0, 20, 0] as Vec3 },
+        { at: 24, offset: [0, 0, 0] as Vec3 },
+    ] }],
+};
+const turnsAt = (frame: number) => sampleClip({ joints: base.bones, clip: wave, frame });const sampled = new Map([0, 6, 12, 18, 24].map((frame) => [frame, turnsAt(frame)]));
 assert.deepEqual(sampled.get(0)?.rotations, [], 'frame zero is the rest pose, so only keyed joints are reported');
 assert.deepEqual(sampled.get(24)?.rotations, [], 'a loop ends where it began');
 const handTip = (rotations: readonly { joint: string; axis: Vec3; degrees: number }[]) => {
@@ -414,12 +426,17 @@ const mapped = atlas.document
     .edit([{ kind: 'texture-assign', slot: 0, texture: 0 }])
     .document;
 assert.equal(mapped.summary().counts.textures, 1, 'the document holds the baked map');
-// The wave is stored in the document instead of being passed beside it, so the
-// export names the clip and the saved asset remembers how to move.
-const scheduled = mapped.edit([{ kind: 'clip-add', clip: wave }]).document;
-assert.equal(scheduled.summary().counts.clips, 1, 'the document holds the wave');
-assert.deepEqual(scheduled.summary().clips, ['wave']);
-const glb = scheduled.exportGlb({ generator: 'open3d-character-blockout', fps: 24, clips: ['wave'] });
+// The wave and the hop are stored in the document instead of being passed
+// beside it, so the export names the clips and the saved asset remembers how to
+// move.
+const scheduled = mapped
+    .edit([
+        { kind: 'clip-add', clip: wave },
+        { kind: 'clip-add', clip: hop },
+    ]).document;
+assert.equal(scheduled.summary().counts.clips, 2, 'the document holds both clips');
+assert.deepEqual(scheduled.summary().clips, ['wave', 'hop']);
+const glb = scheduled.exportGlb({ generator: 'open3d-character-blockout', fps: 24, clips: ['wave', 'hop'] });
 const glbPath = resolve(out, 'character-blockout.glb');
 writeFileSync(glbPath, glb);
 assert.equal(String.fromCharCode(...glb.subarray(0, 4)), 'glTF', 'the export is a binary glTF');
@@ -444,6 +461,10 @@ assert.ok(baked, 'the wave is in the file');
 assert.equal(baked.channels.length, 3, 'one channel per keyed joint');
 assert.ok(baked.channels.every((channel) => channel.target.path === 'rotation'), 'a joint channel turns a node');
 assert.ok(baked.samplers.every((sampler) => sampler.interpolation === 'LINEAR'), 'the easing is baked into samples');
+const hopped = glbHeader.animations?.[1];
+assert.ok(hopped, 'the hop is in the file');
+assert.equal(hopped.name, 'hop');
+assert.deepEqual(hopped.channels.map((channel) => channel.target.path), ['translation'], 'a placement channel moves a mesh node');
 assert.equal(glbHeader.images?.length, 1, 'the baked map is embedded once');
 assert.equal(glbHeader.images?.[0].mimeType, 'image/png', 'and it is a PNG');
 assert.equal(glbHeader.materials[0]?.pbrMetallicRoughness.baseColorTexture?.index, 0, 'the default slot points at it');

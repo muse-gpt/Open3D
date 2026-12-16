@@ -81,6 +81,8 @@ export type {
     JointRotation,
     JointTrack,
     MorphTrack,
+    ObjectKey,
+    ObjectTrack,
     PoseOptions,
     PoseResult,
     PosedJoint,

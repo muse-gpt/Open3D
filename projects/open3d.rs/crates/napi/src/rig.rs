@@ -293,6 +293,14 @@ pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>)
         }
         translations.push(media_gltf::GlbTranslation { joint: track.joint.clone(), keys });
     }
+    let mut objects = Vec::with_capacity(clip.objects.len());
+    for track in &clip.objects {
+        let mut keys = Vec::with_capacity(track.keys.len());
+        for key in &track.keys {
+            keys.push(Key { at: key.at, value: key.offset, ease: key.ease, curve: key.curve });
+        }
+        objects.push(media_gltf::GlbObjectTranslation { object: track.object.clone(), keys });
+    }
     let mut morphs = Vec::with_capacity(clip.morphs.len());
     for track in &clip.morphs {
         let mut keys = Vec::with_capacity(track.keys.len());
@@ -301,7 +309,15 @@ pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>)
         }
         morphs.push(media_gltf::GlbMorphTrack { definition: track.definition, morph: track.morph.clone(), keys });
     }
-    Ok(media_gltf::GlbAnimation { name: clip.name.clone(), length: clip.length, loop_mode: clip.loop_mode, tracks, translations, morphs })
+    Ok(media_gltf::GlbAnimation {
+        name: clip.name.clone(),
+        length: clip.length,
+        loop_mode: clip.loop_mode,
+        tracks,
+        translations,
+        objects,
+        morphs,
+    })
 }
 
 /// Samples a keyed clip at one frame and answers the turns it produced.
@@ -314,10 +330,10 @@ pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>)
 pub fn sample(request: &str) -> Result<String, Error> {
     let request: SampleRequest =
         serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
-    if !request.clip.translations.is_empty() || !request.clip.morphs.is_empty() {
-        // The answer is a pose, so a clip that also moves joints or shape keys
-        // would lose that part silently. It belongs in `exportGlb`.
-        return Err(Error::invalid_input("sample answers rotations only, so a clip with translations or morphs goes to the GLB export"));
+    if !request.clip.translations.is_empty() || !request.clip.objects.is_empty() || !request.clip.morphs.is_empty() {
+        // The answer is a pose, so a clip that also moves joints, placements or
+        // shape keys would lose that part silently. It belongs in `exportGlb`.
+        return Err(Error::invalid_input("sample answers rotations only, so a clip with translations, objects or morphs goes to the GLB export"));
     }
     let (skeleton, ids) = build(&request.joints)?;
     let mut clip = Clip::new(&request.clip.name, request.clip.length)?;
