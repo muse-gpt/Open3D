@@ -553,6 +553,45 @@ test('a clip moves a joint and a shape key through the GLB', () => {
     assert.throws(() => shaped.exportGlb({ animations: [{ ...clip, morphs: [{ definition: 0, morph: 'shut', keys: [{ at: 0, weight: 0 }] }] }] }), /unknown morph/);
 });
 
+test('a clip stored in the document exports by name', () => {
+    const document = crate();
+    const joints = [{ name: 'root', head: [0, 0, 0], tail: [0, 50, 0], up: [0, 0, 1] }];
+    const rigged = document.edit([{ kind: 'skeleton-set', joints }]).document;
+    const ids = rigged.vertices(0).map((vertex) => vertex.id);
+    const shaped = rigged
+        .edit([
+            { kind: 'set-weights', definition: 0, weights: ids.map((vertex) => ({ vertex, influences: [{ joint: 0, weight: 1 }] })) },
+            { kind: 'morph-add', definition: 0, morph: { name: 'puff', weight: 0, offsets: [{ vertex: ids[0], offset: [0, 10, 0] }] } },
+        ]).document;
+    const clip = {
+        name: 'nod',
+        length: 4,
+        loopMode: 'repeat',
+        window: { start: 12, len: 4, loopMode: 'repeat' },
+        tracks: [],
+        translations: [{ joint: 'root', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 4, offset: [0, 100, 0] }] }],
+        morphs: [{ definition: 0, morph: 'puff', keys: [{ at: 0, weight: 0 }, { at: 4, weight: 1 }] }],
+    };
+    const { document: stored, results } = shaped.edit([{ kind: 'clip-add', clip }]);
+    assert.equal(results[0].name, 'nod');
+    assert.equal(results[0].clips, 1, 'the answer reports the count');
+    assert.deepEqual(stored.summary().clips, ['nod'], 'the summary names the stored clip');
+    assert.equal(stored.summary().counts.clips, 1);
+    // The file names the stored clip instead of restating its keys.
+    const glb = stored.exportGlb({ fps: 24, clips: ['nod'] });
+    const json = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString('utf8'));
+    assert.deepEqual(
+        json.animations[0].channels.map((channel) => channel.target.path),
+        ['translation', 'weights'],
+        'a stored clip exports the same channels',
+    );
+    assert.throws(() => stored.exportGlb({ clips: ['swing'] }), /no clip `swing`/);
+    assert.throws(() => stored.edit([{ kind: 'clip-add', clip }]), /declared twice/);
+    const removed = stored.edit([{ kind: 'clip-remove', name: 'nod' }]).document;
+    assert.deepEqual(removed.summary().clips, [], 'a clip can leave the document');
+    assert.equal(removed.summary().counts.clips, 0);
+});
+
 test('an embedded texture reaches the GLB as an image', () => {
     const document = crate();
     const placed = document.edit([{ kind: 'place', name: 'crate', definition: 0 }]).document;

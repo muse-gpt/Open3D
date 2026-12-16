@@ -414,7 +414,12 @@ const mapped = atlas.document
     .edit([{ kind: 'texture-assign', slot: 0, texture: 0 }])
     .document;
 assert.equal(mapped.summary().counts.textures, 1, 'the document holds the baked map');
-const glb = mapped.exportGlb({ generator: 'open3d-character-blockout', fps: 24, animations: [wave] });
+// The wave is stored in the document instead of being passed beside it, so the
+// export names the clip and the saved asset remembers how to move.
+const scheduled = mapped.edit([{ kind: 'clip-add', clip: wave }]).document;
+assert.equal(scheduled.summary().counts.clips, 1, 'the document holds the wave');
+assert.deepEqual(scheduled.summary().clips, ['wave']);
+const glb = scheduled.exportGlb({ generator: 'open3d-character-blockout', fps: 24, clips: ['wave'] });
 const glbPath = resolve(out, 'character-blockout.glb');
 writeFileSync(glbPath, glb);
 assert.equal(String.fromCharCode(...glb.subarray(0, 4)), 'glTF', 'the export is a binary glTF');

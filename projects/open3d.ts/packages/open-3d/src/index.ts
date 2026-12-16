@@ -18,6 +18,8 @@ export { native } from './native.js';
 export type {
     BevelResult,
     Bounds,
+    ClipRemoveResult,
+    ClipResult,
     Command,
     CommandResult,
     Commit,
@@ -69,6 +71,7 @@ export type {
     ClipLoopMode,
     ClipSampleOptions,
     ClipSampleResult,
+    ClipWindow,
     DeformOptions,
     DeformResult,
     IkOptions,

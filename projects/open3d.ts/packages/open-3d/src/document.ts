@@ -234,6 +234,12 @@ export type Command =
           readonly usage?: TextureUsage;
       }
     | {
+          readonly kind: 'clip-add';
+          /** The clip, stored with joints by name and shape keys by definition. */
+          readonly clip: Clip;
+      }
+    | { readonly kind: 'clip-remove'; readonly name: string }
+    | {
           readonly kind: 'assign-material';
           readonly definition: number;
           readonly point: Vec3;
@@ -478,7 +484,23 @@ export type CommandResult =
     | ModifierResult
     | SkeletonResult
     | TextureResult
-    | TextureAssignResult;
+    | TextureAssignResult
+    | ClipResult
+    | ClipRemoveResult;
+
+/** One stored clip after it was added. */
+export interface ClipResult {
+    readonly name: string;
+    /** Clips in the document now. */
+    readonly clips: number;
+}
+
+/** One stored clip after it was removed. */
+export interface ClipRemoveResult {
+    readonly removed: string;
+    /** Clips in the document now. */
+    readonly clips: number;
+}
 
 /** One embedded texture after it was stored. */
 export interface TextureResult {
@@ -528,6 +550,8 @@ export interface DocumentCounts {
     readonly materials: number;
     /** Embedded textures; a material may point at one. */
     readonly textures: number;
+    /** Clips stored in the document. */
+    readonly clips: number;
     /** Joints of the document skeleton; zero when it has none. */
     readonly joints: number;
 }
@@ -554,6 +578,8 @@ export interface DocumentSummary {
         readonly normalTexture?: number | null;
         readonly metallicRoughnessTexture?: number | null;
     }[];
+    /** Names of the clips the document stores, in insertion order. */
+    readonly clips: readonly string[];
     readonly objects: readonly DocumentObjectSummary[];
     readonly worldBounds: Bounds;
 }
@@ -606,6 +632,8 @@ export interface GlbOptions {
     readonly fps?: number;
     /** Clips baked into the file; each one needs the document skeleton. */
     readonly animations?: readonly Clip[];
+    /** Names of clips stored in the document to bake as well. */
+    readonly clips?: readonly string[];
 }
 
 /** The outcome of one atomic batch. */
