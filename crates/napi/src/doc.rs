@@ -59,6 +59,18 @@ pub fn decode_base(request: &str) -> Result<Option<u32>, Error> {
     Ok(request.base)
 }
 
+/// Gives restored content a newer revision and returns the canonical text.
+///
+/// An undo or a redo swaps the body back but the result is a new state, so the
+/// revision moves forward instead of being reused. A revision that is not
+/// strictly newer is refused as `stale_revision`.
+pub fn stamp(document: &str, request: &str) -> Result<String, Error> {
+    let mut document = decode_document(document)?;
+    let request: StampRequest = decode_request(request)?;
+    document.stamp(request.revision)?;
+    document.to_json()
+}
+
 /// Ids, names, counts and world bounds a host panel can show without geometry.
 pub fn summary(document: &str) -> Result<String, Error> {
     let document = decode_document(document)?;
@@ -472,6 +484,13 @@ struct DiagnoseRequest {
 struct EditRequest {
     /// Revision the caller believes it is editing.
     base: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct StampRequest {
+    /// Revision the restored content claims.
+    revision: u32,
 }
 
 #[derive(Deserialize, Default)]

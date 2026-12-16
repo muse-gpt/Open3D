@@ -37,6 +37,8 @@ export type {
     Vec3,
 } from './document.js';
 export { ModelDocument, createDocument } from './document.js';
+export type { ChangeSet, ProjectCommit, Snapshot } from './project.js';
+export { Project } from './project.js';
 
 /** Version of the addon that answered, for host compatibility gates. */
 export function version(): string {

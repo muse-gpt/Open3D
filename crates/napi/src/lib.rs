@@ -100,6 +100,18 @@ fn doc_apply(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
+/// Gives restored content a newer revision and answers the canonical text.
+///
+/// An undo or a redo swaps the body back, but the result is a new state: the
+/// revision moves forward so a stale base is still refused afterwards.
+#[function(js_name = "docStamp")]
+fn doc_stamp(ctx: CallContext) -> Result<JsValue> {
+    let document = ctx.arg(0)?.as_string()?;
+    let request = optional_argument(&ctx, 1)?;
+    let text = doc::stamp(&document, &request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
 /// Ids, names, counts, previews and world bounds of a document.
 #[function(js_name = "docSummary")]
 fn doc_summary(ctx: CallContext) -> Result<JsValue> {
@@ -170,4 +182,4 @@ fn json_to_js(env: Env, value: &serde_json::Value) -> Result<JsValue> {
     }
 }
 
-register_module![version, build, contract_surface, doc_new, doc_apply, doc_summary, doc_diagnose, doc_export_obj];
+register_module![version, build, contract_surface, doc_new, doc_apply, doc_stamp, doc_summary, doc_diagnose, doc_export_obj];

@@ -37,6 +37,8 @@ export interface NativeBinding {
     docNew(): string;
     /** Applies a batch; answers `{ document, results, revision }` as JSON text. */
     docApply(document: string, commands: string, request?: string): string;
+    /** Gives restored content a newer revision; the request is `{ revision }`. */
+    docStamp(document: string, request: string): string;
     /** Counts, ids and bounds as JSON text. */
     docSummary(document: string): string;
     /** Measured topology as JSON text; the request defaults to `{}`. */
