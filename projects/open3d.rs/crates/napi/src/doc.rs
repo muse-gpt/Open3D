@@ -238,6 +238,37 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             let id = document.add_definition(&command.name, Mesh::boxy(command.size))?;
             Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
         }
+        "add-mesh" => {
+            let command: AddMesh = decode(command)?;
+            let mesh = Mesh::from_indexed(&command.positions, &command.faces)?;
+            let id = document.add_definition(&command.name, mesh)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        "loft" => {
+            let command: Loft = decode(command)?;
+            let mesh = Mesh::loft(&command.sections, command.closed_profile, command.cap_ends)?;
+            let id = document.add_definition(&command.name, mesh)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        "sweep" => {
+            let command: Sweep = decode(command)?;
+            let mesh = Mesh::sweep(&command.path, &command.profile, command.up, &command.scales, &command.twist, command.cap_ends)?;
+            let id = document.add_definition(&command.name, mesh)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        "bridge" => {
+            let command: Bridge = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let mut mesh = document
+                .definition_mesh(id)
+                .ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?
+                .clone();
+            let a: Vec<VertexId> = command.a.into_iter().map(VertexId).collect();
+            let b: Vec<VertexId> = command.b.into_iter().map(VertexId).collect();
+            let faces = mesh.bridge(&a, &b)?;
+            document.set_definition_mesh(id, mesh)?;
+            Ok(json!({ "definition": id.0, "faces": faces.len(), "preview": preview(document, id)? }))
+        }
         "place" => {
             let command: Place = decode(command)?;
             let transform = command.transform.affine()?;
@@ -380,6 +411,10 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
 fn members(kind: &str) -> Option<&'static [&'static str]> {
     Some(match kind {
         "add-boxy" => &["kind", "name", "size"],
+        "add-mesh" => &["kind", "name", "positions", "faces"],
+        "loft" => &["kind", "name", "sections", "closedProfile", "capEnds"],
+        "sweep" => &["kind", "name", "path", "profile", "up", "scales", "twist", "capEnds"],
+        "bridge" => &["kind", "definition", "a", "b"],
         "place" => &["kind", "name", "definition", "transform"],
         "transform-object" => &["kind", "object", "transform"],
         "show-object" => &["kind", "object", "visible"],
@@ -520,6 +555,70 @@ impl Trs {
 struct AddBoxy {
     name: String,
     size: Vec3,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddMesh {
+    name: String,
+    /// Local positions in millimetres.
+    positions: Vec<Vec3>,
+    /// Face loops as indexes into `positions`.
+    faces: Vec<Vec<u32>>,
+}
+
+fn capped() -> bool {
+    true
+}
+
+fn up_hint() -> Vec3 {
+    [0.0, 1.0, 0.0]
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Loft {
+    name: String,
+    /// Ordered rings, each with the same corner count and winding.
+    sections: Vec<Vec<Vec3>>,
+    /// A closed profile becomes a tube; an open one stays a sheet.
+    #[serde(default = "capped")]
+    closed_profile: bool,
+    /// Caps both ends of a closed profile.
+    #[serde(default = "capped")]
+    cap_ends: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Sweep {
+    name: String,
+    /// Path the profile travels along, in millimetres.
+    path: Vec<Vec3>,
+    /// Closed outline in profile space: x across, y up.
+    profile: Vec<[f32; 2]>,
+    /// Roll reference; it only has to stay off the path.
+    #[serde(default = "up_hint")]
+    up: Vec3,
+    /// One scale per path point; empty means all one.
+    #[serde(default)]
+    scales: Vec<f32>,
+    /// One twist per path point, in degrees; empty means all zero.
+    #[serde(default)]
+    twist: Vec<f32>,
+    /// Caps both ends of the swept tube.
+    #[serde(default = "capped")]
+    cap_ends: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Bridge {
+    definition: u32,
+    /// First ordered ring, by vertex id.
+    a: Vec<u32>,
+    /// Second ordered ring, same length and facing the first.
+    b: Vec<u32>,
 }
 
 #[derive(Deserialize)]
@@ -793,6 +892,30 @@ mod tests {
         let trs = Trs { scale: [-1.0, 1.0, 1.0], ..Trs::default() };
         let error = trs.affine().expect_err("negative scale");
         assert!(error.message.contains("mirroring"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_loft_arrives_closed_and_a_bridge_refuses_uneven_rings() {
+        let empty = new_document().expect("new");
+        let loft = r#"[{"kind":"loft","name":"trunk","sections":[
+            [[-10,0,-10],[-10,0,10],[10,0,10],[10,0,-10]],
+            [[-12,50,-12],[-12,50,12],[12,50,12],[12,50,-12]],
+            [[-8,100,-8],[-8,100,8],[8,100,8],[8,100,-8]]
+        ]}]"#;
+        let applied = apply(&empty, loft, None).expect("loft");
+        let envelope: Value = serde_json::from_str(&applied).expect("json");
+        assert_eq!(envelope["results"][0]["preview"]["faces"].as_u64(), Some(10), "eight bands and two caps");
+        let document = envelope["document"].to_string();
+        let report: Value = serde_json::from_str(&diagnose(&document, "{}").expect("diagnose")).expect("json");
+        assert_eq!(report["closed"].as_bool(), Some(true), "a capped loft is a closed body");
+        let error =
+            apply(&document, r#"[{"kind":"bridge","definition":0,"a":[0,1,2,3],"b":[4,5,6]}]"#, None).expect_err("uneven rings");
+        assert!(error.message.contains("same length"), "{}", error.message);
+        let sweep = r#"[{"kind":"sweep","name":"horn","path":[[0,0,0],[0,40,0],[0,80,0]],
+            "profile":[[-5,-5],[-5,5],[5,5],[5,-5]],"up":[0,0,1],"scales":[1,0.5,0.2]}]"#;
+        let envelope: Value = serde_json::from_str(&apply(&document, sweep, None).expect("sweep")).expect("json");
+        assert_eq!(envelope["results"][0]["preview"]["name"].as_str(), Some("horn"));
+        assert_eq!(envelope["results"][0]["preview"]["faces"].as_u64(), Some(10), "two bands of four and two caps");
     }
 
     #[test]
