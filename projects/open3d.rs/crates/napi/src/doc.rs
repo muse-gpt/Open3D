@@ -605,8 +605,8 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
         }
         "texture-assign" => {
             let command: TextureAssign = decode(command)?;
-            document.assign_texture(command.slot, command.texture)?;
-            Ok(json!({ "slot": command.slot, "texture": command.texture }))
+            document.assign_texture_usage(command.slot, command.texture, command.usage.into())?;
+            Ok(json!({ "slot": command.slot, "texture": command.texture, "usage": command.usage.as_str() }))
         }
         "assign-material" => {
             let command: AssignMaterial = decode(command)?;
@@ -724,7 +724,7 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "skeleton-set" => &["kind", "joints"],
         "skeleton-clear" => &["kind"],
         "texture-add" => &["kind", "name", "mediaType", "data"],
-        "texture-assign" => &["kind", "slot", "texture"],
+        "texture-assign" => &["kind", "slot", "texture", "usage"],
         "assign-material" => &["kind", "definition", "point", "slot", "tolerance"],
         "select-faces" => &["kind", "definition", "by"],
         "group-faces" => &["kind", "definition", "name", "by"],
@@ -1153,6 +1153,39 @@ struct TextureAdd {
     data: String,
 }
 
+/// Which map a `texture-assign` fills.
+#[derive(Deserialize, Clone, Copy, Debug, Default)]
+#[serde(rename_all = "kebab-case")]
+enum TextureUsageName {
+    /// Base colour, the default so an old command keeps its meaning.
+    #[default]
+    Base,
+    /// Tangent-space normal map.
+    Normal,
+    /// Metallic and roughness, which glTF reads from the blue and green channels.
+    MetallicRoughness,
+}
+
+impl TextureUsageName {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Base => "base",
+            Self::Normal => "normal",
+            Self::MetallicRoughness => "metallic-roughness",
+        }
+    }
+}
+
+impl From<TextureUsageName> for media_mesh::TextureUsage {
+    fn from(name: TextureUsageName) -> Self {
+        match name {
+            TextureUsageName::Base => Self::Base,
+            TextureUsageName::Normal => Self::Normal,
+            TextureUsageName::MetallicRoughness => Self::MetallicRoughness,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TextureAssign {
@@ -1160,6 +1193,9 @@ struct TextureAssign {
     /// Texture index, or `null` to go back to the plain colour.
     #[serde(default)]
     texture: Option<u16>,
+    /// Which map to fill: base colour when omitted.
+    #[serde(default)]
+    usage: TextureUsageName,
 }
 
 #[derive(Deserialize)]
@@ -1381,6 +1417,40 @@ mod tests {
         assert_eq!(header["images"].as_array().map(Vec::len), Some(1));
         assert_eq!(header["images"][0]["mimeType"], "image/png");
         assert_eq!(header["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"], json!(0));
+    }
+
+    #[test]
+    fn a_map_is_assigned_by_usage_and_written_where_gltf_keeps_it() {
+        let document = boxed();
+        let placed = apply(&document, r#"[{"kind":"place","name":"crate","definition":0}]"#, None).expect("place");
+        let png = |tag: u8| media_mesh::base64::encode(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', tag]);
+        let added = json!([
+            { "kind": "texture-add", "name": "clay", "data": png(1) },
+            { "kind": "texture-add", "name": "grain", "data": png(2) },
+        ])
+        .to_string();
+        let textured = apply(&placed, &added, None).expect("two textures");
+        let commands = r#"[
+            {"kind":"texture-assign","slot":0,"texture":0},
+            {"kind":"texture-assign","slot":0,"texture":1,"usage":"normal"}
+        ]"#;
+        let mapped = apply(&textured, commands, None).expect("two assignments");
+        let answer: Value = serde_json::from_str(&mapped).expect("json");
+        assert_eq!(answer["results"][0]["usage"], "base", "an omitted usage means base colour");
+        assert_eq!(answer["results"][1]["usage"], "normal");
+        let counts: Value = serde_json::from_str(&summary(&mapped).expect("a summary")).expect("json");
+        assert_eq!(counts["materials"][0]["texture"].as_u64(), Some(0));
+        assert_eq!(counts["materials"][0]["normalTexture"].as_u64(), Some(1));
+        // The normal map goes to the material root, the base map stays in `pbrMetallicRoughness`.
+        let glb: Value = serde_json::from_str(&export_glb(&mapped, "{}").expect("a glb")).expect("json");
+        let bytes = media_mesh::base64::decode(glb["glb"].as_str().expect("base64 bytes")).expect("the glb decodes");
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().expect("length")) as usize;
+        let header: Value = serde_json::from_slice(&bytes[20..20 + json_len]).expect("json chunk");
+        assert_eq!(header["materials"][0]["normalTexture"]["index"], json!(1));
+        assert_eq!(header["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"], json!(0));
+        let error =
+            apply(&mapped, r#"[{"kind":"texture-assign","slot":0,"texture":9,"usage":"metallic-roughness"}]"#, None).expect_err("no such texture");
+        assert!(error.message.contains("texture 9 does not exist"), "{}", error.message);
     }
 
     #[test]

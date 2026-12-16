@@ -532,6 +532,39 @@ test('an embedded texture reaches the GLB as an image', () => {
     assert.equal(cleared.summary().materials[0].texture, undefined, 'a slot can go back to its colour');
 });
 
+test('a material names a base, a normal and a metallic-roughness map', () => {
+    const document = crate();
+    const placed = document.edit([{ kind: 'place', name: 'crate', definition: 0 }]).document;
+    const png = (tag) => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, tag]);
+    const { document: textured } = placed.edit([
+        { kind: 'texture-add', name: 'clay', data: png(1).toString('base64') },
+        { kind: 'texture-add', name: 'grain', data: png(2).toString('base64') },
+        { kind: 'texture-add', name: 'sheen', data: png(3).toString('base64') },
+    ]);
+    const { document: mapped, results } = textured.edit([
+        { kind: 'texture-assign', slot: 0, texture: 0, usage: 'base' },
+        { kind: 'texture-assign', slot: 0, texture: 1, usage: 'normal' },
+        { kind: 'texture-assign', slot: 0, texture: 2, usage: 'metallic-roughness' },
+    ]);
+    assert.deepEqual(results.map((entry) => entry.usage), ['base', 'normal', 'metallic-roughness'], 'each answer names its map');
+    const slot = mapped.summary().materials[0];
+    assert.equal(slot.texture, 0);
+    assert.equal(slot.normalTexture, 1);
+    assert.equal(slot.metallicRoughnessTexture, 2);
+    // glTF keeps the normal map at the material root and the other two under `pbrMetallicRoughness`.
+    const glb = mapped.exportGlb();
+    const json = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString('utf8'));
+    assert.equal(json.images.length, 3, 'every embedded png is one image');
+    assert.equal(json.materials[0].normalTexture.index, 1);
+    assert.equal(json.materials[0].pbrMetallicRoughness.metallicRoughnessTexture.index, 2);
+    assert.equal(json.materials[0].pbrMetallicRoughness.baseColorTexture.index, 0);
+    // Clearing one map leaves the other two in place, and an omitted usage means base colour.
+    const cleared = mapped.edit([{ kind: 'texture-assign', slot: 0, texture: null, usage: 'normal' }]).document;
+    assert.equal(cleared.summary().materials[0].normalTexture, undefined);
+    assert.equal(cleared.summary().materials[0].metallicRoughnessTexture, 2);
+    assert.throws(() => mapped.edit([{ kind: 'texture-assign', slot: 0, texture: 7, usage: 'normal' }]), /texture 7 does not exist/);
+});
+
 test('a checker pass follows the unwrapped atlas', () => {
     const empty = createDocument();
     const { document } = empty.edit([

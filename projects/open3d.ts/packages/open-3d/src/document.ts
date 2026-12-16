@@ -230,6 +230,8 @@ export type Command =
           readonly slot: number;
           /** Texture index, or `null` to go back to the plain colour. */
           readonly texture: number | null;
+          /** Which map to fill; base colour when omitted. */
+          readonly usage?: TextureUsage;
       }
     | {
           readonly kind: 'assign-material';
@@ -487,10 +489,15 @@ export interface TextureResult {
     readonly bytes: number;
 }
 
+/** Which map a material slot fills with a texture. */
+export type TextureUsage = 'base' | 'normal' | 'metallic-roughness';
+
 /** Which texture a material slot points at now, or `null` for none. */
 export interface TextureAssignResult {
     readonly slot: number;
     readonly texture: number | null;
+    /** The map that changed, echoed so a batch can be read without its commands. */
+    readonly usage: TextureUsage;
 }
 
 /** The document skeleton after a change. */
@@ -539,8 +546,14 @@ export interface DocumentSummary {
     readonly revision: number;
     readonly counts: DocumentCounts;
     readonly previews: readonly MeshPreview[];
-    /** Materials; `texture` is absent when the slot has no map. */
-    readonly materials: readonly { readonly name: string; readonly color: string; readonly texture?: number | null }[];
+    /** Materials; a map is absent when the slot has no texture in that usage. */
+    readonly materials: readonly {
+        readonly name: string;
+        readonly color: string;
+        readonly texture?: number | null;
+        readonly normalTexture?: number | null;
+        readonly metallicRoughnessTexture?: number | null;
+    }[];
     readonly objects: readonly DocumentObjectSummary[];
     readonly worldBounds: Bounds;
 }
