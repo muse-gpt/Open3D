@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { build, deformSkin, poseSkeleton, Project, sampleClip, solveTwoBone, type DocumentSummary, type Vec3 } from '@wae/open-3d';
+import { build, deformSkin, poseSkeleton, Project, sampleClip, solveTwoBone, type DocumentSummary, type UnwrapResult, type Vec3 } from '@wae/open-3d';
 import { boneFor, buildBlockout, jawHinge, openJaw, type BlockoutOptions } from './character-blockout.model.ts';
 
 const distance = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -396,7 +396,19 @@ assert.equal(rigged.summary().revision, restSummary.revision, 'a sampled frame n
 // cage, the wave as a baked animation channel per keyed joint, and a baked clay
 // shot as the base-colour map that travels inside the file.
 const bake = rigged.render({ camera: headCamera, width: 64, height: 64, passes: ['clay'] }).png('clay');
-const mapped = opened
+// A map only reaches a picture where the definition carries an atlas, so the
+// head is unwrapped first. Every head part is a closed tube, and without authored
+// seams each one projects as a single island, so the report counts the overlap
+// instead of hiding it: a review is where that is allowed, a production asset
+// would cut seams first.
+const headParts = ['cranium', 'jaw', 'horn.L', 'horn.R'];
+const atlas = opened.edit(headParts.map((name) => ({ kind: 'unwrap' as const, definition: previewOf(name).definition, resolution: 256 })));
+for (const [index, result] of atlas.results.entries()) {
+    const report = result as UnwrapResult;
+    assert.equal(report.missing.length, 0, `${headParts[index]} unwraps every face`);
+    assert.ok(report.islands > 0 && report.faces > 0, `${headParts[index]} lands in the atlas`);
+}
+const mapped = atlas.document
     .edit([{ kind: 'texture-add', name: 'clay-bake', data: Buffer.from(bake).toString('base64') }])
     .document
     .edit([{ kind: 'texture-assign', slot: 0, texture: 0 }])
@@ -430,6 +442,18 @@ assert.ok(baked.samplers.every((sampler) => sampler.interpolation === 'LINEAR'),
 assert.equal(glbHeader.images?.length, 1, 'the baked map is embedded once');
 assert.equal(glbHeader.images?.[0].mimeType, 'image/png', 'and it is a PNG');
 assert.equal(glbHeader.materials[0]?.pbrMetallicRoughness.baseColorTexture?.index, 0, 'the default slot points at it');
+// The map is drawn, not just carried: the material pass samples the baked PNG
+// at each pixel's atlas uv, so the same revision paints two different pictures
+// before and after the assignment.
+const plainMap = opened.render({ camera: headCamera, width: 640, height: 640, passes: ['material'] });
+const texturedMap = mapped.render({ camera: headCamera, width: 640, height: 640, passes: ['material'] });
+assert.ok(texturedMap.coveredPixels > 0, 'the head is in frame for the material pass');
+assert.notDeepEqual(plainMap.png('material'), texturedMap.png('material'), 'the base-colour map reaches the picture');
+for (const [name, image] of [['head-material-colour', plainMap], ['head-material-textured', texturedMap]] as const) {
+    const file = resolve(out, `${name}.png`);
+    writeFileSync(file, image.png('material'));
+    wrote.push(file);
+}
 wrote.push(glbPath);
 project.close();
 
