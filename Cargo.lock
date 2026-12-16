@@ -184,7 +184,7 @@ version = "0.1.0"
 [[package]]
 name = "media-gltf"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=8ad1d62cc6ef444a7e31f51df1ec26ee1b96e6f1#8ad1d62cc6ef444a7e31f51df1ec26ee1b96e6f1"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f89337f3512b656ad7b076782dcec1695f40efeb#f89337f3512b656ad7b076782dcec1695f40efeb"
 dependencies = [
  "geometry",
  "media-mesh",

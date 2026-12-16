@@ -167,6 +167,18 @@ export type Command =
           readonly weights: readonly VertexWeights[];
       }
     | { readonly kind: 'clear-weights'; readonly definition: number }
+    | {
+          readonly kind: 'paint-weights';
+          readonly definition: number;
+          /** Joint whose weight the stroke writes. */
+          readonly joint: number;
+          /** Brush centre, in local millimetres. */
+          readonly point: Vec3;
+          /** Reach of the stroke, in millimetres. */
+          readonly radius: number;
+          /** Target weight at the centre, from 0 to 1. */
+          readonly weight: number;
+      }
     | { readonly kind: 'modifier-add'; readonly definition: number; readonly modifier: Modifier }
     | { readonly kind: 'modifier-remove'; readonly definition: number; readonly index: number }
     | { readonly kind: 'modifier-reorder'; readonly definition: number; readonly from: number; readonly to: number }
@@ -211,6 +223,8 @@ export interface DefinitionResult {
     readonly face?: number;
     /** Vertices the binding now covers, for a weight write. */
     readonly weighted?: number;
+    /** Vertices a brush stroke touched. */
+    readonly painted?: number;
 }
 
 /** A placement was created, moved or hidden. */
