@@ -230,6 +230,10 @@ for (const preview of previews.values()) {
     const weights = rigged.vertices(preview.definition).map((vertex) => ({ vertex: vertex.id, influences: [{ joint: bone, weight: 1 }] }));
     rigged = rigged.edit([{ kind: 'set-weights', definition: preview.definition, weights }]).document;
 }
+// The same joints become the document's skeleton, so every weight names a bone
+// instead of a bare index and the export can carry a skin.
+rigged = rigged.edit([{ kind: 'skeleton-set', joints: base.bones }]).document;
+assert.equal(rigged.summary().counts.joints, base.bones.length, 'the document holds the whole rig');
 const raise = [{ joint: 'upper-arm.R', axis: [0, 0, 1] as Vec3, degrees: -35 }];
 const posedBones = poseSkeleton({ joints: base.bones, rotations: raise }).joints.map((joint) => ({ head: joint.head, tail: joint.tail }));
 const frontCamera = { eye: [0, eyeHeight, 5000] as Vec3, target: middle, projection: { kind: 'orthographic' as const, verticalSize: 2000 } };
@@ -320,13 +324,17 @@ writeFileSync(glbPath, glb);
 assert.equal(String.fromCharCode(...glb.subarray(0, 4)), 'glTF', 'the export is a binary glTF');
 const glbView = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
 const glbHeader = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + glbView.getUint32(12, true)))) as {
-    nodes: unknown[];
+    nodes: { skin?: number }[];
     meshes: { weights?: number[]; primitives: { targets?: unknown[] }[] }[];
+    skins?: { joints: number[] }[];
 };
-assert.equal(glbHeader.nodes.length, 43, 'every visible placement is a node');
+assert.equal(glbHeader.nodes.length, 43 + base.bones.length, 'one node per bone and per visible placement');
 const keyedMeshes = glbHeader.meshes.filter((mesh) => mesh.primitives.some((primitive) => primitive.targets));
 assert.equal(keyedMeshes.length, 1, 'one mesh carries the jaw key');
 assert.deepEqual(keyedMeshes[0]?.weights, [1], 'the key is written at the weight the document holds');
+assert.equal(glbHeader.skins?.length, 1, 'the document skeleton becomes one skin');
+assert.equal(glbHeader.skins?.[0].joints.length, base.bones.length, 'one joint node per bone');
+assert.equal(glbHeader.nodes.filter((node) => node.skin === 0).length, 43, 'every placement is drawn through the skin');
 wrote.push(glbPath);
 // D4 on the clock: a twenty-four frame wave, keyed once and sampled per frame.
 // The clip is data, so a strip of poses costs one sample each and no second

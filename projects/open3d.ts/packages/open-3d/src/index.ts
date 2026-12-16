@@ -47,6 +47,7 @@ export type {
     RenderShade,
     SeamResult,
     SelectionResult,
+    SkeletonResult,
     Trs,
     UnwrapResult,
     UvSample,

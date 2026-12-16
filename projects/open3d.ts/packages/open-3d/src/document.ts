@@ -8,7 +8,7 @@
  * `translation · pivot · rotation · scale · -pivot`.
  */
 import { native } from './native.js';
-import type { SkeletonDeclaration } from './rig.js';
+import type { JointDeclaration, SkeletonDeclaration } from './rig.js';
 
 /** A three-component vector; millimetres wherever it names a position. */
 export type Vec3 = readonly [number, number, number];
@@ -211,6 +211,12 @@ export type Command =
     | { readonly kind: 'mirror'; readonly definition: number; readonly axis: 'x' | 'y' | 'z'; readonly tolerance?: number }
     | { readonly kind: 'weld'; readonly definition: number; readonly tolerance: number }
     | { readonly kind: 'add-material'; readonly name: string; readonly color: string }
+    | {
+          readonly kind: 'skeleton-set';
+          /** Joint records in numbered order; parents are named, not numbered. */
+          readonly joints: readonly JointDeclaration[];
+      }
+    | { readonly kind: 'skeleton-clear' }
     | {
           readonly kind: 'assign-material';
           readonly definition: number;
@@ -453,7 +459,16 @@ export type CommandResult =
     | SeamResult
     | UvWriteResult
     | UnwrapResult
-    | ModifierResult;
+    | ModifierResult
+    | SkeletonResult;
+
+/** The document skeleton after a change. */
+export interface SkeletonResult {
+    /** Joints in the skeleton now. */
+    readonly joints: number;
+    /** Author-facing records in numbered order; a clear answers none. */
+    readonly records?: readonly JointDeclaration[];
+}
 
 /** A selection answered with the faces it names, in ascending id order. */
 export interface SelectionResult {
@@ -473,6 +488,8 @@ export interface DocumentCounts {
     readonly vertices: number;
     readonly faces: number;
     readonly materials: number;
+    /** Joints of the document skeleton; zero when it has none. */
+    readonly joints: number;
 }
 
 export interface DocumentObjectSummary {

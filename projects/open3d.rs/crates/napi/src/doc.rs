@@ -17,7 +17,7 @@ use media_mesh::{
     Axis, DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, Modifier, Morph, ObjectId,
     ObjOptions, UnwrapOptions, VertexId, WeightedVertex, to_obj_with,
 };
-use media_rig::{Influence, JointId, Skin};
+use media_rig::{Influence, JointId, JointRecord, Skin};
 use media_types::Error;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -99,6 +99,7 @@ pub fn summary(document: &str) -> Result<String, Error> {
             "vertices": counts.vertices,
             "faces": counts.faces,
             "materials": counts.materials,
+            "joints": document.skeleton().map_or(0, media_rig::Skeleton::len),
         },
         "previews": document.previews(),
         "materials": document.materials(),
@@ -574,6 +575,16 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             let slot = document.add_material(&command.name, &command.color)?;
             Ok(json!({ "slot": slot, "name": command.name, "color": command.color }))
         }
+        "skeleton-set" => {
+            let command: SkeletonSet = decode(command)?;
+            document.set_skeleton(&command.joints)?;
+            let joints = document.skeleton().map_or(0, media_rig::Skeleton::len);
+            Ok(json!({ "joints": joints, "records": document.skeleton_records() }))
+        }
+        "skeleton-clear" => {
+            document.clear_skeleton()?;
+            Ok(json!({ "joints": 0 }))
+        }
         "assign-material" => {
             let command: AssignMaterial = decode(command)?;
             let (mesh, face) = face_of(document, command.definition, command.point, command.tolerance)?;
@@ -687,6 +698,8 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "mirror" => &["kind", "definition", "axis", "tolerance"],
         "weld" => &["kind", "definition", "tolerance"],
         "add-material" => &["kind", "name", "color"],
+        "skeleton-set" => &["kind", "joints"],
+        "skeleton-clear" => &["kind"],
         "assign-material" => &["kind", "definition", "point", "slot", "tolerance"],
         "select-faces" => &["kind", "definition", "by"],
         "group-faces" => &["kind", "definition", "name", "by"],
@@ -1099,6 +1112,13 @@ struct AddMaterial {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SkeletonSet {
+    /// Joint records: parents by name, in the order they are numbered.
+    joints: Vec<JointRecord>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AssignMaterial {
     definition: u32,
     point: Vec3,
@@ -1240,6 +1260,44 @@ mod tests {
         let applied = apply(&empty, r#"[{"kind":"add-boxy","name":"crate","size":[100,100,100]}]"#, None).expect("add");
         let envelope: Value = serde_json::from_str(&applied).expect("envelope");
         envelope["document"].to_string()
+    }
+
+    #[test]
+    fn a_skeleton_arrives_through_the_protocol_and_bounds_the_weights() {
+        let document = boxed();
+        let placed = apply(&document, r#"[{"kind":"place","name":"crate","definition":0}]"#, None).expect("place");
+        let command = r#"[{"kind":"skeleton-set","joints":[{"name":"root","head":[0,0,0],"tail":[0,50,0],"up":[0,0,1]}]}]"#;
+        let bound = apply(&placed, command, None).expect("a skeleton");
+        let answer: Value = serde_json::from_str(&bound).expect("json");
+        assert_eq!(answer["results"][0]["joints"].as_u64(), Some(1));
+        assert_eq!(answer["results"][0]["records"][0]["name"].as_str(), Some("root"), "the records come back");
+        let counts: Value = serde_json::from_str(&summary(&bound).expect("a summary")).expect("json");
+        assert_eq!(counts["counts"]["joints"].as_u64(), Some(1));
+        // A binding that names a joint outside the skeleton is refused.
+        let vertices: Value = serde_json::from_str(&vertices(&bound, r#"{"definition":0}"#).expect("vertices")).expect("json");
+        let bad: Vec<Value> = vertices["vertices"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|vertex| json!({ "vertex": vertex["id"], "influences": [{ "joint": 3, "weight": 1.0 }] }))
+            .collect();
+        let weights = json!([{ "kind": "set-weights", "definition": 0, "weights": bad }]).to_string();
+        let error = apply(&bound, &weights, None).expect_err("joint three does not exist");
+        assert!(error.message.contains("joint 3 of 1"), "{}", error.message);
+        // The skeleton cannot be dropped while a binding still names it.
+        let good: Vec<Value> = vertices["vertices"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|vertex| json!({ "vertex": vertex["id"], "influences": [{ "joint": 0, "weight": 1.0 }] }))
+            .collect();
+        let weights = json!([{ "kind": "set-weights", "definition": 0, "weights": good }]).to_string();
+        let rigged = apply(&bound, &weights, None).expect("a binding");
+        let error = apply(&rigged, r#"[{"kind":"skeleton-clear"}]"#, None).expect_err("the weights still need names");
+        assert!(error.message.contains("still carries weights"), "{}", error.message);
+        let cleared = apply(&rigged, r#"[{"kind":"clear-weights","definition":0},{"kind":"skeleton-clear"}]"#, None).expect("both go");
+        let counts: Value = serde_json::from_str(&summary(&cleared).expect("a summary")).expect("json");
+        assert_eq!(counts["counts"]["joints"].as_u64(), Some(0));
     }
 
     #[test]

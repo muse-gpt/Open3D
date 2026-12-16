@@ -438,6 +438,39 @@ test('a shape key reaches the GLB as a morph target over a neutral base', () => 
     assert.equal(plainJson.meshes[0].primitives[0].targets, undefined, 'no deltas over a subdivided cage');
 });
 
+test('a document skeleton bounds the weights and reaches the GLB as a skin', () => {
+    const document = crate();
+    const placed = document.edit([{ kind: 'place', name: 'crate', definition: 0 }]).document;
+    const joints = [
+        { name: 'root', head: [0, 0, 0], tail: [0, 50, 0], up: [0, 0, 1] },
+        { name: 'top', parent: 'root', head: [0, 50, 0], tail: [0, 100, 0], up: [0, 0, 1] },
+    ];
+    const { document: rigged, results } = placed.edit([{ kind: 'skeleton-set', joints }]);
+    assert.equal(results[0].joints, 2);
+    assert.deepEqual(results[0].records.map((record) => record.name), ['root', 'top'], 'the records come back');
+    assert.equal(rigged.summary().counts.joints, 2);
+    // A binding that names a joint outside the skeleton is refused.
+    const ids = rigged.vertices(0).map((vertex) => vertex.id);
+    const outside = ids.map((vertex) => ({ vertex, influences: [{ joint: 7, weight: 1 }] }));
+    assert.throws(() => rigged.edit([{ kind: 'set-weights', definition: 0, weights: outside }]), /joint 7 of 2/);
+    const bound = rigged
+        .edit([{ kind: 'set-weights', definition: 0, weights: ids.map((id) => ({ vertex: id, influences: [{ joint: 1, weight: 1 }] })) }]).document;
+    // The skeleton cannot leave while the binding still names it.
+    assert.throws(() => bound.edit([{ kind: 'skeleton-clear' }]), /still carries weights/);
+    // In the file the same skeleton is a skin with inverse bind matrices.
+    const glb = bound.exportGlb();
+    const json = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString('utf8'));
+    assert.equal(json.skins.length, 1);
+    assert.deepEqual(json.skins[0].joints, [0, 1], 'one node per joint, in skeleton order');
+    assert.equal(json.skins[0].skeleton, 0, 'the root joint is the skeleton root');
+    const node = json.nodes.find((candidate) => candidate.mesh !== undefined);
+    assert.equal(node.skin, 0, 'the placed crate is drawn through the skin');
+    const attributes = json.meshes[0].primitives[0].attributes;
+    assert.ok(attributes.JOINTS_0 >= 0 && attributes.WEIGHTS_0 >= 0, 'the primitive carries the binding');
+    const clear = bound.edit([{ kind: 'clear-weights', definition: 0 }, { kind: 'skeleton-clear' }]).document;
+    assert.equal(clear.summary().counts.joints, 0);
+});
+
 test('a checker pass follows the unwrapped atlas', () => {
     const empty = createDocument();
     const { document } = empty.edit([
