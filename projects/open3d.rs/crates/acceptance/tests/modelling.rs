@@ -181,6 +181,35 @@ fn a_restored_document_claims_a_newer_revision_and_keeps_its_body() {
 }
 
 #[test]
+fn the_box_offers_its_six_sides_and_a_named_region_round_trips() {
+    let document = boxed();
+    // `+y` is the fifth face the box declares, and the only one facing up.
+    let (document, results) = run(&document, r#"[{"kind":"select-faces","definition":0,"by":{"kind":"group","name":"+y"}}]"#);
+    assert_eq!(results[0]["faces"][0].as_u64(), Some(4));
+    let summary: Value = serde_json::from_str(&summary(&document).expect("a summary")).expect("json");
+    assert_eq!(summary["previews"][0]["groups"].as_array().map(Vec::len), Some(6), "all six sides are named");
+
+    let (document, results) = run(&document, r#"[{"kind":"group-faces","definition":0,"name":"lid","by":{"kind":"ids","ids":[4]}}]"#);
+    assert_eq!(results[0]["name"].as_str(), Some("lid"));
+    assert!(
+        results[0]["preview"]["groups"].as_array().is_some_and(|groups| groups.iter().any(|name| name == "lid")),
+        "the preview lists the new region: {}",
+        results[0]["preview"]
+    );
+
+    let (document, results) = run(&document, r#"[{"kind":"select-faces","definition":0,"by":{"kind":"bounds","min":[-60,40,-60],"max":[60,60,60]}}]"#);
+    assert_eq!(results[0]["faces"][0].as_u64(), Some(4), "a box around the top picks the top side");
+    let (document, results) = run(&document, r#"[{"kind":"select-faces","definition":0,"by":{"kind":"group","name":"lid"}}]"#);
+    assert_eq!(results[0]["faces"][0].as_u64(), Some(4), "the named region still points at the same face");
+
+    let (document, results) = run(&document, r#"[{"kind":"ungroup-faces","definition":0,"name":"lid"}]"#);
+    assert_eq!(results[0]["removed"].as_bool(), Some(true));
+    let error = apply(&document, r#"[{"kind":"select-faces","definition":0,"by":{"kind":"group","name":"lid"}}]"#, None)
+        .expect_err("the name is gone");
+    assert!(error.message.contains("no face group"), "{}", error.message);
+}
+
+#[test]
 fn a_refused_command_names_the_command_index() {
     let document = boxed();
     let error = apply(&document, r#"[{"kind":"extrude","definition":0,"point":[0,900,0],"distance":5}]"#, None).expect_err("no such face");

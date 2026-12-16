@@ -36,7 +36,15 @@ export interface MeshPreview {
     readonly vertices: number;
     readonly faces: number;
     readonly bounds: Bounds;
+    /** Named face regions the host can offer as selections. */
+    readonly groups: readonly string[];
 }
+
+/** How a set of faces is named: explicit ids, a stored region, or a local box. */
+export type FaceSelection =
+    | { readonly kind: 'ids'; readonly ids: readonly number[] }
+    | { readonly kind: 'group'; readonly name: string }
+    | { readonly kind: 'bounds'; readonly min: Vec3; readonly max: Vec3 };
 
 /** One command of a batch. Anything else is refused by the core. */
 export type Command =
@@ -55,7 +63,10 @@ export type Command =
           readonly point: Vec3;
           readonly slot: number;
           readonly tolerance?: number;
-      };
+      }
+    | { readonly kind: 'select-faces'; readonly definition: number; readonly by: FaceSelection }
+    | { readonly kind: 'group-faces'; readonly definition: number; readonly name: string; readonly by: FaceSelection }
+    | { readonly kind: 'ungroup-faces'; readonly definition: number; readonly name: string };
 
 /** A definition was created or edited. */
 export interface DefinitionResult {
@@ -81,7 +92,18 @@ export interface MaterialResult {
     readonly face?: number;
 }
 
-export type CommandResult = DefinitionResult | ObjectResult | MaterialResult;
+export type CommandResult = DefinitionResult | ObjectResult | MaterialResult | SelectionResult;
+
+/** A selection answered with the faces it names, in ascending id order. */
+export interface SelectionResult {
+    readonly definition: number;
+    readonly faces: readonly number[];
+    /** Present when the command stored a named region. */
+    readonly name?: string;
+    readonly preview?: MeshPreview;
+    /** Present when the command removed a named region. */
+    readonly removed?: boolean;
+}
 
 export interface DocumentCounts {
     readonly definitions: number;

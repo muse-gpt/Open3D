@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use geometry::{Affine3, Mat3, Quat, Vec3};
-use media_mesh::{Axis, DOCUMENT_SCHEMA, DefinitionId, Mesh, MeshDocument, ObjectId, ObjOptions, VertexId, to_obj_with};
+use media_mesh::{Axis, DOCUMENT_SCHEMA, DefinitionId, FaceSelection, Mesh, MeshDocument, ObjectId, ObjOptions, VertexId, to_obj_with};
 use media_types::Error;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -250,6 +250,36 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.set_definition_mesh(id, edited)?;
             Ok(json!({ "definition": id.0, "face": face.0, "slot": command.slot }))
         }
+        "select-faces" => {
+            let command: SelectFaces = decode(command)?;
+            let mesh = mesh_of(document, DefinitionId(command.definition))?;
+            let faces = mesh.select_faces(&command.by)?;
+            Ok(json!({ "definition": command.definition, "faces": faces.iter().map(|face| face.0).collect::<Vec<_>>() }))
+        }
+        "group-faces" => {
+            let command: GroupFaces = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let mesh = mesh_of(document, id)?;
+            let faces = mesh.select_faces(&command.by)?;
+            let mut edited = mesh.clone();
+            edited.set_face_group(&command.name, &faces)?;
+            document.set_definition_mesh(id, edited)?;
+            Ok(json!({
+                "definition": id.0,
+                "name": command.name,
+                "faces": faces.iter().map(|face| face.0).collect::<Vec<_>>(),
+                "preview": preview(document, id)?,
+            }))
+        }
+        "ungroup-faces" => {
+            let command: UngroupFaces = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let mesh = mesh_of(document, id)?;
+            let mut edited = mesh.clone();
+            let removed = edited.remove_face_group(&command.name);
+            document.set_definition_mesh(id, edited)?;
+            Ok(json!({ "definition": id.0, "name": command.name, "removed": removed }))
+        }
         _ => Err(Error::invalid_input(format!("unknown command kind `{kind}`"))),
     }
 }
@@ -267,6 +297,9 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "weld" => &["kind", "definition", "tolerance"],
         "add-material" => &["kind", "name", "color"],
         "assign-material" => &["kind", "definition", "point", "slot", "tolerance"],
+        "select-faces" => &["kind", "definition", "by"],
+        "group-faces" => &["kind", "definition", "name", "by"],
+        "ungroup-faces" => &["kind", "definition", "name"],
         _ => return None,
     })
 }
@@ -470,6 +503,30 @@ struct AssignMaterial {
     slot: u16,
     #[serde(default)]
     tolerance: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectFaces {
+    definition: u32,
+    /// Face ids, a named group, or a local-space box.
+    by: FaceSelection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupFaces {
+    definition: u32,
+    name: String,
+    /// The region to store under `name`.
+    by: FaceSelection,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UngroupFaces {
+    definition: u32,
+    name: String,
 }
 
 #[derive(Deserialize, Default)]
