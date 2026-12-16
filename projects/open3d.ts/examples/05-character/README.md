@@ -8,8 +8,9 @@ tail roots are estimates. References stay outside the example.
 The trunk is lofted from three eight-corner sections per part, so the chest
 widens at the shoulders and the pelvis narrows into the waist. Each horn is one
 swept octagon that tapers to a point, and each wing membrane is an open loft
-with a real boundary, never a capped tube. Limbs, the tail and the head are
-still boxes.
+with a real boundary, never a capped tube. Limbs, the tail links, the neck, the
+cranium, the jaw and the feet are two-ring or three-ring tubes, so no part of
+the blockout is a box any more.
 
 On Windows x64 with Node 24, pnpm 10 and the Rust build prerequisites, start
 at the repository root:
@@ -23,7 +24,8 @@ at the repository root:
 The example uses the SDK package root and needs no resolver or native override.
 The check writes out/character-blockout.json and the four review views, and it
 verifies save/reopen, feet on the ground, adjustable wing span, independent
-chest and pelvis offsets, and that the trunk and horns close while the membrane
-keeps its boundary. buildBlockout accepts heightMm, wingReach, chestOffsetMm and
-pelvisOffsetMm. These parameters rebuild the model. There is no live rig,
-skinning, UV or material yet.
+chest and pelvis offsets, a wider chest ring that leaves every other part's
+world bounds untouched, and that the trunk and horns close while the membrane
+keeps its boundary. buildBlockout accepts heightMm, wingReach, chestOffsetMm,
+pelvisOffsetMm and chestSection. These parameters rebuild the model. There is
+no live rig, skinning, UV or material yet.

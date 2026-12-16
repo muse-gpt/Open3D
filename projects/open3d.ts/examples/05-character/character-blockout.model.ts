@@ -5,6 +5,8 @@ export interface BlockoutOptions {
     wingReach?: number;
     chestOffsetMm?: Vec3;
     pelvisOffsetMm?: Vec3;
+    /** Widens or narrows the middle chest ring; nothing else may move. */
+    chestSection?: number;
 }
 
 const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -56,8 +58,12 @@ interface Part {
 export function buildBlockout(options: BlockoutOptions = {}) {
     const height = options.heightMm ?? 1650;
     const reach = options.wingReach ?? 1;
+    const section = options.chestSection ?? 1;
     if (!Number.isFinite(height) || height <= 0 || !Number.isFinite(reach) || reach <= 0) {
         throw new RangeError('heightMm and wingReach must be positive and finite');
+    }
+    if (!Number.isFinite(section) || section <= 0) {
+        throw new RangeError('chestSection must be positive and finite');
     }
     const mm = (v: Vec3): Vec3 => [v[0] * height, v[1] * height, v[2] * height];
     const chest = add(mm([0, .75, 0]), options.chestOffsetMm ?? [0, 0, 0]);
@@ -66,16 +72,19 @@ export function buildBlockout(options: BlockoutOptions = {}) {
     const parts: Part[] = [];
     const connections: { part: string; joint: string; local: Vec3 }[] = [];
     const joint = (name: string, point: Vec3) => { joints[name] = point; };
-    const box = (name: string, center: Vec3, size: Vec3) => {
-        parts.push({ name, command: { kind: 'add-boxy', name, size: mm(size) }, transform: { translation: center } });
-    };
-    const segment = (name: string, from: string, to: string, width: number, depth = width) => {
+    /** A tube along a bone: two rings, the far one narrower by `taper`. */
+    const segment = (name: string, from: string, to: string, width: number, depth = width, taper = 0.88) => {
         const base = joints[from]!;
         const { length, rotation } = alongY(base, joints[to]!);
         const pivot: Vec3 = [0, -length / 2, 0];
+        const half = length / 2 + 1;
+        const sections = [
+            ring([0, -half, 0], width * height * 0.5, depth * height * 0.5),
+            ring([0, half, 0], width * height * 0.5 * taper, depth * height * 0.5 * taper),
+        ];
         parts.push({
             name,
-            command: { kind: 'add-boxy', name, size: [width * height, length + 2, depth * height] },
+            command: { kind: 'loft', name, sections, closedProfile: true, capEnds: true },
             transform: { translation: sub(base, pivot), rotation, pivot },
         });
         connections.push({ part: name, joint: from, local: pivot }, { part: name, joint: to, local: [0, length / 2, 0] });
@@ -121,7 +130,7 @@ export function buildBlockout(options: BlockoutOptions = {}) {
     // side view is a shape rather than two stacked cuboids.
     loft('chest', [
         ring(onChest([0, -.063, 0]), .070 * height, .048 * height),
-        ring(onChest([0, .005, 0]), .101 * height, .061 * height),
+        ring(onChest([0, .005, 0]), .101 * height * section, .061 * height * section),
         ring(onChest([0, .0775, 0]), .088 * height, .052 * height),
     ], chest);
     loft('pelvis', [
@@ -130,9 +139,17 @@ export function buildBlockout(options: BlockoutOptions = {}) {
         ring(onPelvis([0, .052, 0]), .072 * height, .048 * height),
     ], pelvis);
     loft('waist', [ring(waistLow, .066 * height, .046 * height), ring(waistHigh, .062 * height, .044 * height)], waistLow);
-    box('neck', onChest([0, .09, .011]), [.057, .076, .063]);
-    box('cranium', onChest([0, .184, .015]), [.122, .132, .128]);
-    box('jaw', onChest([0, .126, .039]), [.088, .062, .085]);
+    const neckBase = onChest([0, .052, .011]);
+    loft('neck', [ring(neckBase, .0305 * height, .0335 * height), ring(onChest([0, .128, .011]), .0265 * height, .0295 * height)], neckBase);
+    loft('cranium', [
+        ring(onChest([0, .118, .015]), .056 * height, .058 * height),
+        ring(onChest([0, .184, .015]), .061 * height, .064 * height),
+        ring(onChest([0, .250, .015]), .050 * height, .052 * height),
+    ], onChest([0, .184, .015]));
+    loft('jaw', [
+        ring(onChest([0, .095, .039]), .040 * height, .0405 * height),
+        ring(onChest([0, .157, .039]), .044 * height, .0425 * height),
+    ], onChest([0, .126, .039]));
     for (const [side, sign] of [['L', 1], ['R', -1]] as const) {
         const c = (x: number, y: number, z: number) => onChest([sign * x, y, z]);
         const h = (x: number, y: number, z: number) => onPelvis([sign * x, y, z]);
@@ -143,7 +160,11 @@ export function buildBlockout(options: BlockoutOptions = {}) {
         s('upper-arm', 'shoulder', 'elbow', .048); s('forearm', 'elbow', 'wrist', .036); s('hand', 'wrist', 'hand.tip', .033, .023);
         j('hip', h(.052, -.029, .004)); j('knee', h(.064, -.275, .032)); j('ankle', h(.078, -.495, -.001));
         s('thigh', 'hip', 'knee', .073, .08); s('shin', 'knee', 'ankle', .048, .055);
-        box('foot.' + side, h(.078, -.521, .035), [.051, .048, .106]);
+        const foot = h(.078, -.521, .035);
+        loft('foot.' + side, [
+            ring(add(foot, [0, -.024 * height, 0]), .0255 * height, .053 * height),
+            ring(add(foot, [0, .024 * height, 0]), .0255 * height, .053 * height),
+        ], foot);
         j('wing.root', c(.075, .032, -.055));
         j('wing.fold', c(.075 + .10 * reach, .013, -.119));
         j('wing.wrist', c(.075 + .132 * reach, .092, -.131));

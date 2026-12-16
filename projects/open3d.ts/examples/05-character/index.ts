@@ -45,6 +45,20 @@ near(bounds(pelvis.summary, 'tail.link1').min[2] - bounds(base.summary, 'tail.li
 const span = (s: DocumentSummary) => bounds(s, 'wing.ray1.L').max[0] - bounds(s, 'wing.ray1.R').min[0];
 assert.ok(span(wide.summary) > span(base.summary));
 
+// One section moves and only one part may notice: the middle chest ring widens,
+// every id stays the same and every other part keeps its exact world bounds.
+const bulge = sample({ chestSection: 1.2 });
+assert.deepEqual(bulge.joints, base.joints, 'a wider chest ring moves no joint');
+const signature = (s: DocumentSummary) => s.objects.map((object) => `${object.name}:${object.id}:${object.definition}`).join('|');
+assert.equal(signature(bulge.summary), signature(base.summary), 'the document keeps every part in place');
+for (const object of bulge.summary.objects) {
+    if (object.name === 'chest') continue;
+    const before = base.summary.objects.find((other) => other.name === object.name);
+    assert.deepEqual(object.worldBounds, before?.worldBounds, `${object.name} ignores the chest ring`);
+}
+const width = (s: DocumentSummary) => bounds(s, 'chest').max[0] - bounds(s, 'chest').min[0];
+assert.ok(width(bulge.summary) > width(base.summary), 'the chest ring widens the chest');
+
 // Review pictures: one revision, one orthographic scale, the same ground plane.
 // The first batch is a proportion study, so the clay pass is the deliverable and
 // the wire pass is the evidence behind it.
