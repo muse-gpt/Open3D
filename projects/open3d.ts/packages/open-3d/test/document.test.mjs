@@ -334,6 +334,26 @@ test('a definition binds weights to every vertex by stable id', () => {
     assert.equal(cleared.preview.weightedVertices, 0);
 });
 
+test('a posed render deforms a bound crate for the picture alone', () => {
+    const document = crate();
+    const placed = document.edit([{ kind: 'place', name: 'crate', definition: 0 }]).document;
+    const weights = placed
+        .vertices(0)
+        .map((vertex) => ({ vertex: vertex.id, influences: [{ joint: 0, weight: 1 }] }));
+    const bound = placed.edit([{ kind: 'set-weights', definition: 0, weights }]).document;
+    const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 2000 } };
+    const pose = {
+        joints: [{ name: 'spine', head: [0, 0, 0], tail: [0, 100, 0], up: [0, 0, 1] }],
+        rotations: [{ joint: 'spine', axis: [0, 0, 1], degrees: 30 }],
+    };
+    const rest = bound.render({ camera, width: 64, height: 64, passes: ['clay'] });
+    const posed = bound.render({ camera, width: 64, height: 64, passes: ['clay'], pose });
+    assert.notEqual(posed.png('clay').toString('hex'), rest.png('clay').toString('hex'), 'the pose reaches the pixels');
+    assert.equal(posed.revision, rest.revision, 'a picture is never an edit');
+    const again = bound.render({ camera, width: 64, height: 64, passes: ['clay'] });
+    assert.equal(again.png('clay').toString('hex'), rest.png('clay').toString('hex'), 'an unposed picture is repeatable');
+});
+
 test('a checker pass follows the unwrapped atlas', () => {
     const empty = createDocument();
     const { document } = empty.edit([

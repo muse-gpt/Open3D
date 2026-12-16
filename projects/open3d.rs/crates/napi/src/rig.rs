@@ -20,7 +20,7 @@ use crate::doc::Trs;
 /// One joint as a host declares it; parents are named, not numbered.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct JointDeclaration {
+pub(crate) struct JointDeclaration {
     name: String,
     #[serde(default)]
     parent: Option<String>,
@@ -54,7 +54,7 @@ struct RotationDeclaration {
 /// Joints plus the pose to solve.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SkeletonDeclaration {
+pub(crate) struct SkeletonDeclaration {
     joints: Vec<JointDeclaration>,
     #[serde(default)]
     rotations: Vec<RotationDeclaration>,
@@ -139,6 +139,18 @@ fn evaluate(declaration: &SkeletonDeclaration) -> Result<(Skeleton, Pose, BTreeM
         pose.rotate(id, turn)?;
     }
     Ok((skeleton, pose, ids))
+}
+
+/// Builds a skeleton and its pose, clamping hinged joints when asked.
+///
+/// A review picture uses this to deform skinned definitions without touching the
+/// document, so a pose can never rewrite the rest pose it was read from.
+pub(crate) fn posed(declaration: &SkeletonDeclaration, clamp: bool) -> Result<(Skeleton, Pose), Error> {
+    let (skeleton, mut pose, _) = evaluate(declaration)?;
+    if clamp {
+        pose.clamp(&skeleton);
+    }
+    Ok((skeleton, pose))
 }
 
 /// Poses a declared skeleton and answers its joints' heads and tails.

@@ -54,6 +54,48 @@ interface Part {
     readonly transform: { translation: Vec3; rotation?: Quaternion; pivot?: Vec3 };
 }
 
+/** The bones a side suffix applies to; the spine, neck, head and tail have none. */
+const SIDED_BONES = new Set(['upper-arm', 'forearm', 'hand', 'thigh', 'shin', 'wing-upper', 'wing-fore', 'wing-hand']);
+
+/** The parts one bone carries when a blockout is bound rigidly, one part per bone. */
+const CARRIED_BY: Record<string, string> = {
+    chest: 'spine',
+    pelvis: 'spine',
+    waist: 'spine',
+    neck: 'neck',
+    cranium: 'head',
+    jaw: 'head',
+    horn: 'head',
+    'upper-arm': 'upper-arm',
+    forearm: 'forearm',
+    hand: 'hand',
+    thigh: 'thigh',
+    shin: 'shin',
+    foot: 'shin',
+    'wing.upper': 'wing-upper',
+    'wing.fore': 'wing-fore',
+    'wing.membrane': 'wing-upper',
+    'wing.ray1': 'wing-hand',
+    'wing.ray2': 'wing-hand',
+    'wing.ray3': 'wing-hand',
+};
+
+/**
+ * Which bone carries a named part.
+ *
+ * A blockout binds one part to one bone with weight 1, so the mapping is the
+ * authoring statement of which limb a part belongs to, not a guess from
+ * geometry. Every name it answers must exist in `bones`.
+ */
+export function boneFor(part: string): string {
+    const side = part.endsWith('.L') || part.endsWith('.R') ? part.slice(-2) : '';
+    const stem = side ? part.slice(0, -2) : part;
+    if (stem.startsWith('tail.link')) return 'tail-' + stem.slice('tail.link'.length);
+    const bone = CARRIED_BY[stem];
+    if (!bone) throw new RangeError(`no bone carries the part \`${part}\``);
+    return SIDED_BONES.has(bone) ? bone + side : bone;
+}
+
 /** C0/C1 study in mm: +Y up, +Z forward, +X character left. */
 export function buildBlockout(options: BlockoutOptions = {}) {
     const height = options.heightMm ?? 1650;

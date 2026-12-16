@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { build, deformSkin, poseSkeleton, Project, solveTwoBone, type DocumentSummary, type Vec3 } from '@wae/open-3d';
-import { buildBlockout, type BlockoutOptions } from './character-blockout.model.ts';
+import { boneFor, buildBlockout, type BlockoutOptions } from './character-blockout.model.ts';
 
 const distance = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const close = (actual: number, expected: number, message: string, tolerance = 0.02) => {
@@ -204,6 +204,28 @@ for (const [name, eye, target, verticalSize] of views.slice(0, 4)) {
     });
     const file = resolve(out, `${name}-bones.png`);
     writeFileSync(file, image.png('bones'));
+    wrote.push(file);
+}
+// The rig on the same revision: every part bound rigidly to its bone, then the
+// right arm raised for one posed figure. Weights live in the document and the
+// pose lives in the render call, so the rest pose is always one call away.
+const boneIndex = new Map(base.bones.map((bone, index) => [bone.name, index]));
+let rigged = shape;
+for (const preview of previews.values()) {
+    const bone = boneIndex.get(boneFor(preview.name));
+    assert.ok(bone !== undefined, `a bone carries ${preview.name}`);
+    const weights = rigged.vertices(preview.definition).map((vertex) => ({ vertex: vertex.id, influences: [{ joint: bone, weight: 1 }] }));
+    rigged = rigged.edit([{ kind: 'set-weights', definition: preview.definition, weights }]).document;
+}
+const raise = [{ joint: 'upper-arm.R', axis: [0, 0, 1] as Vec3, degrees: -35 }];
+const posedBones = poseSkeleton({ joints: base.bones, rotations: raise }).joints.map((joint) => ({ head: joint.head, tail: joint.tail }));
+const frontCamera = { eye: [0, eyeHeight, 5000] as Vec3, target: middle, projection: { kind: 'orthographic' as const, verticalSize: 2000 } };
+const raised = rigged.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['clay', 'bones'], bones: posedBones, pose: { joints: base.bones, rotations: raise } });
+const restFront = rigged.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['clay'] });
+assert.notDeepEqual(raised.png('clay'), restFront.png('clay'), 'the raised arm reaches the picture');
+for (const pass of raised.passes()) {
+    const file = resolve(out, `front-posed-${pass}.png`);
+    writeFileSync(file, raised.png(pass));
     wrote.push(file);
 }
 project.close();

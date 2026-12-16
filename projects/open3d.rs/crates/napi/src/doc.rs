@@ -17,6 +17,7 @@ use media_mesh::{
     Axis, DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, Modifier, ObjectId,
     ObjOptions, UnwrapOptions, VertexId, WeightedVertex, to_obj_with,
 };
+use media_rig::{Influence, JointId, Skin};
 use media_types::Error;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -196,11 +197,18 @@ fn stage_mesh(document: &MeshDocument, id: DefinitionId, stage: Option<&str>) ->
 /// The answer is `{ width, height, coveredPixels, revision, images }` where
 /// `images` maps a pass name to base64 PNG. Depth is millimetres along the view
 /// axis, so a caller can check the picture with arithmetic instead of trusting
-/// the rasteriser; only visible placements contribute.
+/// the rasteriser; only visible placements contribute. A request may carry a
+/// pose: skinned cages are then deformed for the picture alone, and the document
+/// is never rewritten.
 pub fn render(document: &str, request: &str) -> Result<String, Error> {
     let document = decode_document(document)?;
     let request: RenderRequest = decode_request(request)?;
-    let review = media_viewport::review(&document, &request.camera, request.width, request.height, &request.options)?;
+    let posed = match &request.pose {
+        Some(pose) => Some(pose_document(&document, pose)?),
+        None => None,
+    };
+    let subject = posed.as_ref().unwrap_or(&document);
+    let review = media_viewport::review(subject, &request.camera, request.width, request.height, &request.options)?;
     let mut images = serde_json::Map::new();
     for pass in review.passes() {
         if let Some(png) = review.png(pass)? {
@@ -219,6 +227,66 @@ pub fn render(document: &str, request: &str) -> Result<String, Error> {
         "images": images,
     })
     .to_string())
+}
+
+/// A copy of the document with every visible placement baked and posed.
+///
+/// The pose is applied to the control cage, then the definition's modifier stack
+/// runs on the deformed cage, so a review is the same shape a host would export.
+/// The copy's object ids are its own, which is why a posed picture reviews the
+/// shape and not the document's identity.
+fn pose_document(document: &MeshDocument, request: &RenderPose) -> Result<MeshDocument, Error> {
+    let (skeleton, pose) = crate::rig::posed(&request.skeleton, request.clamp)?;
+    let world = skeleton.world(&pose)?;
+    let skin = Skin::bind(&skeleton, Affine3::IDENTITY)?;
+    let mut posed = MeshDocument::new();
+    for slot in document.materials().iter().skip(1) {
+        posed.add_material(&slot.name, &slot.color)?;
+    }
+    for object in document.objects() {
+        if !object.visible {
+            continue;
+        }
+        let definition = document
+            .definition(object.definition)
+            .ok_or_else(|| Error::invalid_input(format!("object {} names missing definition {}", object.id.0, object.definition.0)))?;
+        let mut cage = definition.mesh.clone();
+        let ids: Vec<VertexId> = cage.vertices().map(|vertex| vertex.id).collect();
+        let positions: Vec<Vec3> = cage.vertices().map(|vertex| object.transform.apply_point(vertex.position)).collect();
+        let moved = if definition.weights.is_empty() {
+            positions
+        }
+        else {
+            let mut by_vertex: BTreeMap<u32, Vec<Influence>> = BTreeMap::new();
+            for weighted in &definition.weights {
+                let mut influences = Vec::with_capacity(weighted.influences.len());
+                for influence in &weighted.influences {
+                    let joint = usize::try_from(influence.joint)
+                        .ok()
+                        .filter(|joint| *joint < skeleton.len())
+                        .ok_or_else(|| {
+                            Error::invalid_input(format!(
+                                "vertex {} names joint {} of {}",
+                                weighted.vertex.0,
+                                influence.joint,
+                                skeleton.len()
+                            ))
+                        })?;
+                    influences.push(Influence { joint: JointId(joint as u32), weight: influence.weight });
+                }
+                by_vertex.insert(weighted.vertex.0, influences);
+            }
+            let influences: Vec<Vec<Influence>> = ids.iter().map(|id| by_vertex.remove(&id.0).unwrap_or_default()).collect();
+            skin.deform(&positions, &influences, &world, &Affine3::IDENTITY)?
+        };
+        for (index, id) in ids.iter().enumerate() {
+            cage.set_position(*id, moved[index])?;
+        }
+        let evaluated = cage.evaluate(&definition.modifiers)?;
+        let temp = posed.add_definition(&object.name, evaluated)?;
+        posed.add_object(&object.name, temp, Affine3::IDENTITY)?;
+    }
+    Ok(posed)
 }
 
 /// Writes the visible scene as one binary glTF and answers `{ bytes, glb }`.
@@ -1074,9 +1142,27 @@ struct RenderRequest {
     width: u32,
     /// Frame height in pixels.
     height: u32,
+    /// Optional pose applied to skinned definitions for this picture only.
+    #[serde(default)]
+    pose: Option<RenderPose>,
     /// Passes, colours, line width and depth range, flattened into this object.
     #[serde(flatten)]
     options: media_viewport::ReviewOptions,
+}
+
+/// One review pose: a declared skeleton plus the rotations to apply.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderPose {
+    #[serde(flatten)]
+    skeleton: crate::rig::SkeletonDeclaration,
+    /// Clamp hinged joints to their range; defaults to true.
+    #[serde(default = "clamping")]
+    clamp: bool,
+}
+
+fn clamping() -> bool {
+    true
 }
 
 #[cfg(test)]
@@ -1333,5 +1419,35 @@ mod tests {
         let request = r#"{"camera":{"eye":[0,0,5000],"target":[0,0,0],"projection":{"kind":"perspective","verticalFovDegrees":40}},"width":32,"height":9000}"#;
         let error = render(&document, request).expect_err("the frame is too large");
         assert!(error.message.contains("frame"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_posed_render_deforms_the_crate_without_rewriting_it() {
+        // Bind every corner of the crate to one bone that runs through its middle.
+        let document = boxed();
+        let placed = apply(&document, r#"[{"kind":"place","name":"crate","definition":0}]"#, None).expect("place");
+        let vertices: Value = serde_json::from_str(&vertices(&placed, r#"{"definition":0}"#).expect("vertices")).expect("json");
+        let weights: Vec<Value> = vertices["vertices"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|vertex| json!({ "vertex": vertex["id"], "influences": [{ "joint": 0, "weight": 1.0 }] }))
+            .collect();
+        let bound = apply(&placed, &json!([{ "kind": "set-weights", "definition": 0, "weights": weights }]).to_string(), None).expect("weights");
+        let camera = r#""camera": {"eye": [0, 0, 5000], "target": [0, 0, 0], "projection": {"kind": "orthographic", "verticalSize": 2000}}"#;
+        let rest = format!(r#"{{{camera}, "width": 64, "height": 64, "passes": ["clay"]}}"#);
+        let posed = format!(
+            r#"{{{camera}, "width": 64, "height": 64, "passes": ["clay"],
+                "pose": {{"joints": [{{"name": "spine", "head": [0, 0, 0], "tail": [0, 100, 0], "up": [0, 0, 1]}}],
+                "rotations": [{{"joint": "spine", "axis": [0, 0, 1], "degrees": 30}}], "clamp": true}}}}"#
+        );
+        let rest_answer: Value = serde_json::from_str(&render(&bound, &rest).expect("a rest render")).expect("json");
+        let posed_answer: Value = serde_json::from_str(&render(&bound, &posed).expect("a posed render")).expect("json");
+        assert_ne!(rest_answer["images"]["clay"], posed_answer["images"]["clay"], "the pose changes the picture");
+        assert_eq!(posed_answer["revision"], rest_answer["revision"], "a picture is never an edit");
+        // A vertex outside the skeleton is refused instead of silently ignored.
+        let out_of_range = bound.replace("\"joint\":0", "\"joint\":7");
+        let error = render(&out_of_range, &posed).expect_err("joint 7 does not exist");
+        assert!(error.message.contains("joint 7 of 1"), "{}", error.message);
     }
 }

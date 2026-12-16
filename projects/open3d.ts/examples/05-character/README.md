@@ -36,5 +36,9 @@ head alone, each weighted sample vertex lands exactly where a rotation about tha
 bone puts it, and a two-bone solve reaches a target inside the arm's span without
 stretching either bone. The four orthogonal views are also rendered once more with
 the bones drawn through the body, so a bone that leaves its part is visible at a
-glance. The document itself holds meshes only, so there is no live deformation,
-UV or material yet.
+glance.
+
+Every part is then bound to the one bone that carries it (`boneFor` names that
+mapping), and the right arm is raised in a review picture. Weights live in the
+document, the pose lives in the render call, and the rest pose is one call away.
+The document itself holds no pose, so there is no animation, UV or material yet.
