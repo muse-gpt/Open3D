@@ -280,7 +280,7 @@ export interface RenderCamera {
 }
 
 /** One picture a render can produce. */
-export type RenderPass = 'clay' | 'wire' | 'normals' | 'depth' | 'objectId';
+export type RenderPass = 'clay' | 'wire' | 'normals' | 'depth' | 'objectId' | 'checker';
 
 /** Colours of the neutral clay pass; every member has a default. */
 export interface RenderShade {
