@@ -40,8 +40,12 @@ export type {
     RenderOptions,
     RenderPass,
     RenderShade,
+    SeamResult,
     SelectionResult,
     Trs,
+    UnwrapResult,
+    UvSample,
+    UvWriteResult,
     Vec3,
     WorldPointResult,
 } from './document.js';

@@ -38,6 +38,10 @@ export interface MeshPreview {
     readonly bounds: Bounds;
     /** Named face regions the host can offer as selections. */
     readonly groups: readonly string[];
+    /** Face corners that already carry a texture coordinate. */
+    readonly uvCorners: number;
+    /** Edges marked as seams. */
+    readonly seams: number;
 }
 
 /** How a set of faces is named: explicit ids, a stored region, or a local box. */
@@ -89,6 +93,28 @@ export type Command =
           /** Second ordered ring, same length and facing the first. */
           readonly b: readonly number[];
       }
+    | {
+          readonly kind: 'mark-seams';
+          readonly definition: number;
+          /** Explicit endpoint pairs. */
+          readonly edges?: readonly (readonly [number, number])[];
+          /** The boundary edges of a face region, so an outline needs no id list. */
+          readonly edgesOf?: FaceSelection;
+      }
+    | {
+          readonly kind: 'unwrap';
+          readonly definition: number;
+          /** Atlas padding in pixels at `resolution`. */
+          readonly padding?: number;
+          /** Resolution the padding and the overlap check are measured at. */
+          readonly resolution?: number;
+      }
+    | {
+          readonly kind: 'set-uvs';
+          readonly definition: number;
+          readonly samples: readonly UvSample[];
+      }
+    | { readonly kind: 'clear-uvs'; readonly definition: number }
     | { readonly kind: 'place'; readonly name: string; readonly definition: number; readonly transform?: Trs }
     | { readonly kind: 'transform-object'; readonly object: number; readonly transform: Trs }
     | { readonly kind: 'show-object'; readonly object: number; readonly visible: boolean }
@@ -157,6 +183,44 @@ export interface BevelResult {
 export interface WorldPointResult {
     readonly object: number;
     readonly point: Vec3;
+}
+
+/** One face corner's texture coordinate. */
+export interface UvSample {
+    readonly face: number;
+    readonly corner: number;
+    readonly uv: readonly [number, number];
+}
+
+/** Seams were added to a definition. */
+export interface SeamResult {
+    readonly definition: number;
+    readonly seams: number;
+    readonly preview: MeshPreview;
+}
+
+/** Texture coordinates were written to a definition. */
+export interface UvWriteResult {
+    readonly definition: number;
+    readonly corners: number;
+    readonly preview: MeshPreview;
+}
+
+/** What one unwrap produced, in the same terms the core reports. */
+export interface UnwrapResult {
+    readonly definition: number;
+    readonly islands: number;
+    readonly faces: number;
+    /** Faces left without a complete set of coordinates. */
+    readonly missing: readonly number[];
+    /** Corners outside the unit square. */
+    readonly outside: number;
+    /** Faces whose normal opposes the island's dominant direction. */
+    readonly flipped: readonly number[];
+    /** Atlas cells claimed by more than one face at `resolution`. */
+    readonly overlapCells: number;
+    readonly resolution: number;
+    readonly preview: MeshPreview;
 }
 
 /** How a camera projects: a parallel band or a pinhole angle. */
@@ -251,7 +315,16 @@ export class RenderImage {
     }
 }
 
-export type CommandResult = DefinitionResult | ObjectResult | MaterialResult | SelectionResult | BevelResult | WorldPointResult;
+export type CommandResult =
+    | DefinitionResult
+    | ObjectResult
+    | MaterialResult
+    | SelectionResult
+    | BevelResult
+    | WorldPointResult
+    | SeamResult
+    | UvWriteResult
+    | UnwrapResult;
 
 /** A selection answered with the faces it names, in ascending id order. */
 export interface SelectionResult {
