@@ -739,6 +739,26 @@ test('a material pass uses the slot colours', () => {
     );
 });
 
+test('a normal map and a metallic-roughness map reach the material pass', () => {
+    const camera = { eye: [3000, 3000, 3000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 300 } };
+    // The crate needs an atlas before a map can be sampled, and the pass needs a
+    // valid PNG: the untextured material pass is one.
+    const unwrapped = crate().edit([{ kind: 'unwrap', definition: 0, resolution: 64 }]).document;
+    const plain = unwrapped.render({ camera, width: 64, height: 64, passes: ['material'] }).png('material');
+    const data = Buffer.from(plain).toString('base64');
+    const mapped = ['normal', 'metallic-roughness'].map((usage) =>
+        unwrapped
+            .edit([{ kind: 'texture-add', name: usage, data }]).document
+            .edit([{ kind: 'texture-assign', slot: 0, texture: 0, usage }]).document,
+    );
+    for (const [index, usage] of ['normal', 'metallic-roughness'].entries()) {
+        const picture = mapped[index].render({ camera, width: 64, height: 64, passes: ['material'] }).png('material');
+        assert.notDeepEqual(Buffer.from(picture), Buffer.from(plain), `${usage} changes the shading`);
+        const slot = mapped[index].summary().materials[0];
+        assert.equal(usage === 'normal' ? slot.normalTexture : slot.metallicRoughnessTexture, 0, `${usage} is named by the slot`);
+    }
+});
+
 test('a bones pass draws a declared bone through the body', () => {
     const document = crate();
     const camera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 2000 } };
