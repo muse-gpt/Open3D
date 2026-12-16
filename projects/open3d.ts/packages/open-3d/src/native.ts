@@ -47,6 +47,12 @@ export interface NativeBinding {
     docExportObj(document: string, request?: string): string;
     /** Renders the document; answers `{ width, height, coveredPixels, images }` as JSON text. */
     docRender(document: string, request: string): string;
+    /** Poses a declared skeleton; answers `{ joints }` as JSON text. */
+    rigPose(request: string): string;
+    /** Deforms local positions under a declared pose; answers `{ positions }`. */
+    rigDeform(request: string): string;
+    /** Solves a two-bone chain; answers `{ elbow, effector, reached, residual }`. */
+    rigIk(request: string): string;
 }
 
 const PLATFORM_PACKAGE = '@wae/open-3d-win32-x64';
