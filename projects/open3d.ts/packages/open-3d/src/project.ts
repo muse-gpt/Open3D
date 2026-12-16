@@ -11,7 +11,7 @@
  * only, so a re-opened project starts with an empty undo branch.
  */
 import { ModelDocument } from './document.js';
-import type { Command, CommandResult, EditOptions } from './document.js';
+import type { Command, CommandResult, EditOptions, RenderImage, RenderOptions } from './document.js';
 import { native } from './native.js';
 
 /** What one accepted batch changed, by stable id. */
@@ -84,6 +84,11 @@ export class Project {
     current(): ModelDocument {
         this.ensureOpen();
         return this.document;
+    }
+
+    /** Renders the current revision; the project stays editable afterwards. */
+    render(options: RenderOptions): RenderImage {
+        return this.current().render(options);
     }
 
     /**

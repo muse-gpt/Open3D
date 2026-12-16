@@ -45,6 +45,8 @@ export interface NativeBinding {
     docDiagnose(document: string, request?: string): string;
     /** OBJ text of one definition or of the merged visible placements. */
     docExportObj(document: string, request?: string): string;
+    /** Renders the document; answers `{ width, height, coveredPixels, images }` as JSON text. */
+    docRender(document: string, request: string): string;
 }
 
 const PLATFORM_PACKAGE = '@wae/open-3d-win32-x64';

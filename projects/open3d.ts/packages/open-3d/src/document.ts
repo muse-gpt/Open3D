@@ -119,6 +119,98 @@ export interface WorldPointResult {
     readonly point: Vec3;
 }
 
+/** How a camera projects: a parallel band or a pinhole angle. */
+export type Projection =
+    | { readonly kind: 'orthographic'; readonly verticalSize: number }
+    | { readonly kind: 'perspective'; readonly verticalFovDegrees: number };
+
+/** Where a review camera stands, in millimetres. */
+export interface RenderCamera {
+    readonly eye: Vec3;
+    readonly target: Vec3;
+    /** Defaults to +Y; it only has to be non-parallel to the view. */
+    readonly up?: Vec3;
+    readonly projection: Projection;
+    /** Closest distance that still projects; defaults to 1 mm. */
+    readonly near?: number;
+    /** Farthest distance that still projects; defaults to 100 m. */
+    readonly far?: number;
+}
+
+/** One picture a render can produce. */
+export type RenderPass = 'clay' | 'wire' | 'normals' | 'depth' | 'objectId';
+
+/** Colours of the neutral clay pass; every member has a default. */
+export interface RenderShade {
+    readonly background?: Vec3;
+    readonly clay?: Vec3;
+    readonly light?: Vec3;
+    readonly ambient?: number;
+}
+
+/** One render request: a camera, a frame and the passes to produce. */
+export interface RenderOptions {
+    readonly camera: RenderCamera;
+    readonly width: number;
+    readonly height: number;
+    /** Defaults to the clay pass alone. */
+    readonly passes?: readonly RenderPass[];
+    readonly shade?: RenderShade;
+    /** Wire colour. */
+    readonly line?: Vec3;
+    /** Wire thickness in pixels, rounded and clamped to 1..=4. */
+    readonly lineWidth?: number;
+    /** Explicit depth range; the covered range is used when omitted. */
+    readonly depthRange?: readonly [number, number];
+}
+
+/** The wire answer of one render call, before the images are decoded. */
+export interface RenderAnswer {
+    readonly width: number;
+    readonly height: number;
+    readonly coveredPixels: number;
+    readonly revision: number;
+    readonly images: Readonly<Record<string, string>>;
+}
+
+/** The images one render produced; each pass is a PNG the host writes itself. */
+export class RenderImage {
+    readonly width: number;
+    readonly height: number;
+    /** Pixels geometry reached. */
+    readonly coveredPixels: number;
+    /** Revision the picture was drawn from. */
+    readonly revision: number;
+    private readonly images: Readonly<Record<string, string>>;
+
+    private constructor(answer: RenderAnswer) {
+        this.width = answer.width;
+        this.height = answer.height;
+        this.coveredPixels = answer.coveredPixels;
+        this.revision = answer.revision;
+        this.images = answer.images;
+    }
+
+    /** Decodes the answer of one render call. */
+    static from(text: string): RenderImage {
+        return new RenderImage(JSON.parse(text) as RenderAnswer);
+    }
+
+    /** Which passes this render carries, in the order the core reports them. */
+    passes(): RenderPass[] {
+        return Object.keys(this.images) as RenderPass[];
+    }
+
+    /** PNG bytes of one pass; a pass that was not requested throws. */
+    png(pass: RenderPass): Uint8Array {
+        const encoded = this.images[pass];
+        if (encoded === undefined) {
+            throw new Error(`invalid_input: the render has no ${pass} pass`);
+        }
+        return Buffer.from(encoded, 'base64');
+    }
+}
+
 export type CommandResult = DefinitionResult | ObjectResult | MaterialResult | SelectionResult | BevelResult | WorldPointResult;
 
 /** A selection answered with the faces it names, in ascending id order. */
@@ -271,6 +363,17 @@ export class ModelDocument {
     /** Static OBJ text of one definition, or of every visible placement merged. */
     exportObj(request: ExportRequest = {}): string {
         return native.docExportObj(this.text, JSON.stringify(request));
+    }
+
+    /**
+     * Renders this revision through one camera.
+     *
+     * Depth is millimetres along the view axis and only visible placements
+     * contribute, so a picture can be checked against the model instead of
+     * trusted as a screenshot. The caller writes the bytes wherever it wants.
+     */
+    render(options: RenderOptions): RenderImage {
+        return RenderImage.from(native.docRender(this.text, JSON.stringify(options)));
     }
 }
 

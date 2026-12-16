@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { build, Project, type DocumentSummary } from '@wae/open-3d';
+import { build, Project, type DocumentSummary, type Vec3 } from '@wae/open-3d';
 import { buildBlockout, type BlockoutOptions } from './character-blockout.model.ts';
 
 function sample(options: BlockoutOptions = {}) {
@@ -44,6 +44,37 @@ assert.deepEqual(bounds(chest.summary, 'tail.link1'), bounds(base.summary, 'tail
 near(bounds(pelvis.summary, 'tail.link1').min[2] - bounds(base.summary, 'tail.link1').min[2], 30);
 const span = (s: DocumentSummary) => bounds(s, 'wing.ray1.L').max[0] - bounds(s, 'wing.ray1.R').min[0];
 assert.ok(span(wide.summary) > span(base.summary));
+
+// Review pictures: one revision, one orthographic scale, the same ground plane.
+// The first batch is a proportion study, so the clay pass is the deliverable and
+// the wire pass is the evidence behind it.
+const project = Project.open(readFileSync(path, 'utf8'));
+const centre = base.summary.worldBounds;
+const middle: Vec3 = [(centre.min[0] + centre.max[0]) / 2, (centre.min[1] + centre.max[1]) / 2, (centre.min[2] + centre.max[2]) / 2];
+const eyeHeight = middle[1];
+const views: readonly (readonly [string, Vec3])[] = [
+    ['front', [0, eyeHeight, 5000]],
+    ['side', [5000, eyeHeight, 0]],
+    ['back', [0, eyeHeight, -5000]],
+    ['three-quarter', [3200, eyeHeight + 260, 3800]],
+];
+const wrote: string[] = [];
+for (const [name, eye] of views) {
+    const image = project.render({
+        camera: { eye, target: middle, projection: { kind: 'orthographic', verticalSize: 2000 } },
+        width: 1000,
+        height: 1000,
+        passes: ['clay', 'wire'],
+    });
+    assert.ok(image.coveredPixels > 0, `${name}: the blockout is in frame`);
+    for (const pass of image.passes()) {
+        const file = resolve(out, `${name}-${pass}.png`);
+        writeFileSync(file, image.png(pass));
+        wrote.push(file);
+    }
+}
+project.close();
+
 console.log(JSON.stringify({ path, native: build(), objects: base.summary.counts.visibleObjects,
     revision: base.summary.revision, worldBoundsMm: base.summary.worldBounds,
-    wingSpanMm: [span(base.summary), span(wide.summary)], roundTrip: true }, null, 2));
+    wingSpanMm: [span(base.summary), span(wide.summary)], roundTrip: true, renders: wrote }, null, 2));

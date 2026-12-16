@@ -8,7 +8,7 @@ version = "0.0.1"
 source = "git+https://github.com/oovm/boost-binding.rs.git?rev=e570c136b6eacf5635166883bdd63e925e25a9b3#e570c136b6eacf5635166883bdd63e925e25a9b3"
 dependencies = [
  "binding-macro",
- "windows",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -32,10 +32,93 @@ dependencies = [
 ]
 
 [[package]]
+name = "boost-collection"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+dependencies = [
+ "boost-collection-macro",
+]
+
+[[package]]
+name = "boost-collection-macro"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "boost-console"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+
+[[package]]
+name = "boost-harness"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+dependencies = [
+ "boost-console",
+ "boost-harness-macro",
+ "boost-math",
+ "boost-source",
+ "serde",
+]
+
+[[package]]
+name = "boost-harness-macro"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "boost-math"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+dependencies = [
+ "boost-collection",
+]
+
+[[package]]
+name = "boost-source"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "data-binary-core"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+dependencies = [
+ "boost-harness",
+]
+
+[[package]]
+name = "data-checksum"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+
+[[package]]
+name = "data-compression"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+dependencies = [
+ "data-binary-core",
+ "data-checksum",
+]
 
 [[package]]
 name = "dispatch2"
@@ -50,7 +133,7 @@ dependencies = [
 [[package]]
 name = "geometry"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=44592772dde24004d5ab232f37914c6f2491aa9e#44592772dde24004d5ab232f37914c6f2491aa9e"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
 dependencies = [
  "geometry-motion",
  "geometry-types",
@@ -59,7 +142,7 @@ dependencies = [
 [[package]]
 name = "geometry-motion"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=44592772dde24004d5ab232f37914c6f2491aa9e#44592772dde24004d5ab232f37914c6f2491aa9e"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
 dependencies = [
  "geometry-types",
  "serde",
@@ -68,7 +151,7 @@ dependencies = [
 [[package]]
 name = "geometry-types"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=44592772dde24004d5ab232f37914c6f2491aa9e#44592772dde24004d5ab232f37914c6f2491aa9e"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
 dependencies = [
  "serde",
 ]
@@ -96,9 +179,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-codec"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+dependencies = [
+ "data-checksum",
+ "data-compression",
+ "media-dsp",
+ "media-image",
+ "media-types",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "media-dsp"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+
+[[package]]
+name = "media-image"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+dependencies = [
+ "data-checksum",
+ "data-compression",
+ "geometry-types",
+ "serde",
+]
+
+[[package]]
 name = "media-mesh"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=44592772dde24004d5ab232f37914c6f2491aa9e#44592772dde24004d5ab232f37914c6f2491aa9e"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
 dependencies = [
  "geometry",
  "media-types",
@@ -109,7 +221,19 @@ dependencies = [
 [[package]]
 name = "media-types"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=44592772dde24004d5ab232f37914c6f2491aa9e#44592772dde24004d5ab232f37914c6f2491aa9e"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+
+[[package]]
+name = "media-viewport"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=f59463e10950a40b9875199343f3d6652352262f#f59463e10950a40b9875199343f3d6652352262f"
+dependencies = [
+ "geometry",
+ "media-codec",
+ "media-mesh",
+ "media-types",
+ "serde",
+]
 
 [[package]]
 name = "memchr"
@@ -323,6 +447,7 @@ dependencies = [
  "geometry",
  "media-mesh",
  "media-types",
+ "media-viewport",
  "serde",
  "serde_json",
  "wae",
@@ -519,7 +644,7 @@ version = "0.0.6"
 source = "git+https://github.com/doki-land/wae-framework.git?rev=f92f818fde7174154d77a87b55a5e44b367034c9#f92f818fde7174154d77a87b55a5e44b367034c9"
 dependencies = [
  "webview",
- "windows",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -574,7 +699,7 @@ dependencies = [
  "serde_json",
  "webview-types",
  "webview2-com",
- "windows",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -585,8 +710,8 @@ checksum = "7130243a7a5b33c54a444e54842e6a9e133de08b5ad7b5861cd8ed9a6a5bc96a"
 dependencies = [
  "webview2-com-macros",
  "webview2-com-sys",
- "windows",
- "windows-core",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
  "windows-implement",
  "windows-interface",
 ]
@@ -609,8 +734,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "381336cfffd772377d291702245447a5251a2ffa5bad679c99e61bc48bacbf9c"
 dependencies = [
  "thiserror",
- "windows",
- "windows-core",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -619,11 +744,23 @@ version = "0.61.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9babd3a767a4c1aef6900409f85f5d53ce2544ccdfaa86dad48c91782c6d6893"
 dependencies = [
- "windows-collections",
- "windows-core",
- "windows-future",
+ "windows-collections 0.2.0",
+ "windows-core 0.61.2",
+ "windows-future 0.2.1",
  "windows-link 0.1.3",
- "windows-numerics",
+ "windows-numerics 0.2.0",
+]
+
+[[package]]
+name = "windows"
+version = "0.62.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "527fadee13e0c05939a6a05d5bd6eec6cd2e3dbd648b9f8e447c6518133d8580"
+dependencies = [
+ "windows-collections 0.3.2",
+ "windows-core 0.62.2",
+ "windows-future 0.3.2",
+ "windows-numerics 0.3.1",
 ]
 
 [[package]]
@@ -632,7 +769,16 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3beeceb5e5cfd9eb1d76b381630e82c4241ccd0d27f1a39ed41b2760b255c5e8"
 dependencies = [
- "windows-core",
+ "windows-core 0.61.2",
+]
+
+[[package]]
+name = "windows-collections"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23b2d95af1a8a14a3c7367e1ed4fc9c20e0a26e79551b1454d72583c97cc6610"
+dependencies = [
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -644,8 +790,21 @@ dependencies = [
  "windows-implement",
  "windows-interface",
  "windows-link 0.1.3",
- "windows-result",
- "windows-strings",
+ "windows-result 0.3.4",
+ "windows-strings 0.4.2",
+]
+
+[[package]]
+name = "windows-core"
+version = "0.62.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
+dependencies = [
+ "windows-implement",
+ "windows-interface",
+ "windows-link 0.2.1",
+ "windows-result 0.4.1",
+ "windows-strings 0.5.1",
 ]
 
 [[package]]
@@ -654,9 +813,20 @@ version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc6a41e98427b19fe4b73c550f060b59fa592d7d686537eebf9385621bfbad8e"
 dependencies = [
- "windows-core",
+ "windows-core 0.61.2",
  "windows-link 0.1.3",
- "windows-threading",
+ "windows-threading 0.1.0",
+]
+
+[[package]]
+name = "windows-future"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1d6f90251fe18a279739e78025bd6ddc52a7e22f921070ccdc67dde84c605cb"
+dependencies = [
+ "windows-core 0.62.2",
+ "windows-link 0.2.1",
+ "windows-threading 0.2.1",
 ]
 
 [[package]]
@@ -699,8 +869,18 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9150af68066c4c5c07ddc0ce30421554771e528bde427614c61038bc2c92c2b1"
 dependencies = [
- "windows-core",
+ "windows-core 0.61.2",
  "windows-link 0.1.3",
+]
+
+[[package]]
+name = "windows-numerics"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e2e40844ac143cdb44aead537bbf727de9b044e107a0f1220392177d15b0f26"
+dependencies = [
+ "windows-core 0.62.2",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -713,6 +893,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-result"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
+dependencies = [
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "windows-strings"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -722,12 +911,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-strings"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
+dependencies = [
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "windows-threading"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b66463ad2e0ea3bbf808b7f1d371311c80e115c0b71d60efc142cafbcfb057a6"
 dependencies = [
  "windows-link 0.1.3",
+]
+
+[[package]]
+name = "windows-threading"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
+dependencies = [
+ "windows-link 0.2.1",
 ]
 
 [[package]]
