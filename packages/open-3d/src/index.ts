@@ -7,11 +7,35 @@
  * with: millimetres, Y up, +Z toward the viewer, right-handed, every object
  * stored in local space with an explicit pivot, and stable ids that survive
  * reordering.
+ *
+ * Modelling starts at {@link ModelDocument}: a shared definition plus
+ * placements, edited in atomic batches and exported as OBJ.
  */
 import { native } from './native.js';
 
 export type { BuildInfo, ContractSurface } from './native.js';
 export { native } from './native.js';
+export type {
+    Bounds,
+    Command,
+    CommandResult,
+    Commit,
+    DefinitionResult,
+    DiagnoseReport,
+    DiagnoseRequest,
+    DocumentCounts,
+    DocumentObjectSummary,
+    DocumentSummary,
+    ExportRequest,
+    MaterialResult,
+    MeshDiagnosis,
+    MeshPreview,
+    ObjectResult,
+    Quaternion,
+    Trs,
+    Vec3,
+} from './document.js';
+export { ModelDocument, createDocument } from './document.js';
 
 /** Version of the addon that answered, for host compatibility gates. */
 export function version(): string {

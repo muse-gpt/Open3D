@@ -1,0 +1,550 @@
+//! Authoring protocol over the modelling document.
+//!
+//! The host owns the document as JSON text and hands it back with every call;
+//! this module keeps no session state. [`apply`] decodes a batch of commands,
+//! runs them against a private copy and returns the new document only when the
+//! whole batch succeeded, so a rejected command can never leave a half-edited
+//! model behind.
+//!
+//! Wire values: lengths in millimetres, rotations as `[x, y, z, w]` unit
+//! quaternions, scale strictly positive, and a transform that composes as
+//! `translation · pivot · rotation · scale · -pivot`.
+
+use std::collections::BTreeMap;
+
+use geometry::{Affine3, Mat3, Quat, Vec3};
+use media_mesh::{Axis, DOCUMENT_SCHEMA, DefinitionId, Mesh, MeshDocument, ObjectId, ObjOptions, VertexId, to_obj_with};
+use media_types::Error;
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// Plain differences below this many millimetres count as "the same spot".
+const DEFAULT_TOLERANCE: f32 = 0.01;
+
+/// Canonical JSON text of a fresh document: one neutral material, no geometry.
+pub fn new_document() -> Result<String, Error> {
+    MeshDocument::new().to_json()
+}
+
+/// Runs a batch of commands and returns `{ document, results }`.
+///
+/// A document or a previous result may be passed as the input: only the
+/// `document` member of a result is read, so a host can feed the whole answer
+/// of one call into the next. Any failing command aborts the batch and the
+/// caller's text is untouched.
+pub fn apply(document: &str, commands: &str) -> Result<String, Error> {
+    let mut document = decode_document(document)?;
+    let commands: Vec<Value> =
+        serde_json::from_str(commands).map_err(|error| Error::invalid_input(format!("commands: {error}")))?;
+    let mut results = Vec::with_capacity(commands.len());
+    for (index, command) in commands.iter().enumerate() {
+        let result = run(&mut document, command).map_err(|error| error.with_context("command", index.to_string()))?;
+        results.push(result);
+    }
+    document.validate()?;
+    Ok(json!({ "document": document, "results": results }).to_string())
+}
+
+/// Ids, names, counts and world bounds a host panel can show without geometry.
+pub fn summary(document: &str) -> Result<String, Error> {
+    let document = decode_document(document)?;
+    let counts = document.summary();
+    let objects: Vec<Value> = document
+        .objects()
+        .iter()
+        .map(|object| {
+            json!({
+                "id": object.id.0,
+                "name": object.name,
+                "definition": object.definition.0,
+                "visible": object.visible,
+                "worldBounds": document.object_world_bounds(object.id),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "schema": DOCUMENT_SCHEMA,
+        "counts": {
+            "definitions": counts.definitions,
+            "objects": counts.objects,
+            "visibleObjects": counts.visible_objects,
+            "vertices": counts.vertices,
+            "faces": counts.faces,
+            "materials": counts.materials,
+        },
+        "previews": document.previews(),
+        "materials": document.materials(),
+        "objects": objects,
+        "worldBounds": document.world_bounds(),
+    })
+    .to_string())
+}
+
+/// Measures one definition (or every definition) instead of presuming it.
+///
+/// Returns boundary and non-manifold edges, degenerate and dangling faces,
+/// duplicate vertices, plus surface area and signed volume per mesh. A closed
+/// body is therefore a measurement, not a promise.
+pub fn diagnose(document: &str, request: &str) -> Result<String, Error> {
+    let document = decode_document(document)?;
+    let request: DiagnoseRequest = decode_request(request)?;
+    let tolerance = request.tolerance.unwrap_or(1e-3).max(0.0);
+    let mut meshes = Vec::new();
+    for definition in document.definitions() {
+        if request.definition.is_some_and(|only| only != definition.id.0) {
+            continue;
+        }
+        let mesh = &definition.mesh;
+        let facts = mesh.diagnose(tolerance);
+        meshes.push(json!({
+            "definition": definition.id.0,
+            "name": definition.name,
+            "closed": facts.is_closed_body(),
+            "boundaryEdges": facts.boundary_edges,
+            "nonManifoldEdges": facts.non_manifold_edges,
+            "degenerateFaces": facts.degenerate_faces,
+            "duplicateVertices": facts.duplicate_vertices,
+            "danglingFaces": facts.dangling_faces,
+            "surfaceArea": mesh.surface_area(),
+            "signedVolume": mesh.signed_volume(),
+            "bounds": mesh.bounds(),
+        }));
+    }
+    if let Some(only) = request.definition {
+        if meshes.is_empty() {
+            return Err(Error::invalid_input(format!("no definition {only}")));
+        }
+    }
+    let closed = meshes.iter().all(|mesh| mesh["closed"].as_bool() == Some(true));
+    Ok(json!({ "tolerance": tolerance, "closed": closed, "meshes": meshes }).to_string())
+}
+
+/// Static OBJ text of one definition, or of every visible placement merged.
+///
+/// A merged export bakes each object transform into its copy of the definition
+/// and emits one mesh, which is what a static consumer can read. Positions stay
+/// in millimetres exactly as authored.
+pub fn export_obj(document: &str, request: &str) -> Result<String, Error> {
+    let document = decode_document(document)?;
+    let request: ExportRequest = decode_request(request)?;
+    let materials = document.materials().iter().map(|slot| slot.name.clone()).collect::<Vec<_>>();
+    let options = ObjOptions { name: request.name, materials, precision: request.precision };
+    let mesh = match request.definition {
+        Some(id) => document
+            .definition_mesh(DefinitionId(id))
+            .ok_or_else(|| Error::invalid_input(format!("no definition {id}")))?
+            .clone(),
+        None => merged(&document)?,
+    };
+    Ok(to_obj_with(&mesh, &options))
+}
+
+/// One command of a batch. Keys are checked against [`members`] before decode,
+/// so a misspelt member is an error instead of a silently defaulted value.
+fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
+    let kind = command
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::invalid_input("every command needs a string `kind`"))?;
+    let allowed = members(kind).ok_or_else(|| Error::invalid_input(format!("unknown command kind `{kind}`")))?;
+    let object = command.as_object().ok_or_else(|| Error::invalid_input("a command is an object"))?;
+    for key in object.keys() {
+        if !allowed.iter().any(|member| *member == key.as_str()) {
+            return Err(Error::invalid_input(format!("`{kind}` has no `{key}` member")));
+        }
+    }
+    match kind {
+        "add-boxy" => {
+            let command: AddBoxy = decode(command)?;
+            let id = document.add_definition(&command.name, Mesh::boxy(command.size))?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        "place" => {
+            let command: Place = decode(command)?;
+            let transform = command.transform.affine()?;
+            let id = document.add_object(&command.name, DefinitionId(command.definition), transform)?;
+            Ok(json!({ "object": id.0, "worldBounds": document.object_world_bounds(id) }))
+        }
+        "transform-object" => {
+            let command: TransformObject = decode(command)?;
+            let id = ObjectId(command.object);
+            document.set_object_transform(id, command.transform.affine()?)?;
+            Ok(json!({ "object": id.0, "worldBounds": document.object_world_bounds(id) }))
+        }
+        "show-object" => {
+            let command: ShowObject = decode(command)?;
+            let id = ObjectId(command.object);
+            document.set_object_visible(id, command.visible)?;
+            Ok(json!({ "object": id.0, "visible": command.visible }))
+        }
+        "extrude" => {
+            let command: Extrude = decode(command)?;
+            let (mesh, face) = face_of(document, command.definition, command.point, command.tolerance)?;
+            let edited = mesh.extrude_faces(&[face], command.distance)?;
+            let id = DefinitionId(command.definition);
+            document.set_definition_mesh(id, edited)?;
+            Ok(json!({ "definition": id.0, "face": face.0, "preview": preview(document, id)? }))
+        }
+        "inset" => {
+            let command: Inset = decode(command)?;
+            let (mesh, face) = face_of(document, command.definition, command.point, command.tolerance)?;
+            let edited = mesh.inset_face(face, command.amount)?;
+            let id = DefinitionId(command.definition);
+            document.set_definition_mesh(id, edited)?;
+            Ok(json!({ "definition": id.0, "face": face.0, "preview": preview(document, id)? }))
+        }
+        "mirror" => {
+            let command: Mirror = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let mesh = mesh_of(document, id)?.clone();
+            let mirrored = mesh.mirror(command.axis, command.tolerance.unwrap_or(DEFAULT_TOLERANCE))?;
+            document.set_definition_mesh(id, mirrored)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        "weld" => {
+            let command: Weld = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let mesh = mesh_of(document, id)?.clone();
+            let welded = mesh.weld(command.tolerance);
+            document.set_definition_mesh(id, welded)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        "add-material" => {
+            let command: AddMaterial = decode(command)?;
+            let slot = document.add_material(&command.name, &command.color)?;
+            Ok(json!({ "slot": slot, "name": command.name, "color": command.color }))
+        }
+        "assign-material" => {
+            let command: AssignMaterial = decode(command)?;
+            let (mesh, face) = face_of(document, command.definition, command.point, command.tolerance)?;
+            let mut edited = mesh.clone();
+            edited.set_material(face, command.slot)?;
+            let id = DefinitionId(command.definition);
+            document.set_definition_mesh(id, edited)?;
+            Ok(json!({ "definition": id.0, "face": face.0, "slot": command.slot }))
+        }
+        _ => Err(Error::invalid_input(format!("unknown command kind `{kind}`"))),
+    }
+}
+
+/// Members each command accepts; `kind` is always one of them.
+fn members(kind: &str) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        "add-boxy" => &["kind", "name", "size"],
+        "place" => &["kind", "name", "definition", "transform"],
+        "transform-object" => &["kind", "object", "transform"],
+        "show-object" => &["kind", "object", "visible"],
+        "extrude" => &["kind", "definition", "point", "distance", "tolerance"],
+        "inset" => &["kind", "definition", "point", "amount", "tolerance"],
+        "mirror" => &["kind", "definition", "axis", "tolerance"],
+        "weld" => &["kind", "definition", "tolerance"],
+        "add-material" => &["kind", "name", "color"],
+        "assign-material" => &["kind", "definition", "point", "slot", "tolerance"],
+        _ => return None,
+    })
+}
+
+fn preview(document: &MeshDocument, definition: DefinitionId) -> Result<Value, Error> {
+    let found = document
+        .previews()
+        .into_iter()
+        .find(|preview| preview.definition == definition)
+        .ok_or_else(|| Error::invalid_input(format!("no definition {}", definition.0)))?;
+    serde_json::to_value(found).map_err(|error| Error::invalid_input(error.to_string()))
+}
+
+fn mesh_of(document: &MeshDocument, definition: DefinitionId) -> Result<&Mesh, Error> {
+    document.definition_mesh(definition).ok_or_else(|| Error::invalid_input(format!("no definition {}", definition.0)))
+}
+
+/// The mesh and the one face containing `point`, or a refusal naming the point.
+fn face_of(document: &MeshDocument, definition: u32, point: Vec3, tolerance: Option<f32>) -> Result<(&Mesh, media_mesh::FaceId), Error> {
+    let id = DefinitionId(definition);
+    let mesh = mesh_of(document, id)?;
+    let face = mesh
+        .face_at(point, tolerance.unwrap_or(DEFAULT_TOLERANCE))
+        .ok_or_else(|| Error::invalid_input(format!("no face of definition {definition} passes through {point:?}")))?;
+    Ok((mesh, face))
+}
+
+/// Every visible placement baked into one mesh, in millimetres.
+fn merged(document: &MeshDocument) -> Result<Mesh, Error> {
+    let mut merged = Mesh::new();
+    for object in document.objects().iter().filter(|object| object.visible) {
+        let mut mesh = mesh_of(document, object.definition)?.clone();
+        mesh.transform(&object.transform)?;
+        let mut remap: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+        for vertex in mesh.vertices() {
+            let position = mesh
+                .position(vertex.id)
+                .ok_or_else(|| Error::invalid_input("a placed vertex has no position"))?;
+            remap.insert(vertex.id, merged.add_vertex(position));
+        }
+        for face in mesh.faces() {
+            let corners: Vec<VertexId> = face.vertices.iter().filter_map(|id| remap.get(id).copied()).collect();
+            if corners.len() < 3 {
+                continue;
+            }
+            merged.add_face(&corners)?;
+        }
+    }
+    Ok(merged)
+}
+
+/// Accepts a bare document or the result of a previous call.
+fn decode_document(text: &str) -> Result<MeshDocument, Error> {
+    let value: Value = serde_json::from_str(text).map_err(|error| Error::invalid_input(format!("document: {error}")))?;
+    let value = if value.get("schema").is_some() {
+        value
+    } else {
+        value
+            .get("document")
+            .cloned()
+            .ok_or_else(|| Error::invalid_input("document: expected a document, or a call result carrying one"))?
+    };
+    MeshDocument::from_json(&value.to_string())
+}
+
+fn decode<T: DeserializeOwned>(command: &Value) -> Result<T, Error> {
+    serde_json::from_value(command.clone()).map_err(|error| Error::invalid_input(error.to_string()))
+}
+
+fn decode_request<T: DeserializeOwned>(request: &str) -> Result<T, Error> {
+    serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))
+}
+
+/// A local transform: translation, pivot, rotation and scale.
+///
+/// The pivot form is the one the authoring contract states:
+/// `T(translation) · T(pivot) · R · S · T(−pivot)`.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase", default)]
+struct Trs {
+    translation: Vec3,
+    rotation: [f32; 4],
+    scale: Vec3,
+    pivot: Vec3,
+}
+
+impl Default for Trs {
+    fn default() -> Self {
+        Self { translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], pivot: [0.0; 3] }
+    }
+}
+
+impl Trs {
+    fn affine(&self) -> Result<Affine3, Error> {
+        let finite = self.translation.iter().all(|value| value.is_finite())
+            && self.rotation.iter().all(|value| value.is_finite())
+            && self.scale.iter().all(|value| value.is_finite())
+            && self.pivot.iter().all(|value| value.is_finite());
+        if !finite {
+            return Err(Error::invalid_input("a transform member is not a finite number"));
+        }
+        if self.scale.iter().any(|value| *value <= 1e-6) {
+            return Err(Error::invalid_input("scale must be positive on every axis, mirroring is not a transform"));
+        }
+        let [x, y, z, w] = self.rotation;
+        let length = (x * x + y * y + z * z + w * w).sqrt();
+        if !(length > 1e-6) {
+            return Err(Error::invalid_input("rotation quaternion is zero"));
+        }
+        let rotation = Quat { w: w / length, x: x / length, y: y / length, z: z / length };
+        let scale = Mat3 {
+            x: [self.scale[0], 0.0, 0.0],
+            y: [0.0, self.scale[1], 0.0],
+            z: [0.0, 0.0, self.scale[2]],
+        };
+        let inner = Affine3 { m: rotation.to_mat3().then(&scale), t: [0.0; 3] };
+        let pivoted = Affine3::around_pivot(self.pivot, &inner);
+        Ok(Affine3::translate(self.translation).then(&pivoted))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddBoxy {
+    name: String,
+    size: Vec3,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Place {
+    name: String,
+    definition: u32,
+    #[serde(default)]
+    transform: Trs,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TransformObject {
+    object: u32,
+    #[serde(default)]
+    transform: Trs,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShowObject {
+    object: u32,
+    visible: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Extrude {
+    definition: u32,
+    point: Vec3,
+    distance: f32,
+    #[serde(default)]
+    tolerance: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Inset {
+    definition: u32,
+    point: Vec3,
+    amount: f32,
+    #[serde(default)]
+    tolerance: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Mirror {
+    definition: u32,
+    axis: Axis,
+    #[serde(default)]
+    tolerance: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Weld {
+    definition: u32,
+    tolerance: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddMaterial {
+    name: String,
+    color: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssignMaterial {
+    definition: u32,
+    point: Vec3,
+    slot: u16,
+    #[serde(default)]
+    tolerance: Option<f32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct DiagnoseRequest {
+    definition: Option<u32>,
+    tolerance: Option<f32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct ExportRequest {
+    definition: Option<u32>,
+    name: Option<String>,
+    precision: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn boxed() -> String {
+        let empty = new_document().expect("new");
+        let applied = apply(&empty, r#"[{"kind":"add-boxy","name":"crate","size":[100,100,100]}]"#).expect("add");
+        let envelope: Value = serde_json::from_str(&applied).expect("envelope");
+        envelope["document"].to_string()
+    }
+
+    #[test]
+    fn a_batch_edits_the_document_and_reports_what_it_created() {
+        let empty = new_document().expect("new");
+        let envelope: Value = serde_json::from_str(
+            &apply(&empty, r#"[
+                {"kind":"add-boxy","name":"crate","size":[100,100,100]},
+                {"kind":"place","name":"crate-a","definition":0},
+                {"kind":"place","name":"crate-b","definition":0,"transform":{"translation":[300,0,0]}},
+                {"kind":"show-object","object":1,"visible":false}
+            ]"#)
+            .expect("apply"),
+        )
+        .expect("json");
+        assert_eq!(envelope["results"][0]["preview"]["faces"].as_u64(), Some(6));
+        assert_eq!(envelope["results"][1]["object"].as_u64(), Some(0));
+        assert_eq!(envelope["results"][2]["worldBounds"]["min"][0].as_f64(), Some(250.0));
+        let document = &envelope["document"];
+        assert_eq!(document["schema"].as_str(), Some(DOCUMENT_SCHEMA));
+        assert_eq!(document["objects"][1]["visible"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn a_failing_command_leaves_the_callers_document_untouched() {
+        let document = boxed();
+        let before = document.clone();
+        let failed = apply(&document, r#"[{"kind":"extrude","definition":0,"point":[0,500,0],"distance":10}]"#);
+        assert!(failed.is_err(), "a point off the mesh is refused: {failed:?}");
+        assert_eq!(document, before);
+    }
+
+    #[test]
+    fn a_misspelt_member_is_refused_instead_of_defaulted() {
+        let document = boxed();
+        let failed = apply(&document, r#"[{"kind":"place","name":"a","definition":0,"translation":[1,0,0]}]"#);
+        let error = failed.expect_err("translation belongs inside transform");
+        assert!(error.message.contains("translation"), "{}", error.message);
+    }
+
+    #[test]
+    fn an_unknown_kind_is_refused() {
+        let document = boxed();
+        let error = apply(&document, r#"[{"kind":"sculpt"}]"#).expect_err("unknown kind");
+        assert!(error.message.contains("sculpt"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_result_may_be_fed_back_as_the_document() {
+        let document = boxed();
+        let envelope = apply(&document, r##"[{"kind":"add-material","name":"brass","color":"#cc9933"}]"##).expect("apply");
+        let summary: Value = serde_json::from_str(&summary(&envelope).expect("summary")).expect("json");
+        assert_eq!(summary["counts"]["materials"].as_u64(), Some(2));
+    }
+
+    #[test]
+    fn a_transform_reads_as_translation_pivot_rotation_scale() {
+        // Turn 90 degrees about +X around the pivot, then move 10 mm up.
+        let trs = Trs {
+            translation: [0.0, 10.0, 0.0],
+            rotation: [0.707_106_77, 0.0, 0.0, 0.707_106_77],
+            scale: [1.0, 1.0, 1.0],
+            pivot: [0.0, 0.0, 50.0],
+        };
+        let world = trs.affine().expect("affine").apply_point([0.0, 0.0, 0.0]);
+        // The pivot keeps (0, 0, 50) still, so the origin, 50 mm below it on -Z,
+        // swings to 50 mm above it on +Y, and the translation adds another 10.
+        assert!((world[1] - 60.0).abs() < 1e-3, "{world:?}");
+        assert!((world[2] - 50.0).abs() < 1e-3, "{world:?}");
+    }
+
+    #[test]
+    fn a_mirroring_scale_is_refused_rather_than_flipping_winding() {
+        let trs = Trs { scale: [-1.0, 1.0, 1.0], ..Trs::default() };
+        let error = trs.affine().expect_err("negative scale");
+        assert!(error.message.contains("mirroring"), "{}", error.message);
+    }
+}

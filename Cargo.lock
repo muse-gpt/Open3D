@@ -50,7 +50,7 @@ dependencies = [
 [[package]]
 name = "geometry"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=a9c3b591107ea8d80cc6eba3a82eaecad959c061#a9c3b591107ea8d80cc6eba3a82eaecad959c061"
+source = "git+https://github.com/oovm/boost.rs.git?rev=03d74c00f560cf629b58cff5823b13559a85cc3d#03d74c00f560cf629b58cff5823b13559a85cc3d"
 dependencies = [
  "geometry-motion",
  "geometry-types",
@@ -59,7 +59,7 @@ dependencies = [
 [[package]]
 name = "geometry-motion"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=a9c3b591107ea8d80cc6eba3a82eaecad959c061#a9c3b591107ea8d80cc6eba3a82eaecad959c061"
+source = "git+https://github.com/oovm/boost.rs.git?rev=03d74c00f560cf629b58cff5823b13559a85cc3d#03d74c00f560cf629b58cff5823b13559a85cc3d"
 dependencies = [
  "geometry-types",
  "serde",
@@ -68,7 +68,7 @@ dependencies = [
 [[package]]
 name = "geometry-types"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=a9c3b591107ea8d80cc6eba3a82eaecad959c061#a9c3b591107ea8d80cc6eba3a82eaecad959c061"
+source = "git+https://github.com/oovm/boost.rs.git?rev=03d74c00f560cf629b58cff5823b13559a85cc3d#03d74c00f560cf629b58cff5823b13559a85cc3d"
 dependencies = [
  "serde",
 ]
@@ -96,9 +96,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-mesh"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=03d74c00f560cf629b58cff5823b13559a85cc3d#03d74c00f560cf629b58cff5823b13559a85cc3d"
+dependencies = [
+ "geometry",
+ "media-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "media-types"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=a9c3b591107ea8d80cc6eba3a82eaecad959c061#a9c3b591107ea8d80cc6eba3a82eaecad959c061"
+source = "git+https://github.com/oovm/boost.rs.git?rev=03d74c00f560cf629b58cff5823b13559a85cc3d#03d74c00f560cf629b58cff5823b13559a85cc3d"
 
 [[package]]
 name = "memchr"
@@ -301,6 +312,7 @@ version = "0.0.1"
 dependencies = [
  "geometry",
  "media-types",
+ "open3d-napi",
  "serde_json",
 ]
 
@@ -309,7 +321,9 @@ name = "open3d-napi"
 version = "0.0.1"
 dependencies = [
  "geometry",
+ "media-mesh",
  "media-types",
+ "serde",
  "serde_json",
  "wae",
 ]

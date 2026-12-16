@@ -33,6 +33,16 @@ export interface NativeBinding {
     version(): string;
     build(): BuildInfo;
     contractSurface(): ContractSurface;
+    /** Canonical JSON text of a fresh document. */
+    docNew(): string;
+    /** Applies a batch; answers `{ document, results }` as JSON text. */
+    docApply(document: string, commands: string): string;
+    /** Counts, ids and bounds as JSON text. */
+    docSummary(document: string): string;
+    /** Measured topology as JSON text; the request defaults to `{}`. */
+    docDiagnose(document: string, request?: string): string;
+    /** OBJ text of one definition or of the merged visible placements. */
+    docExportObj(document: string, request?: string): string;
 }
 
 const PLATFORM_PACKAGE = '@wae/open-3d-win32-x64';
