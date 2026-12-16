@@ -100,6 +100,7 @@ pub fn summary(document: &str) -> Result<String, Error> {
             "vertices": counts.vertices,
             "faces": counts.faces,
             "materials": counts.materials,
+            "textures": counts.textures,
             "joints": document.skeleton().map_or(0, media_rig::Skeleton::len),
         },
         "previews": document.previews(),
@@ -590,6 +591,23 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.clear_skeleton()?;
             Ok(json!({ "joints": 0 }))
         }
+        "texture-add" => {
+            let command: TextureAdd = decode(command)?;
+            let bytes = media_mesh::base64::decode(&command.data)
+                .map_err(|error| Error::invalid_input(format!("texture `{}`: {error}", command.name)))?;
+            let media_type = command.media_type.unwrap_or_else(|| "image/png".to_owned());
+            let index = document.add_texture(&command.name, &media_type, bytes)?;
+            Ok(json!({
+                "texture": index,
+                "name": command.name,
+                "bytes": document.textures().get(index as usize).map_or(0, |texture| texture.bytes.len()),
+            }))
+        }
+        "texture-assign" => {
+            let command: TextureAssign = decode(command)?;
+            document.assign_texture(command.slot, command.texture)?;
+            Ok(json!({ "slot": command.slot, "texture": command.texture }))
+        }
         "assign-material" => {
             let command: AssignMaterial = decode(command)?;
             let (mesh, face) = face_of(document, command.definition, command.point, command.tolerance)?;
@@ -705,6 +723,8 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "add-material" => &["kind", "name", "color"],
         "skeleton-set" => &["kind", "joints"],
         "skeleton-clear" => &["kind"],
+        "texture-add" => &["kind", "name", "mediaType", "data"],
+        "texture-assign" => &["kind", "slot", "texture"],
         "assign-material" => &["kind", "definition", "point", "slot", "tolerance"],
         "select-faces" => &["kind", "definition", "by"],
         "group-faces" => &["kind", "definition", "name", "by"],
@@ -1124,6 +1144,26 @@ struct SkeletonSet {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct TextureAdd {
+    name: String,
+    /// Media type; only `image/png` is written, and that is the default.
+    #[serde(default)]
+    media_type: Option<String>,
+    /// The file bytes as standard base64.
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextureAssign {
+    slot: u16,
+    /// Texture index, or `null` to go back to the plain colour.
+    #[serde(default)]
+    texture: Option<u16>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AssignMaterial {
     definition: u32,
     point: Vec3,
@@ -1313,6 +1353,34 @@ mod tests {
         let cleared = apply(&rigged, r#"[{"kind":"clear-weights","definition":0},{"kind":"skeleton-clear"}]"#, None).expect("both go");
         let counts: Value = serde_json::from_str(&summary(&cleared).expect("a summary")).expect("json");
         assert_eq!(counts["counts"]["joints"].as_u64(), Some(0));
+    }
+
+    #[test]
+    fn a_texture_arrives_through_the_protocol_and_reaches_the_glb() {
+        let document = boxed();
+        let placed = apply(&document, r#"[{"kind":"place","name":"crate","definition":0}]"#, None).expect("place");
+        let png = media_mesh::base64::encode(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 5, 6]);
+        let command = json!([{ "kind": "texture-add", "name": "checker", "data": png }]).to_string();
+        let textured = apply(&placed, &command, None).expect("a texture");
+        let answer: Value = serde_json::from_str(&textured).expect("json");
+        assert_eq!(answer["results"][0]["texture"].as_u64(), Some(0));
+        assert_eq!(answer["results"][0]["bytes"].as_u64(), Some(10), "the decoded length is reported");
+        let assigned = apply(&textured, r#"[{"kind":"texture-assign","slot":0,"texture":0}]"#, None).expect("an assignment");
+        let counts: Value = serde_json::from_str(&summary(&assigned).expect("a summary")).expect("json");
+        assert_eq!(counts["counts"]["textures"].as_u64(), Some(1));
+        // A payload that is not base64 is refused before it can become a texture.
+        let broken = json!([{ "kind": "texture-add", "name": "bad", "data": "not base64!" }]).to_string();
+        let error = apply(&placed, &broken, None).expect_err("not base64");
+        assert!(error.message.contains("base64"), "{}", error.message);
+        // The bytes reach the file as one glTF image.
+        let glb: Value = serde_json::from_str(&export_glb(&assigned, "{}").expect("a glb")).expect("json");
+        let text = glb["glb"].as_str().expect("base64 bytes");
+        let bytes = media_mesh::base64::decode(text).expect("the glb decodes");
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().expect("length")) as usize;
+        let header: Value = serde_json::from_slice(&bytes[20..20 + json_len]).expect("json chunk");
+        assert_eq!(header["images"].as_array().map(Vec::len), Some(1));
+        assert_eq!(header["images"][0]["mimeType"], "image/png");
+        assert_eq!(header["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"], json!(0));
     }
 
     #[test]

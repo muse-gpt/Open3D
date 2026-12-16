@@ -48,6 +48,8 @@ export type {
     SeamResult,
     SelectionResult,
     SkeletonResult,
+    TextureAssignResult,
+    TextureResult,
     Trs,
     UnwrapResult,
     UvSample,

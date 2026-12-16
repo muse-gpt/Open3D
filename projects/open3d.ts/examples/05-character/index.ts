@@ -393,8 +393,16 @@ for (const frame of waveFigures) {
 assert.equal(rigged.summary().revision, restSummary.revision, 'a sampled frame never edits the document');
 // The whole asset leaves the document: every visible placement as a node, the rig
 // as one skin with inverse bind matrices, the jaw as a morph target over a neutral
-// cage, and the wave as a baked animation channel per keyed joint.
-const glb = opened.exportGlb({ generator: 'open3d-character-blockout', fps: 24, animations: [wave] });
+// cage, the wave as a baked animation channel per keyed joint, and a baked clay
+// shot as the base-colour map that travels inside the file.
+const bake = rigged.render({ camera: headCamera, width: 64, height: 64, passes: ['clay'] }).png('clay');
+const mapped = opened
+    .edit([{ kind: 'texture-add', name: 'clay-bake', data: Buffer.from(bake).toString('base64') }])
+    .document
+    .edit([{ kind: 'texture-assign', slot: 0, texture: 0 }])
+    .document;
+assert.equal(mapped.summary().counts.textures, 1, 'the document holds the baked map');
+const glb = mapped.exportGlb({ generator: 'open3d-character-blockout', fps: 24, animations: [wave] });
 const glbPath = resolve(out, 'character-blockout.glb');
 writeFileSync(glbPath, glb);
 assert.equal(String.fromCharCode(...glb.subarray(0, 4)), 'glTF', 'the export is a binary glTF');
@@ -403,6 +411,8 @@ const glbHeader = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + glbV
     nodes: { skin?: number }[];
     meshes: { weights?: number[]; primitives: { targets?: unknown[] }[] }[];
     skins?: { joints: number[] }[];
+    images?: { mimeType: string }[];
+    materials: { pbrMetallicRoughness: { baseColorTexture?: { index: number } } }[];
     animations?: { name: string; channels: { target: { path: string } }[]; samplers: { input: number; interpolation: string }[] }[];
 };
 assert.equal(glbHeader.nodes.length, 43 + base.bones.length, 'one node per bone and per visible placement');
@@ -417,6 +427,9 @@ assert.ok(baked, 'the wave is in the file');
 assert.equal(baked.channels.length, 3, 'one channel per keyed joint');
 assert.ok(baked.channels.every((channel) => channel.target.path === 'rotation'), 'a joint channel turns a node');
 assert.ok(baked.samplers.every((sampler) => sampler.interpolation === 'LINEAR'), 'the easing is baked into samples');
+assert.equal(glbHeader.images?.length, 1, 'the baked map is embedded once');
+assert.equal(glbHeader.images?.[0].mimeType, 'image/png', 'and it is a PNG');
+assert.equal(glbHeader.materials[0]?.pbrMetallicRoughness.baseColorTexture?.index, 0, 'the default slot points at it');
 wrote.push(glbPath);
 project.close();
 

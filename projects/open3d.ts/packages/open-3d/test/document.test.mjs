@@ -503,6 +503,35 @@ test('a clip is baked into the GLB as an animation channel', () => {
     assert.throws(() => bound.exportGlb({ animations: [{ ...clip, tracks: [{ joint: 'wing', keys: [] }] }] }), /unknown joint/);
 });
 
+test('an embedded texture reaches the GLB as an image', () => {
+    const document = crate();
+    const placed = document.edit([{ kind: 'place', name: 'crate', definition: 0 }]).document;
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const { document: textured, results } = placed.edit([{ kind: 'texture-add', name: 'checker', data: png.toString('base64') }]);
+    assert.equal(results[0].texture, 0);
+    assert.equal(results[0].bytes, png.length, 'the decoded length is reported');
+    assert.equal(textured.summary().counts.textures, 1);
+    assert.equal(textured.summary().materials[0].texture, undefined, 'a fresh slot has no map yet');
+    const assigned = textured.edit([{ kind: 'texture-assign', slot: 0, texture: 0 }]).document;
+    assert.equal(assigned.summary().materials[0].texture, 0);
+    // A payload that is not base64 never becomes a texture.
+    assert.throws(() => placed.edit([{ kind: 'texture-add', name: 'bad', data: 'not base64!' }]), /base64/);
+    assert.throws(() => placed.edit([{ kind: 'texture-add', name: 'jpeg', mediaType: 'image/jpeg', data: png.toString('base64') }]), /image\/png/);
+    // The bytes travel to the file unchanged and the material points at the map.
+    const glb = assigned.exportGlb();
+    const jsonLength = glb.readUInt32LE(12);
+    const json = JSON.parse(glb.subarray(20, 20 + jsonLength).toString('utf8'));
+    assert.equal(json.images.length, 1);
+    assert.equal(json.images[0].mimeType, 'image/png');
+    assert.equal(json.textures[0].source, 0);
+    assert.equal(json.materials[0].pbrMetallicRoughness.baseColorTexture.index, 0);
+    const view = json.bufferViews[json.images[0].bufferView];
+    const start = 20 + jsonLength + 8 + view.byteOffset;
+    assert.deepEqual([...glb.subarray(start, start + png.length)], [...png], 'the png travels byte for byte');
+    const cleared = assigned.edit([{ kind: 'texture-assign', slot: 0, texture: null }]).document;
+    assert.equal(cleared.summary().materials[0].texture, undefined, 'a slot can go back to its colour');
+});
+
 test('a checker pass follows the unwrapped atlas', () => {
     const empty = createDocument();
     const { document } = empty.edit([
