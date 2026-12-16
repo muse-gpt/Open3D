@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { build, deformSkin, poseSkeleton, Project, solveTwoBone, type DocumentSummary, type Vec3 } from '@wae/open-3d';
-import { boneFor, buildBlockout, type BlockoutOptions } from './character-blockout.model.ts';
+import { boneFor, buildBlockout, jawHinge, openJaw, type BlockoutOptions } from './character-blockout.model.ts';
 
 const distance = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const close = (actual: number, expected: number, message: string, tolerance = 0.02) => {
@@ -250,6 +250,68 @@ const weights = rigged.render({ camera: frontCamera, width: 1000, height: 1000, 
 const weightsFile = resolve(out, 'front-weights.png');
 writeFileSync(weightsFile, weights.png('weights'));
 wrote.push(weightsFile);
+// D3: the mouth. The jaw is a closed tube bound to the head, so one shape key is
+// enough. Every jaw vertex turns about a transverse hinge in front of the ear
+// line, which drops the chin while the hinge line itself keeps its height, and a
+// weight of nought is the cage again. Each step is measured on world bounds, so a
+// mouth that opened by sliding the whole jaw down would fail here.
+const jaw = previewOf('jaw');
+const offsets = openJaw(rigged.vertices(jaw.definition));
+const hinge = jawHinge();
+const hingeVertex = rigged.vertices(jaw.definition).reduce((best, vertex) => (distance(vertex.position, hinge) < distance(best.position, hinge) ? vertex : best));
+const atHinge = offsets.find((entry) => entry.vertex === hingeVertex.id);
+assert.ok(atHinge, 'the jaw has a vertex on the hinge');
+close(Math.hypot(atHinge.offset[0], atHinge.offset[1], atHinge.offset[2]), 0, 'the hinge line itself holds still', 1e-4);
+assert.equal(offsets.length, 16, 'a shape key that covers the jaw moves every vertex it has');
+const opened = rigged.edit([{ kind: 'morph-add', definition: jaw.definition, morph: { name: 'jaw-open', weight: 1, offsets } }]).document;
+const halfOpen = opened.edit([{ kind: 'morph-weight', definition: jaw.definition, name: 'jaw-open', weight: 0.4 }]).document;
+const closedAgain = halfOpen.edit([{ kind: 'morph-weight', definition: jaw.definition, name: 'jaw-open', weight: 0 }]).document;
+const restSummary = rigged.summary();
+assert.equal(opened.summary().previews.find((preview) => preview.definition === jaw.definition)?.morphs, 1, 'the preview reports the key');
+const jawRest = bounds(restSummary, 'jaw');
+const jawOpen = bounds(opened.summary(), 'jaw');
+const jawHalf = bounds(halfOpen.summary(), 'jaw');
+const jawClosed = bounds(closedAgain.summary(), 'jaw');
+const drop = (box: { readonly min: Vec3 }) => jawRest.min[1] - box.min[1];
+close(jawOpen.max[1], jawRest.max[1], 'the hinge end of the jaw keeps its height', 1e-3);
+close(drop(jawOpen), 30, 'the chin drops thirty millimetres', 0.5);
+close(drop(jawHalf), drop(jawOpen) * 0.4, 'forty percent of the weight is forty percent of the drop', 0.01);
+close(drop(jawClosed), 0, 'a closed mouth is the cage', 1e-6);
+assert.deepEqual(jawClosed, jawRest, 'weight zero restores the jaw exactly');
+for (const object of opened.summary().objects) {
+    if (object.name === 'jaw') continue;
+    const before = restSummary.objects.find((other) => other.name === object.name);
+    assert.deepEqual(object.worldBounds, before?.worldBounds, `${object.name} ignores the jaw key`);
+}
+// A head close-up at the same revision and camera: rest, forty percent and the
+// whole turn, so the weight sweep the bounds measure can be looked at.
+const cranium = bounds(restSummary, 'cranium');
+const chin = bounds(opened.summary(), 'jaw');
+const headLow = Math.min(cranium.min[1], chin.min[1]);
+const headTarget: Vec3 = [
+    (cranium.min[0] + cranium.max[0]) / 2,
+    (headLow + cranium.max[1]) / 2,
+    (cranium.min[2] + cranium.max[2]) / 2,
+];
+const headCamera = {
+    eye: [headTarget[0] + 1100, headTarget[1] + 120, headTarget[2] + 1100] as Vec3,
+    target: headTarget,
+    projection: { kind: 'orthographic' as const, verticalSize: (cranium.max[1] - headLow) * 1.65 },
+};
+const mouths: readonly (readonly [string, typeof opened])[] = [
+    ['head-rest', rigged],
+    ['head-jaw-half', halfOpen],
+    ['head-jaw-open', opened],
+];
+for (const [name, document] of mouths) {
+    const image = document.render({ camera: headCamera, width: 1000, height: 1000, passes: ['clay', 'wire'] });
+    assert.ok(image.coveredPixels > 0, `${name}: the head is in frame`);
+    for (const pass of image.passes()) {
+        const file = resolve(out, `${name}-${pass}.png`);
+        writeFileSync(file, image.png(pass));
+        wrote.push(file);
+    }
+}
 project.close();
 
 console.log(JSON.stringify({ path, native: build(), objects: base.summary.counts.visibleObjects,

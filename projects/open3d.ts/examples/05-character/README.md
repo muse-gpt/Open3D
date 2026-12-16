@@ -44,3 +44,11 @@ document, the pose lives in the render call, and the rest pose is one call away.
 A weight map for the spine is drawn from the same binding: white where the spine
 carries the part, red everywhere another bone does. The document itself holds no
 pose, so there is no animation, UV or material yet.
+
+The mouth is a shape key rather than a bone: `openJaw` turns every jaw vertex
+about one transverse hinge in front of the ear line (`jawHinge`), so the chin
+drops thirty millimetres and comes back while the hinge line keeps its height.
+The check measures that drop on world bounds at weight 1, 0.4 and 0, proves the
+cage comes back exactly when the weight is zero, and confirms no other part
+moves. Three head close-ups at one camera show the sweep: rest, forty percent and
+the whole turn, each in clay and in wire.

@@ -1,4 +1,4 @@
-import { Project, type Command, type JointDeclaration, type Quaternion, type Vec3 } from '@wae/open-3d';
+import { Project, type Command, type DocumentVertex, type JointDeclaration, type Quaternion, type Vec3, type VertexOffset } from '@wae/open-3d';
 
 export interface BlockoutOptions {
     heightMm?: number;
@@ -96,9 +96,55 @@ export function boneFor(part: string): string {
     return SIDED_BONES.has(bone) ? bone + side : bone;
 }
 
+/** Default body height of the proportion study, in millimetres. */
+export const DEFAULT_HEIGHT_MM = 1650;
+
+/** How far the jaw turns about its hinge when the shape key is at weight one. */
+export const JAW_OPEN_DEGREES = 14;
+
+/**
+ * The transverse hinge the lower jaw turns about.
+ *
+ * The point is in the jaw's own local space: level with its upper ring and level
+ * with that ring's back edge, which is the seam the cranium hides. A real jaw
+ * pivots just in front of the ears, so the chin swings on a long radius instead
+ * of sliding straight down.
+ */
+export function jawHinge(options: BlockoutOptions = {}): Vec3 {
+    const height = options.heightMm ?? DEFAULT_HEIGHT_MM;
+    return [0, .031 * height, -.0425 * height];
+}
+
+/**
+ * Shape-key offsets that open the mouth.
+ *
+ * The jaw is one closed tube bound to the head, so a shape key is all it takes:
+ * every vertex turns about the same transverse hinge, which leaves the hinge
+ * line itself where it is and carries the chin down and back. The offsets are
+ * local millimetres, the space the cage lives in, so a weight of one means the
+ * whole turn and a weight of nought means the untouched cage.
+ */
+export function openJaw(vertices: readonly DocumentVertex[], options: BlockoutOptions & { degrees?: number } = {}): VertexOffset[] {
+    const degrees = options.degrees ?? JAW_OPEN_DEGREES;
+    if (!Number.isFinite(degrees) || Math.abs(degrees) > 45) {
+        throw new RangeError('the jaw turns by at most 45 degrees');
+    }
+    const hinge = jawHinge(options);
+    const radians = (degrees * Math.PI) / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    return vertices.map((vertex) => {
+        const [x, y, z] = sub(vertex.position, hinge);
+        // A positive turn about +X sends +Z down and +Y back, so the chin drops
+        // while the hinge line holds its height.
+        const turned: Vec3 = [x, y * cos - z * sin, y * sin + z * cos];
+        return { vertex: vertex.id, offset: sub(add(turned, hinge), vertex.position) };
+    });
+}
+
 /** C0/C1 study in mm: +Y up, +Z forward, +X character left. */
 export function buildBlockout(options: BlockoutOptions = {}) {
-    const height = options.heightMm ?? 1650;
+    const height = options.heightMm ?? DEFAULT_HEIGHT_MM;
     const reach = options.wingReach ?? 1;
     const section = options.chestSection ?? 1;
     if (!Number.isFinite(height) || height <= 0 || !Number.isFinite(reach) || reach <= 0) {
