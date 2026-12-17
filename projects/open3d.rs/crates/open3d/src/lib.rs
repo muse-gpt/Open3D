@@ -11,6 +11,11 @@ pub use open3d_types as types;
 /// Domain failure type shared by every core operation.
 pub use open3d_types::Error;
 
+pub mod check {
+    //! Health check report types and anchors.
+    pub use open3d_types::check::*;
+}
+
 pub mod clip {
     //! Clip declarations and the shared loop and ease vocabulary.
     pub use open3d_types::clip::*;

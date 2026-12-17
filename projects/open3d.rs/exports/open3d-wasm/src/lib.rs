@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use open3d::{Error, clip, contract as core, doc, review, rigid, skeletal_animation};
+use open3d::{Error, check, clip, contract as core, doc, review, rigid, skeletal_animation};
 use wae_wasm::{Bytes, JsValue, Nullable, json_text_to_js, wasm_function, wasm_object};
 
 fn failure(error: Error) -> String {
@@ -310,9 +310,10 @@ pub fn doc_evaluate(document: String, request: Option<String>) -> Result<JsValue
 
 /// Checks the document at rest and at one instant.
 #[wasm_function(js_name = "docCheck")]
-pub fn doc_check(document: String, request: Option<String>) -> Result<JsValue, String> {
-    let text = request.unwrap_or_else(|| "{}".to_owned());
-    answer(doc::check(&document, &text))
+fn doc_check(document: String, request: Option<CheckRequestDto>) -> Result<CheckReportDto, String> {
+    let options = check_request_into_core(request.unwrap_or_default());
+    let report = doc::check_typed(&document, &options).map_err(failure)?;
+    Ok(check_report_dto(report))
 }
 
 /// Picks the frontmost surface at one pixel.
@@ -551,6 +552,117 @@ struct DiagnoseResultDto {
     tolerance: f32,
     closed: bool,
     meshes: Vec<MeshDiagnosisDto>,
+}
+
+#[wasm_object(deny_unknown_fields)]
+struct AnchorDto {
+    name: String,
+    object: String,
+    vertex: u32,
+}
+
+#[derive(Default)]
+#[wasm_object(deny_unknown_fields)]
+struct CheckRequestDto {
+    pose: Option<PoseDto>,
+    clip: Option<RenderClipDto>,
+    anchors: Option<Vec<AnchorDto>>,
+    rest_tolerance_mm: Option<f32>,
+}
+
+#[wasm_object]
+struct CheckFindingDto {
+    code: String,
+    severity: String,
+    message: String,
+    object: Option<String>,
+    definition: Option<u32>,
+    joint: Option<String>,
+}
+
+#[wasm_object]
+struct TopologyCheckDto {
+    definition: u32,
+    name: String,
+    closed: bool,
+    boundary_edges: usize,
+    non_manifold_edges: usize,
+    degenerate_faces: usize,
+    duplicate_vertices: usize,
+    dangling_faces: usize,
+    surface_area: f32,
+    signed_volume: f32,
+}
+
+#[wasm_object]
+struct WeightsCheckDto {
+    skinned_definitions: usize,
+    bound_vertices: usize,
+    max_sum_error: f32,
+    max_influences: usize,
+    valid: bool,
+}
+
+#[wasm_object]
+struct MorphCheckDto {
+    definition: u32,
+    name: String,
+    weight: f32,
+    moved_vertices: usize,
+    valid: bool,
+}
+
+#[wasm_object]
+struct RestCheckDto {
+    tolerance_mm: f32,
+    objects: usize,
+    max_error_mm: f32,
+    max_error_object: String,
+    max_error_vertex: u32,
+}
+
+#[wasm_object]
+struct LimitCheckDto {
+    joint: String,
+    degrees: f32,
+    low: f32,
+    high: f32,
+}
+
+#[wasm_object]
+struct StrainCheckDto {
+    objects: usize,
+    max_stretch: f32,
+    min_stretch: f32,
+    max_stretch_object: String,
+    max_stretch_edge: [u32; 2],
+    min_area_mm2: f32,
+    flipped_faces: usize,
+    degenerate_faces: usize,
+}
+
+#[wasm_object]
+struct AnchorCheckDto {
+    name: String,
+    object: String,
+    vertex: u32,
+    rest_mm: [f32; 3],
+    posed_mm: [f32; 3],
+    displacement_mm: f32,
+}
+
+#[wasm_object]
+struct CheckReportDto {
+    revision: u32,
+    ok: bool,
+    topology: Vec<TopologyCheckDto>,
+    weights: WeightsCheckDto,
+    morphs: Vec<MorphCheckDto>,
+    rest: RestCheckDto,
+    limits: Vec<LimitCheckDto>,
+    strain: StrainCheckDto,
+    anchors: Vec<AnchorCheckDto>,
+    findings: Vec<CheckFindingDto>,
 }
 
 #[wasm_object(deny_unknown_fields)]
@@ -883,6 +995,107 @@ struct PickResultDto {
     width: u32,
     height: u32,
     hit: Nullable<PickHitDto>,
+}
+
+fn check_request_into_core(request: CheckRequestDto) -> doc::CheckOptions {
+    doc::CheckOptions {
+        pose: request.pose.map(pose_into_core),
+        clip: request.clip.map(|clip| review::RenderClip { name: clip.name, frame: clip.frame }),
+        anchors: request
+            .anchors
+            .unwrap_or_default()
+            .into_iter()
+            .map(|anchor| check::AnchorSpec { name: anchor.name, object: anchor.object, vertex: anchor.vertex })
+            .collect(),
+        rest_tolerance_mm: request.rest_tolerance_mm,
+    }
+}
+
+fn check_report_dto(report: check::CheckReport) -> CheckReportDto {
+    CheckReportDto {
+        revision: report.revision,
+        ok: report.ok,
+        topology: report
+            .topology
+            .into_iter()
+            .map(|item| TopologyCheckDto {
+                definition: item.definition,
+                name: item.name,
+                closed: item.closed,
+                boundary_edges: item.boundary_edges,
+                non_manifold_edges: item.non_manifold_edges,
+                degenerate_faces: item.degenerate_faces,
+                duplicate_vertices: item.duplicate_vertices,
+                dangling_faces: item.dangling_faces,
+                surface_area: item.surface_area,
+                signed_volume: item.signed_volume,
+            })
+            .collect(),
+        weights: WeightsCheckDto {
+            skinned_definitions: report.weights.skinned_definitions,
+            bound_vertices: report.weights.bound_vertices,
+            max_sum_error: report.weights.max_sum_error,
+            max_influences: report.weights.max_influences,
+            valid: report.weights.valid,
+        },
+        morphs: report
+            .morphs
+            .into_iter()
+            .map(|item| MorphCheckDto {
+                definition: item.definition,
+                name: item.name,
+                weight: item.weight,
+                moved_vertices: item.moved_vertices,
+                valid: item.valid,
+            })
+            .collect(),
+        rest: RestCheckDto {
+            tolerance_mm: report.rest.tolerance_mm,
+            objects: report.rest.objects,
+            max_error_mm: report.rest.max_error_mm,
+            max_error_object: report.rest.max_error_object,
+            max_error_vertex: report.rest.max_error_vertex,
+        },
+        limits: report
+            .limits
+            .into_iter()
+            .map(|item| LimitCheckDto { joint: item.joint, degrees: item.degrees, low: item.low, high: item.high })
+            .collect(),
+        strain: StrainCheckDto {
+            objects: report.strain.objects,
+            max_stretch: report.strain.max_stretch,
+            min_stretch: report.strain.min_stretch,
+            max_stretch_object: report.strain.max_stretch_object,
+            max_stretch_edge: report.strain.max_stretch_edge,
+            min_area_mm2: report.strain.min_area_mm2,
+            flipped_faces: report.strain.flipped_faces,
+            degenerate_faces: report.strain.degenerate_faces,
+        },
+        anchors: report
+            .anchors
+            .into_iter()
+            .map(|item| AnchorCheckDto {
+                name: item.name,
+                object: item.object,
+                vertex: item.vertex,
+                rest_mm: item.rest_mm,
+                posed_mm: item.posed_mm,
+                displacement_mm: item.displacement_mm,
+            })
+            .collect(),
+        findings: report
+            .findings
+            .into_iter()
+            .map(|item| CheckFindingDto {
+                code: item.code,
+                severity: item.severity,
+                message: item.message,
+                object: item.object,
+                definition: item.definition,
+                joint: item.joint,
+            })
+            .collect(),
+    }
 }
 
 fn curve_into_core(curve: CurveDto) -> clip::Curve {

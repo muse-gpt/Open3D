@@ -1233,7 +1233,7 @@ export class ModelDocument {
      * flips and tracked anchor displacement.
      */
     check(options: CheckRequest = {}): CheckReport {
-        return JSON.parse(native.docCheck(this.text, JSON.stringify(options))) as CheckReport;
+        return native.docCheck(this.text, options) as CheckReport;
     }
 
     /**

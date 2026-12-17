@@ -97,8 +97,8 @@ export interface NativeBinding {
     docRender(document: string, request: unknown): NativeRenderAnswer;
     /** Evaluates the document at one instant; answers joints, morphs and deformed vertices. */
     docEvaluate(document: string, request?: string): string;
-    /** Checks the document at rest and at one instant; answers the health report. */
-    docCheck(document: string, request?: string): string;
+    /** Checks the document at rest and at one instant; answers the typed health report. */
+    docCheck(document: string, request?: unknown): unknown;
     /** Writes the visible scene as one binary glTF; answers the byte length and raw GLB bytes. */
     docExportGlb(document: string, request?: unknown): { bytes: number; glb: Uint8Array };
     /** Picks the frontmost surface at one pixel; answers typed x, y, size and hit. */
