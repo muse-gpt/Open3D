@@ -28,10 +28,6 @@ assert.equal(base.summary.counts.visibleObjects, 47);
 const out = resolve(process.argv[2] ?? 'out');
 mkdirSync(out, { recursive: true });
 const path = resolve(out, 'character-blockout.json');
-writeFileSync(path, base.bytes);
-const reopened = Project.open(readFileSync(path, 'utf8'));
-assert.deepEqual(reopened.current().summary(), base.summary);
-reopened.close();
 
 const wide = sample({ wingReach: 1.25 });
 const chest = sample({ chestOffsetMm: [0, 20, 0] });
@@ -139,7 +135,8 @@ close(distance(solution.effector, target), 0, 'the effector lands on the target'
 // Review pictures: one revision, one orthographic scale, the same ground plane.
 // The first batch is a proportion study, so the clay pass is the deliverable and
 // the wire pass is the evidence behind it.
-const project = Project.open(readFileSync(path, 'utf8'));
+const baseText = new TextDecoder().decode(base.bytes);
+const project = Project.open(baseText);
 const shape = project.current();
 const previews = new Map(shape.summary().previews.map((preview) => [preview.name, preview]));
 const previewOf = (name: string) => {
@@ -381,16 +378,17 @@ const wave = {
         ] },
     ],
 };
-// A second clip moves one placement instead of a joint: the waist lifts twenty
-// millimetres at the top of the wave, which the export writes on the mesh node.
+// A second clip lifts the spine instead of turning a joint: the waist and the
+// upper body rise twenty millimetres at the top of the wave. It is keyed as a
+// joint translation, which both the viewport and glTF carriers can move.
 const hop = {
     name: 'hop',
     length: 24,
     loopMode: 'repeat' as const,
     tracks: [],
-    objects: [{ object: 'waist', keys: [
+    translations: [{ joint: 'spine', keys: [
         { at: 0, offset: [0, 0, 0] as Vec3 },
-        { at: 12, offset: [0, 20, 0] as Vec3 },
+        { at: 12, offset: [0, 0, 20] as Vec3 },
         { at: 24, offset: [0, 0, 0] as Vec3 },
     ] }],
 };
@@ -454,12 +452,16 @@ for (const [index, result] of atlas.results.entries()) {
     assert.equal(report.missing.length, 0, `${headParts[index]} unwraps every face`);
     assert.ok(report.islands > 0 && report.faces > 0, `${headParts[index]} lands in the atlas`);
 }
+const headSlot = 1;
+const full = { kind: 'bounds' as const, min: [-1e6, -1e6, -1e6] as Vec3, max: [1e6, 1e6, 1e6] as Vec3 };
 const mapped = atlas.document
-    .edit([{ kind: 'texture-add', name: 'clay-bake', data: Buffer.from(bake).toString('base64') }])
-    .document
-    .edit([{ kind: 'texture-assign', slot: 0, texture: 0 }])
-    .document;
+    .edit([{ kind: 'add-material', name: 'clay-head', color: '#b8b8bd' }]).document
+    .edit(headParts.map((name) => ({ kind: 'assign-material' as const, definition: previewOf(name).definition, by: full, slot: headSlot }))).document
+    .edit([{ kind: 'texture-add', name: 'clay-bake', data: Buffer.from(bake).toString('base64') }]).document
+    .edit([{ kind: 'texture-assign', slot: headSlot, texture: 0 }]).document;
 assert.equal(mapped.summary().counts.textures, 1, 'the document holds the baked map');
+assert.equal(mapped.summary().materials[0]?.texture, undefined, 'the body material stays plain');
+assert.equal(mapped.summary().materials[headSlot]?.texture, 0, 'only unwrapped head faces carry the map');
 // The wave and the hop are stored in the document instead of being passed
 // beside it, so the export names the clips and the saved asset remembers how to
 // move.
@@ -470,38 +472,80 @@ const scheduled = mapped
     ]).document;
 assert.equal(scheduled.summary().counts.clips, 2, 'the document holds both clips');
 assert.deepEqual(scheduled.summary().clips, ['wave', 'hop']);
+// The final revision is what is saved; every picture and export below is taken
+// from the reopened document rather than from the in-memory drafts.
+writeFileSync(path, scheduled.text);
+const saved = JSON.parse(readFileSync(path, 'utf8')) as { skeleton?: unknown; clips?: unknown[]; textures?: unknown[] };
+assert.ok(saved.skeleton, 'the saved revision carries the skeleton');
+assert.equal(saved.clips?.length, 2, 'the saved revision carries both clips');
+assert.equal(saved.textures?.length, 1, 'the saved revision carries the baked map');
+const reopened = Project.open(readFileSync(path, 'utf8'));
+const finalDoc = reopened.current();
+assert.deepEqual(finalDoc.summary(), scheduled.summary(), 'the saved revision reopens to the same document');
+assert.equal(finalDoc.summary().counts.joints, base.bones.length, 'the reopened document holds the rig');
 // A stored clip is also a picture source: frame six through the clip must reach
-// the same pixels the explicit pose produced earlier, so the document's clip is
-// not a second evaluation path.
-const fromClip = scheduled.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['clay'], clip: { name: 'wave', frame: 6 } });
-assert.deepEqual(
-    Buffer.from(fromClip.png('clay')),
-    readFileSync(resolve(out, 'wave-06-clay.png')),
-    'the stored clip reproduces the sampled frame',
-);
+// the same pixels the explicit pose reaches on the same reopened revision, so
+// the export and the viewport share one evaluation path.
+const fromClip = finalDoc.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['clay'], clip: { name: 'wave', frame: 6 } });
+const fromPose = finalDoc.render({
+    camera: frontCamera,
+    width: 1000,
+    height: 1000,
+    passes: ['clay'],
+    pose: { joints: base.bones, rotations: sampled.get(6)!.rotations },
+});
+assert.deepEqual(Buffer.from(fromClip.png('clay')), Buffer.from(fromPose.png('clay')), 'the stored clip reproduces the sampled pose');
 const clipFigure = resolve(out, 'wave-06-from-clip.png');
 writeFileSync(clipFigure, fromClip.png('clay'));
 wrote.push(clipFigure);
-const glb = scheduled.exportGlb({ generator: 'open3d-character-blockout', fps: 24, clips: ['wave', 'hop'] });
+// The complete state of the reopened revision: one entry per joint with its
+// world transform, and deformed world vertices for every visible placement.
+const evaluated = finalDoc.evaluate({ clip: { name: 'hop', frame: 12 }, fps: 24 });
+assert.equal(evaluated.joints.length, base.bones.length, 'the evaluation answers every joint');
+assert.equal(evaluated.objects.filter((object) => object.vertices !== undefined).length, 47, 'every visible placement has world vertices');
+assert.equal(evaluated.objects.find((object) => object.name === 'waist')?.offset?.[2], 0, 'a joint translation leaves the placement offset at zero');
+assert.equal(evaluated.morphs.length, 3, 'every shape key reports its effective weight');
+assert.equal(evaluated.revision, finalDoc.revision);
+// The four review views again, this time from the reopened final revision.
+for (const [name, eye, target, verticalSize] of views) {
+    const image = finalDoc.render({
+        camera: { eye, target, projection: { kind: 'orthographic', verticalSize } },
+        width: 1000,
+        height: 1000,
+        passes: ['clay', 'wire'],
+    });
+    assert.ok(image.coveredPixels > 0, `${name}: the reopened revision is in frame`);
+    for (const pass of image.passes()) {
+        const file = resolve(out, `saved-${name}-${pass}.png`);
+        writeFileSync(file, image.png(pass));
+        wrote.push(file);
+    }
+}
+const glb = finalDoc.exportGlb({ generator: 'open3d-character-blockout', fps: 24, clips: ['wave', 'hop'] });
 const glbPath = resolve(out, 'character-blockout.glb');
 writeFileSync(glbPath, glb);
 assert.equal(String.fromCharCode(...glb.subarray(0, 4)), 'glTF', 'the export is a binary glTF');
 const glbView = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
 const glbHeader = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + glbView.getUint32(12, true)))) as {
-    nodes: { skin?: number }[];
+    nodes: { skin?: number; translation?: number[]; rotation?: number[]; scale?: number[] }[];
     meshes: { weights?: number[]; primitives: { targets?: unknown[] }[] }[];
     skins?: { joints: number[] }[];
     images?: { mimeType: string }[];
     materials: { pbrMetallicRoughness: { baseColorTexture?: { index: number } } }[];
-    animations?: { name: string; channels: { target: { path: string } }[]; samplers: { input: number; interpolation: string }[] }[];
+    animations?: { name: string; channels: { target: { path: string; node: number } }[]; samplers: { input: number; interpolation: string }[] }[];
 };
 assert.equal(glbHeader.nodes.length, 47 + base.bones.length, 'one node per bone and per visible placement');
 const keyedMeshes = glbHeader.meshes.filter((mesh) => mesh.primitives.some((primitive) => primitive.targets));
 assert.equal(keyedMeshes.length, 3, 'the jaw and both lids carry a key');
 assert.deepEqual(keyedMeshes.map((mesh) => mesh.weights), [[1], [0], [0]], 'each key is written at the weight the document holds');
-assert.equal(glbHeader.skins?.length, 1, 'the document skeleton becomes one skin');
-assert.equal(glbHeader.skins?.[0].joints.length, base.bones.length, 'one joint node per bone');
-assert.equal(glbHeader.nodes.filter((node) => node.skin === 0).length, 47, 'every placement is drawn through the skin');
+const skinnedNodes = glbHeader.nodes.filter((node) => node.skin !== undefined);
+assert.equal(skinnedNodes.length, 47, 'every placement is drawn through a skin');
+assert.equal(glbHeader.skins?.length, 47, 'each skinned placement carries its own inverse bind set');
+assert.ok(glbHeader.skins?.every((skin) => skin.joints.length === base.bones.length), 'one joint node per bone');
+assert.ok(
+    skinnedNodes.every((node) => node.translation === undefined && node.rotation === undefined && node.scale === undefined),
+    'a skinned node keeps no local transform',
+);
 const baked = glbHeader.animations?.[0];
 assert.ok(baked, 'the wave is in the file');
 assert.equal(baked.channels.length, 3, 'one channel per keyed joint');
@@ -510,15 +554,18 @@ assert.ok(baked.samplers.every((sampler) => sampler.interpolation === 'LINEAR'),
 const hopped = glbHeader.animations?.[1];
 assert.ok(hopped, 'the hop is in the file');
 assert.equal(hopped.name, 'hop');
-assert.deepEqual(hopped.channels.map((channel) => channel.target.path), ['translation'], 'a placement channel moves a mesh node');
+assert.deepEqual(hopped.channels.map((channel) => channel.target.path), ['translation'], 'a joint translation channel lifts the spine');
+assert.equal(hopped.channels[0]?.target.node, 1, 'the channel targets the spine joint node');
 assert.equal(glbHeader.images?.length, 1, 'the baked map is embedded once');
 assert.equal(glbHeader.images?.[0].mimeType, 'image/png', 'and it is a PNG');
-assert.equal(glbHeader.materials[0]?.pbrMetallicRoughness.baseColorTexture?.index, 0, 'the default slot points at it');
+assert.equal(glbHeader.materials[0]?.pbrMetallicRoughness.baseColorTexture, undefined, 'the plain body material carries no map');
+assert.equal(glbHeader.materials[headSlot]?.pbrMetallicRoughness.baseColorTexture?.index, 0, 'the head slot points at the baked map');
 // The map is drawn, not just carried: the material pass samples the baked PNG
 // at each pixel's atlas uv, so the same revision paints two different pictures
 // before and after the assignment.
-const plainMap = opened.render({ camera: headCamera, width: 640, height: 640, passes: ['material'] });
-const texturedMap = mapped.render({ camera: headCamera, width: 640, height: 640, passes: ['material'] });
+const plainMap = finalDoc.edit([{ kind: 'texture-assign', slot: headSlot, texture: null }]).document
+    .render({ camera: headCamera, width: 640, height: 640, passes: ['material'] });
+const texturedMap = finalDoc.render({ camera: headCamera, width: 640, height: 640, passes: ['material'] });
 assert.ok(texturedMap.coveredPixels > 0, 'the head is in frame for the material pass');
 assert.notDeepEqual(plainMap.png('material'), texturedMap.png('material'), 'the base-colour map reaches the picture');
 for (const [name, image] of [['head-material-colour', plainMap], ['head-material-textured', texturedMap]] as const) {
@@ -527,8 +574,9 @@ for (const [name, image] of [['head-material-colour', plainMap], ['head-material
     wrote.push(file);
 }
 wrote.push(glbPath);
+reopened.close();
 project.close();
 
 console.log(JSON.stringify({ path, native: build(), objects: base.summary.counts.visibleObjects,
-    revision: base.summary.revision, worldBoundsMm: base.summary.worldBounds,
+    revision: finalDoc.revision, worldBoundsMm: base.summary.worldBounds,
     wingSpanMm: [span(base.summary), span(wide.summary)], roundTrip: true, glb: glbPath, glbBytes: glb.length, renders: wrote }, null, 2));
