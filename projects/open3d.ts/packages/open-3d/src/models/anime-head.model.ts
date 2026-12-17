@@ -1,7 +1,7 @@
 import { composeQuaternions, quaternionFromAxisAngle } from '../document.js';
-import type { Command, GaussianField, ShapeFieldMask } from '../document.js';
+import type { Command, GaussianField, ProfileRow, ShapeFieldMask } from '../document.js';
 import { defineModel, param, type ModelPort } from '../model.js';
-import { gridSurface, orientClosed, type SurfaceMesh, type V3 } from './kit.js';
+import { orientClosed, type SurfaceMesh, type V3 } from './kit.js';
 
 /** Local depth used for the surface fields and a wide z sigma so the face reads as 2D falloff. */
 const FACE_Z = 60;
@@ -39,36 +39,14 @@ interface StrandSpec {
     readonly up?: V3;
 }
 
-interface ProfileKey {
-    readonly y: number;
-    readonly rx: number;
-    readonly rz: number;
-    readonly zc: number;
-}
-
-/** Catmull-Rom resampling of the head profile for smooth rows. */
-function sampleProfile(keys: readonly ProfileKey[], count: number): ProfileKey[] {
-    const rows: ProfileKey[] = [];
-    const channels: readonly (keyof ProfileKey)[] = ['y', 'rx', 'rz', 'zc'];
-    for (let index = 0; index < count; index += 1) {
-        const t = (index / (count - 1)) * (keys.length - 1);
-        const segment = Math.min(keys.length - 2, Math.floor(t));
-        const local = t - segment;
-        const p0 = keys[Math.max(0, segment - 1)]!;
-        const p1 = keys[segment]!;
-        const p2 = keys[segment + 1]!;
-        const p3 = keys[Math.min(keys.length - 1, segment + 2)]!;
-        const row = {} as Record<keyof ProfileKey, number>;
-        for (const channel of channels) {
-            const a = p0[channel];
-            const b = p1[channel];
-            const c = p2[channel];
-            const d = p3[channel];
-            row[channel] = 0.5 * (2 * b + (-a + c) * local + (2 * a - 5 * b + 4 * c - d) * local * local + (-a + 3 * b - 3 * c + d) * local * local * local);
-        }
-        rows.push(row as unknown as ProfileKey);
-    }
-    return rows;
+interface ProfileGridSpec {
+    readonly profile: readonly ProfileRow[];
+    readonly rows?: number;
+    readonly angles: readonly number[];
+    readonly closedU?: boolean;
+    readonly caps?: boolean;
+    readonly capOffset?: number;
+    readonly orient?: boolean;
 }
 
 /**
@@ -98,39 +76,30 @@ export default defineModel({
         const withBust = values.include >= 0.5;
 
         // --- face surface ---------------------------------------------------
-        const profileKeys: readonly ProfileKey[] = [
-            { y: -112, rx: 8, rz: 11, zc: 11 },
-            { y: -100, rx: 26, rz: 27, zc: 8 },
-            { y: -84, rx: 48, rz: 47, zc: 4 },
-            { y: -60, rx: 65, rz: 62, zc: 1 },
-            { y: -35, rx: 78, rz: 74, zc: -1 },
-            { y: -10, rx: 85, rz: 82, zc: -2 },
-            { y: 14, rx: 89, rz: 86, zc: -3 },
-            { y: 40, rx: 87, rz: 85, zc: -3 },
-            { y: 68, rx: 81, rz: 79, zc: -4 },
-            { y: 94, rx: 62, rz: 61, zc: -4 },
-            { y: 114, rx: 22, rz: 22, zc: -4 },
+        const headProfile: ProfileRow[] = [
+            { y: -112 * chin, rx: 8 * fw, rz: 11, zc: 11 },
+            { y: -100 * chin, rx: 26 * fw, rz: 27, zc: 8 },
+            { y: -84 * chin, rx: 48 * fw, rz: 47, zc: 4 },
+            { y: -60 * chin, rx: 65 * fw, rz: 62, zc: 1 },
+            { y: -35 * chin, rx: 78 * fw, rz: 74, zc: -1 },
+            { y: -10 * chin, rx: 85 * fw, rz: 82, zc: -2 },
+            { y: 14, rx: 89 * fw, rz: 86, zc: -3 },
+            { y: 40, rx: 87 * fw, rz: 85, zc: -3 },
+            { y: 68, rx: 81 * fw, rz: 79, zc: -4 },
+            { y: 94, rx: 62 * fw, rz: 61, zc: -4 },
+            { y: 114, rx: 22 * fw, rz: 22, zc: -4 },
         ];
-        const sampled = sampleProfile(profileKeys, 49).map((row) => ({
-            y: row.y < 0 ? row.y * chin : row.y,
-            rx: row.rx * fw,
-            rz: row.rz,
-            zc: row.zc,
-        }));
         const positiveAngles = Array.from({ length: 49 }, (_, index) => Math.PI * Math.pow(index / 48, 1.22));
-        const angles = [...positiveAngles, ...positiveAngles.slice(1, -1).reverse().map((angle) => -angle)];
-        const columns = angles.length;
-
-        const headPositions: V3[] = [];
-        for (const row of sampled) {
-            for (const angle of angles) {
-                headPositions.push([Math.sin(angle) * row.rx, row.y, Math.cos(angle) * row.rz + row.zc]);
-            }
-        }
-        const bottomCentre = headPositions.length;
-        headPositions.push([0, sampled[0]!.y - 4, sampled[0]!.zc]);
-        const topCentre = headPositions.length;
-        headPositions.push([0, sampled[sampled.length - 1]!.y + 4, sampled[sampled.length - 1]!.zc]);
+        const headAngles = [...positiveAngles, ...positiveAngles.slice(1, -1).reverse().map((angle) => -angle)];
+        const headGrid: ProfileGridSpec = {
+            profile: headProfile,
+            rows: 49,
+            angles: headAngles,
+            closedU: true,
+            caps: true,
+            capOffset: 4,
+            orient: true,
+        };
 
         const eyeX = 34.5 * fw;
         const eyeY = 6;
@@ -152,26 +121,6 @@ export default defineModel({
             // Chin.
             faceField([0, -96, FACE_Z], [16, 13, FACE_DEPTH_SIGMA], [0, 0, 3.4], { mask: FRONT_FACE }),
         ];
-        const headFaces: number[][] = [];
-        for (let row = 0; row + 1 < sampled.length; row += 1) {
-            for (let column = 0; column < columns; column += 1) {
-                const next = (column + 1) % columns;
-                headFaces.push([
-                    row * columns + column,
-                    row * columns + next,
-                    (row + 1) * columns + next,
-                    (row + 1) * columns + column,
-                ]);
-            }
-        }
-        for (let column = 0; column < columns; column += 1) {
-            const next = (column + 1) % columns;
-            headFaces.push([bottomCentre, next, column]);
-            const topBase = (sampled.length - 1) * columns;
-            headFaces.push([topCentre, topBase + column, topBase + next]);
-        }
-        const headMesh = orientClosed({ positions: headPositions, faces: headFaces });
-
         // Shape keys on the face: smile lifts mouth corners; open drops the
         // lower lip and chin front. Both are declared as standard Gaussian
         // layers and baked by the native core, with their own weight threshold.
@@ -337,27 +286,22 @@ export default defineModel({
         const earR = earSpec(-1);
 
         // --- hair: top cap, back curtain, layered fringe, locks --------------
-        const capRows: V3[][] = [];
-        const capSpecs = [
+        const capProfile: ProfileRow[] = [
             { y: 60, rx: 92 * fw, rz: 97, zc: -6 },
             { y: 82, rx: 88 * fw, rz: 92, zc: -6 },
             { y: 100, rx: 68 * fw, rz: 72, zc: -6 },
             { y: 114, rx: 38 * fw, rz: 40, zc: -6 },
             { y: 122, rx: 10 * fw, rz: 11, zc: -6 },
         ];
-        for (const spec of capSpecs) {
-            const ring: V3[] = [];
-            for (let index = 0; index < 40; index += 1) {
-                const angle = (Math.PI * 2 * index) / 40;
-                ring.push([Math.sin(angle) * spec.rx, spec.y, Math.cos(angle) * spec.rz + spec.zc]);
-            }
-            capRows.push(ring);
-        }
-        const capMesh = gridSurface(capRows, true);
+        const capGrid: ProfileGridSpec = {
+            profile: capProfile,
+            angles: Array.from({ length: 40 }, (_, index) => (Math.PI * 2 * index) / 40),
+            closedU: true,
+            caps: false,
+            orient: false,
+        };
 
-        const curtainAngles: number[] = [];
-        for (let index = 0; index < 23; index += 1) curtainAngles.push(-1.9 + (3.8 * index) / 22);
-        const curtainSpecs = [
+        const curtainProfile: ProfileRow[] = [
             { y: -168, rx: 96 * fw, rz: 80, zc: -16 },
             { y: -138, rx: 104 * fw, rz: 90, zc: -14 },
             { y: -100, rx: 108 * fw, rz: 98, zc: -12 },
@@ -366,12 +310,15 @@ export default defineModel({
             { y: 24, rx: 104 * fw, rz: 110, zc: -9 },
             { y: 62, rx: 99 * fw, rz: 104, zc: -8 },
         ];
-        const curtainGrid: V3[][] = curtainSpecs.map((row) =>
-            curtainAngles.map((angle) => [Math.sin(angle) * row.rx, row.y, -Math.cos(angle) * row.rz + row.zc] as V3),
-        );
-        const curtainRaw = gridSurface(curtainGrid, false);
-        // Back arc at the back has columns +X and rows up: flip to face out.
-        const curtainMesh = { positions: curtainRaw.positions, faces: curtainRaw.faces.map((face) => [...face].reverse()) };
+        // 背面幕布用从 −Z 朝 +X 量的角度；加 π 后与前面的椭圆截面公式共用。
+        const curtainAngles = Array.from({ length: 23 }, (_, index) => Math.PI + (-1.9 + (3.8 * index) / 22));
+        const curtainGrid: ProfileGridSpec = {
+            profile: curtainProfile,
+            angles: curtainAngles,
+            closedU: false,
+            caps: false,
+            orient: false,
+        };
 
         const fringe: StrandSpec[] = [];
         const bangCount = 11;
@@ -448,7 +395,7 @@ export default defineModel({
 
         // --- neck and bust ---------------------------------------------------
         let neckSpec: TubeSpec | null = null;
-        let bust: SurfaceMesh | null = null;
+        let bustGrid: ProfileGridSpec | null = null;
         if (withBust) {
             neckSpec = {
                 points: [
@@ -461,40 +408,21 @@ export default defineModel({
                 aspect: 0.86,
                 up: [0, 0, 1],
             };
-            const bustRows: V3[][] = [];
-            const bustSpecs = [
-                { y: -188, rx: 42, rz: 40, zc: -14 },
-                { y: -202, rx: 78, rz: 48, zc: -13 },
-                { y: -226, rx: 120, rz: 58, zc: -12 },
-                { y: -260, rx: 134, rz: 66, zc: -11 },
-                { y: -300, rx: 126, rz: 64, zc: -11 },
-                { y: -330, rx: 92, rz: 56, zc: -12 },
-            ];
-            for (const spec of bustSpecs) {
-                const ring: V3[] = [];
-                for (let index = 0; index < 24; index += 1) {
-                    const angle = (Math.PI * 2 * index) / 24;
-                    const x = Math.sin(angle) * spec.rx * fw;
-                    const front = Math.cos(angle);
-                    const z = front * spec.rz + spec.zc;
-                    ring.push([x, spec.y, z]);
-                }
-                bustRows.push(ring);
-            }
-            const raw = gridSurface(bustRows, true);
-            const positions = [...raw.positions];
-            const bottom = positions.length;
-            positions.push([0, -330, -12]);
-            const top = positions.length;
-            positions.push([0, -188, -14]);
-            const faces: number[][] = raw.faces.map((face) => [...face]);
-            for (let column = 0; column < 24; column += 1) {
-                const next = (column + 1) % 24;
-                faces.push([bottom, next, column]);
-                const base = (bustRows.length - 1) * 24;
-                faces.push([top, base + column, base + next]);
-            }
-            bust = orientClosed({ positions, faces });
+            bustGrid = {
+                profile: [
+                    { y: -330, rx: 92 * fw, rz: 56, zc: -12 },
+                    { y: -300, rx: 126 * fw, rz: 64, zc: -11 },
+                    { y: -260, rx: 134 * fw, rz: 66, zc: -11 },
+                    { y: -226, rx: 120 * fw, rz: 58, zc: -12 },
+                    { y: -202, rx: 78 * fw, rz: 48, zc: -13 },
+                    { y: -188, rx: 42 * fw, rz: 40, zc: -14 },
+                ],
+                angles: Array.from({ length: 24 }, (_, index) => (Math.PI * 2 * index) / 24),
+                closedU: true,
+                caps: true,
+                capOffset: 0,
+                orient: true,
+            };
         }
 
         // --- assemble --------------------------------------------------------
@@ -508,11 +436,13 @@ export default defineModel({
         };
         const addMesh = (name: string, mesh: SurfaceMesh): number =>
             addDefinition(name, { kind: 'add-mesh', name, positions: mesh.positions, faces: mesh.faces });
+        const addProfileGrid = (name: string, spec: ProfileGridSpec): number =>
+            addDefinition(name, { kind: 'add-profile-grid', name, ...spec });
         const addEllipsoid = (name: string, center: V3, radii: V3, rows: number, columns: number): number =>
             addDefinition(name, { kind: 'add-ellipsoid', name, center, radii, rows, columns });
         const addTube = (name: string, spec: TubeSpec): number => addDefinition(name, { kind: 'add-tube', name, ...spec });
         const addStrand = (name: string, spec: StrandSpec): number => addDefinition(name, { kind: 'add-strand', name, ...spec });
-        const faceId = addMesh('face', headMesh);
+        const faceId = addProfileGrid('face', headGrid);
         commands.push({ kind: 'sculpt-field', definition: faceId, fields: faceFields });
         addEllipsoid('eye.L', eyeCentre(1), [eyeRadius, eyeRadius * 0.94, eyeRadius * eyeDepth], 14, 26);
         addEllipsoid('eye.R', eyeCentre(-1), [eyeRadius, eyeRadius * 0.94, eyeRadius * eyeDepth], 14, 26);
@@ -528,14 +458,14 @@ export default defineModel({
         const browRId = addStrand('brow.R', browR);
         addTube('ear.L', earL);
         addTube('ear.R', earR);
-        addMesh('hair.cap', capMesh);
-        addMesh('hair.curtain', curtainMesh);
+        addProfileGrid('hair.cap', capGrid);
+        addProfileGrid('hair.curtain', curtainGrid);
         fringe.forEach((spec, index) => addStrand(`hair.bang.${index}`, spec));
         sideLocks.forEach((spec, index) => addStrand(`hair.side.${index}`, spec));
         backLocks.forEach((spec, index) => addStrand(`hair.back.${index}`, spec));
-        if (neckSpec && bust) {
+        if (neckSpec && bustGrid) {
             addTube('neck', neckSpec);
-            addMesh('bust', bust);
+            addProfileGrid('bust', bustGrid);
         }
         commands.push({ kind: 'morph-field-add', definition: faceId, name: 'smile', fields: smileFields });
         commands.push({ kind: 'morph-field-add', definition: faceId, name: 'mouth-open', fields: openFields });
