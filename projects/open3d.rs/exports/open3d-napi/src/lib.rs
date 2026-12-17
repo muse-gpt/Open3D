@@ -295,11 +295,68 @@ fn doc_export_obj(document: String, request: Option<ExportObjRequestDto>) -> Res
 }
 
 /// Evaluates the document at one instant and answers joints, morphs, placements
-/// and deformed world-space vertices as JSON text.
+/// and deformed world-space vertices.
 #[function(js_name = "docEvaluate")]
-fn doc_evaluate(document: String, request: Option<String>) -> Result<String> {
-    let request = request.unwrap_or_else(|| "{}".to_owned());
-    doc::evaluate(&document, &request).map_err(native_error)
+fn doc_evaluate(document: String, request: Option<EvaluateRequestDto>) -> Result<EvaluationDto> {
+    let request = request.unwrap_or_default();
+    let options = doc::EvaluateOptions {
+        pose: request.pose.map(pose_into_core),
+        clip: request.clip.map(|clip| review::RenderClip { name: clip.name, frame: clip.frame }),
+        fps: request.fps,
+    };
+    let result = doc::evaluate_typed(&document, &options).map_err(native_error)?;
+    Ok(EvaluationDto {
+        revision: result.revision,
+        frame: Nullable(result.frame),
+        fps: result.fps,
+        time_seconds: Nullable(result.time_seconds),
+        joints: result
+            .joints
+            .into_iter()
+            .map(|joint| EvaluatedJointDto {
+                name: joint.name,
+                parent: Nullable(joint.parent),
+                head: joint.head,
+                tail: joint.tail,
+                length: joint.length,
+                rotation: joint.rotation,
+                translation: joint.translation,
+                world: joint.world,
+            })
+            .collect(),
+        morphs: result
+            .morphs
+            .into_iter()
+            .map(|morph| EvaluatedMorphDto { definition: morph.definition, morph: morph.morph, weight: morph.weight })
+            .collect(),
+        materials: result
+            .materials
+            .into_iter()
+            .map(|slot| MaterialSummaryDto {
+                name: slot.name,
+                color: slot.color,
+                texture: slot.texture,
+                normal_texture: slot.normal_texture,
+                metallic_roughness_texture: slot.metallic_roughness_texture,
+            })
+            .collect(),
+        objects: result
+            .objects
+            .into_iter()
+            .map(|object| EvaluatedObjectDto {
+                id: object.id,
+                name: object.name,
+                source_definition: object.source_definition,
+                visible: object.visible,
+                definition: object.definition,
+                transform: object.transform,
+                offset: object.offset,
+                vertices: object.vertices.map(|vertices| {
+                    vertices.into_iter().map(|vertex| VertexDto { id: vertex.id, position: vertex.position }).collect()
+                }),
+            })
+            .collect(),
+    })
 }
 
 /// Checks the document at rest and at one instant; answers the health report.
@@ -564,6 +621,57 @@ struct DiagnoseResultDto {
     tolerance: f32,
     closed: bool,
     meshes: Vec<MeshDiagnosisDto>,
+}
+
+#[derive(Default)]
+#[object(deny_unknown_fields)]
+struct EvaluateRequestDto {
+    pose: Option<PoseDto>,
+    clip: Option<RenderClipDto>,
+    fps: Option<f32>,
+}
+
+#[object]
+struct EvaluatedJointDto {
+    name: String,
+    parent: Nullable<String>,
+    head: [f32; 3],
+    tail: [f32; 3],
+    length: f32,
+    rotation: [f32; 4],
+    translation: [f32; 3],
+    world: Vec<f32>,
+}
+
+#[object]
+struct EvaluatedMorphDto {
+    definition: u32,
+    morph: String,
+    weight: f32,
+}
+
+#[object]
+struct EvaluatedObjectDto {
+    id: u32,
+    name: String,
+    source_definition: u32,
+    visible: bool,
+    definition: Option<u32>,
+    transform: Option<Vec<f32>>,
+    offset: Option<[f32; 3]>,
+    vertices: Option<Vec<VertexDto>>,
+}
+
+#[object]
+struct EvaluationDto {
+    revision: u32,
+    frame: Nullable<f32>,
+    fps: f32,
+    time_seconds: Nullable<f32>,
+    joints: Vec<EvaluatedJointDto>,
+    morphs: Vec<EvaluatedMorphDto>,
+    materials: Vec<MaterialSummaryDto>,
+    objects: Vec<EvaluatedObjectDto>,
 }
 
 #[object(deny_unknown_fields)]

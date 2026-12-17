@@ -1224,7 +1224,7 @@ export class ModelDocument {
      * state. The document is never rewritten, so the revision stays put.
      */
     evaluate(options: EvaluateRequest = {}): Evaluation {
-        return JSON.parse(native.docEvaluate(this.text, JSON.stringify(options))) as Evaluation;
+        return native.docEvaluate(this.text, options) as Evaluation;
     }
 
     /**
