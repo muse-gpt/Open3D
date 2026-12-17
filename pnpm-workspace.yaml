@@ -1,3 +1,4 @@
 packages:
   - "projects/open3d.ts/packages/*"
   - "projects/open3d.ts/platforms/*"
+  - "projects/open3d.ts/examples/*"

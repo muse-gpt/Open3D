@@ -8,6 +8,48 @@ importers:
 
   .: {}
 
+  projects/open3d.ts/examples/01-hinge:
+    dependencies:
+      '@wae/open-3d':
+        specifier: link:../../packages/open-3d
+        version: link:../../packages/open-3d
+
+  projects/open3d.ts/examples/02-elbow:
+    dependencies:
+      '@wae/open-3d':
+        specifier: link:../../packages/open-3d
+        version: link:../../packages/open-3d
+
+  projects/open3d.ts/examples/03-expression:
+    dependencies:
+      '@wae/open-3d':
+        specifier: link:../../packages/open-3d
+        version: link:../../packages/open-3d
+
+  projects/open3d.ts/examples/04-wing-tail:
+    dependencies:
+      '@wae/open-3d':
+        specifier: link:../../packages/open-3d
+        version: link:../../packages/open-3d
+
+  projects/open3d.ts/examples/05-character:
+    dependencies:
+      '@wae/open-3d':
+        specifier: link:../../packages/open-3d
+        version: link:../../packages/open-3d
+
+  projects/open3d.ts/examples/06-head-study:
+    dependencies:
+      '@wae/open-3d':
+        specifier: link:../../packages/open-3d
+        version: link:../../packages/open-3d
+
+  projects/open3d.ts/examples/07-wing-study:
+    dependencies:
+      '@wae/open-3d':
+        specifier: link:../../packages/open-3d
+        version: link:../../packages/open-3d
+
   projects/open3d.ts/packages/open-3d:
     devDependencies:
       '@types/node':
