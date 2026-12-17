@@ -11,6 +11,11 @@ pub use open3d_types as types;
 /// Domain failure type shared by every core operation.
 pub use open3d_types::Error;
 
+pub mod clip {
+    //! Clip declarations and the shared loop and ease vocabulary.
+    pub use open3d_types::clip::*;
+}
+
 pub mod contract {
     //! Frozen authoring contract and the one host-readable failure spelling.
     pub use open3d_types::contract::*;

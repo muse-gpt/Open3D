@@ -122,9 +122,9 @@ test('a clip is refused when it cannot be evaluated', () => {
         'a static rotation is refused instead of quietly ignored',
     );
     assert.throws(() => sampleClip({ joints: [lid], clip: { ...wave, tracks: [{ joint: 'wing', keys: [] }] }, frame: 0 }), /unknown joint/);
-    // A frame that is not a number never reaches the core: JSON has no NaN and
-    // the wire refuses the null it becomes instead of sampling frame zero.
-    assert.throws(() => sampleClip({ joints: [lid], clip: wave, frame: Number.NaN }), /request: invalid type/);
+    // A non-finite frame reaches the core directly on the typed path and is
+    // refused there instead of sampling frame zero.
+    assert.throws(() => sampleClip({ joints: [lid], clip: wave, frame: Number.NaN }), /frame must be a finite number/);
     assert.throws(
         () => sampleClip({ joints: [lid], clip: { ...wave, tracks: [{ joint: 'lid', keys: [{ at: 13, axis: [1, 0, 0], degrees: 10 }] }] }, frame: 0 }),
         /outside/,

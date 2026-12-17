@@ -13,7 +13,7 @@ use wae::desktop::{self, WindowOptions};
 use wae::{Error, Result, function, object, register_module};
 
 /// Opening options sent by the main package when it launches Viewer or Editor.
-#[object]
+#[object(deny_unknown_fields)]
 struct WindowOpenRequest {
     /// Static content directory holding `index.html`.
     content_dir: String,
@@ -27,7 +27,7 @@ struct WindowOpenRequest {
 }
 
 /// What one opening request answered.
-#[object]
+#[object(deny_unknown_fields)]
 struct WindowOpenAnswer {
     /// Whether a new window was opened.
     opened: bool,

@@ -31,8 +31,8 @@ try {
     lines.covered = image.coveredPixels;
     lines.passes = Object.keys(image.images).sort();
     lines.png = Array.from(image.images.clay.slice(0, 12));
-    const glb = wasm.docExportGlb(documentText, JSON.stringify({ generator: "open3d-wasm-smoke" }));
-    lines.glbBytes = JSON.parse(glb).bytes;
+    const glb = wasm.docExportGlb(documentText, { generator: "open3d-wasm-smoke" });
+    lines.glbBytes = glb.bytes;
     lines.ok = true;
 }
 catch (error) {

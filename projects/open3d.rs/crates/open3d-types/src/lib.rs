@@ -11,6 +11,7 @@
 
 #![deny(missing_docs)]
 
+pub mod clip;
 pub mod contract;
 pub mod doc;
 pub mod review;
