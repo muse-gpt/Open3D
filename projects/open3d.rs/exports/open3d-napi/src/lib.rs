@@ -470,6 +470,8 @@ enum CommandDto {
     AudioInsertFrames { at_frame: u32, frames: u32 },
     RecordModel { record: ModelRecordDto },
     ForgetModel { path: String },
+    RemoveObject { object: u32 },
+    RemoveDefinition { definition: u32 },
     AssignMaterial {
         definition: u32,
         point: Option<[f32; 3]>,
@@ -910,6 +912,8 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
         CommandDto::AudioInsertFrames { at_frame, frames } => CoreCommand::AudioInsertFrames { at_frame, frames },
         CommandDto::RecordModel { record } => CoreCommand::RecordModel { record: model_record_into_core(record)? },
         CommandDto::ForgetModel { path } => CoreCommand::ForgetModel { path },
+        CommandDto::RemoveObject { object } => CoreCommand::RemoveObject { object },
+        CommandDto::RemoveDefinition { definition } => CoreCommand::RemoveDefinition { definition },
         CommandDto::AssignMaterial { definition, point, by, slot, tolerance } => CoreCommand::AssignMaterial {
             definition,
             point,
@@ -2016,6 +2020,16 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             out.path = Some(r.path);
             out.removed_flag = Some(r.removed);
             out.models = Some(r.models);
+        }
+        CommandResult::RemoveObject(r) => {
+            out.kind = "remove-object".to_owned();
+            out.object = Some(r.object);
+            out.name = Some(r.name);
+        }
+        CommandResult::RemoveDefinition(r) => {
+            out.kind = "remove-definition".to_owned();
+            out.definition = Some(r.definition);
+            out.name = Some(r.name);
         }
         CommandResult::AssignMaterial(r) => {
             out.kind = "assign-material".to_owned();

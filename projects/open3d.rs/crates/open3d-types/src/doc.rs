@@ -23,7 +23,8 @@ use crate::command::{
     DeletedVerticesResult, DefinitionResult, FaceEditResult, ForgetModelResult, GroupFacesResult, MaterialResult, ModifierAddResult,
     ModifierApplyResult, ModifierRemoveResult, ModifierReorderResult, ModifierUpdateResult, MorphAddResult, MorphBakeResult,
     MorphRemoveResult, MorphWeightResult, MovedVerticesResult, OverrideMaterialResult, PaintedWeightsResult, PlacementResult,
-    RecordModelResult, SculptFieldResult, SeamResult, SelectionResult, ShapeFieldLayer, ShowObjectResult, SkeletonClearResult,
+    RecordModelResult, RemoveDefinitionResult, RemoveObjectResult, SculptFieldResult, SeamResult, SelectionResult, ShapeFieldLayer,
+    ShowObjectResult, SkeletonClearResult,
     SkeletonSetResult, SmoothedVerticesResult, TextureAddResult, TextureAssignResult, UngroupFacesResult, UnwrapResult, UvWriteResult,
     WeightedResult, WorldPointResult,
 };
@@ -1308,6 +1309,14 @@ fn run(document: &mut MeshDocument, command: &Command) -> Result<CommandResult, 
         Command::ForgetModel { path } => {
             let removed = document.remove_model(path);
             Ok(CommandResult::ForgetModel(ForgetModelResult { path: path.clone(), removed, models: document.models().len() }))
+        }
+        Command::RemoveObject { object } => {
+            let removed = document.remove_object(ObjectId(*object))?;
+            Ok(CommandResult::RemoveObject(RemoveObjectResult { object: removed.id.0, name: removed.name }))
+        }
+        Command::RemoveDefinition { definition } => {
+            let removed = document.remove_definition(DefinitionId(*definition))?;
+            Ok(CommandResult::RemoveDefinition(RemoveDefinitionResult { definition: removed.id.0, name: removed.name }))
         }
         Command::OverrideMaterial { object, slot, material } => {
             let id = ObjectId(*object);

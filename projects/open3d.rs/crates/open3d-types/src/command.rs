@@ -630,6 +630,16 @@ pub enum Command {
         /// Instance path.
         path: String,
     },
+    /// Removes one placement; placements driven by a clip are refused.
+    RemoveObject {
+        /// Placement id.
+        object: u32,
+    },
+    /// Removes one definition; used or animated definitions are refused.
+    RemoveDefinition {
+        /// Definition id.
+        definition: u32,
+    },
     /// Assigns one or more faces to a material slot.
     AssignMaterial {
         /// Target definition.
@@ -1234,6 +1244,24 @@ pub struct ForgetModelResult {
     pub models: usize,
 }
 
+/// A placement was removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoveObjectResult {
+    /// Removed placement id.
+    pub object: u32,
+    /// Removed placement name.
+    pub name: String,
+}
+
+/// A definition was removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoveDefinitionResult {
+    /// Removed definition id.
+    pub definition: u32,
+    /// Removed definition name.
+    pub name: String,
+}
+
 /// A placement material override was set or cleared.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OverrideMaterialResult {
@@ -1489,6 +1517,10 @@ pub enum CommandResult {
     RecordModel(RecordModelResult),
     /// A model instance record was removed.
     ForgetModel(ForgetModelResult),
+    /// A placement was removed.
+    RemoveObject(RemoveObjectResult),
+    /// A definition was removed.
+    RemoveDefinition(RemoveDefinitionResult),
     /// Faces were assigned to a material slot.
     AssignMaterial(AssignMaterialResult),
     /// A placement material override changed.
