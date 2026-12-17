@@ -12,4 +12,4 @@
 #![deny(missing_docs)]
 
 pub mod doc;
-pub mod rig;
+pub mod skeletal_animation;

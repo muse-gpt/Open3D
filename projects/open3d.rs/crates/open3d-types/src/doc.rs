@@ -17,8 +17,8 @@ use media_mesh::{
     Axis, DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, Modifier, Morph, ObjectId,
     ObjOptions, UnwrapOptions, VertexId, WeightedVertex, to_obj_with,
 };
-use crate::rig::ClipDeclaration;
-use media_rig::JointRecord;
+use crate::skeletal_animation::ClipDeclaration;
+use media_skeletal_animation::JointRecord;
 use media_types::Error;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -122,7 +122,7 @@ pub fn summary(document: &str) -> Result<String, Error> {
             "materials": counts.materials,
             "textures": counts.textures,
             "clips": counts.clips,
-            "joints": document.skeleton().map_or(0, media_rig::Skeleton::len),
+            "joints": document.skeleton().map_or(0, media_skeletal_animation::Skeleton::len),
         },
         "previews": document.previews(),
         "materials": document.materials(),
@@ -257,7 +257,7 @@ pub fn render(document: &str, request: &str) -> Result<String, Error> {
 /// The neutral evaluator keeps object ids, material slots and embedded textures,
 /// so material and object-id passes still name the original objects.
 fn pose_document(document: &MeshDocument, request: &RenderPose) -> Result<MeshDocument, Error> {
-    let (skeleton, pose) = crate::rig::posed(&request.skeleton, request.clamp)?;
+    let (skeleton, pose) = crate::skeletal_animation::posed(&request.skeleton, request.clamp)?;
     let state = media_mesh::EvaluatedState {
         skeleton: Some(skeleton),
         pose,
@@ -295,7 +295,7 @@ pub fn evaluate(document: &str, request: &str) -> Result<String, Error> {
     let (state, frame) = match (&request.pose, &request.clip) {
         (Some(_), Some(_)) => return Err(Error::invalid_input("evaluate takes a pose or a clip, not both")),
         (Some(pose), None) => {
-            let (skeleton, solved) = crate::rig::posed(&pose.skeleton, pose.clamp)?;
+            let (skeleton, solved) = crate::skeletal_animation::posed(&pose.skeleton, pose.clamp)?;
             (
                 media_mesh::EvaluatedState {
                     skeleton: Some(skeleton),
@@ -309,7 +309,7 @@ pub fn evaluate(document: &str, request: &str) -> Result<String, Error> {
         (None, Some(clip)) => (document.evaluate_clip(&clip.name, clip.frame)?, Some(clip.frame)),
         (None, None) => {
             let skeleton = document.skeleton().cloned();
-            let pose = skeleton.as_ref().map_or_else(media_rig::Pose::default, media_rig::Pose::rest);
+            let pose = skeleton.as_ref().map_or_else(media_skeletal_animation::Pose::default, media_skeletal_animation::Pose::rest);
             (media_mesh::EvaluatedState { skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }, None)
         }
     };
@@ -387,7 +387,7 @@ fn subject_document(document: &MeshDocument, pose: Option<&RenderPose>, clip: Op
         (None, None) => {
             if document.objects().iter().any(|object| !object.material_overrides.is_empty()) {
                 let skeleton = document.skeleton().cloned();
-                let pose = skeleton.as_ref().map_or_else(media_rig::Pose::default, media_rig::Pose::rest);
+                let pose = skeleton.as_ref().map_or_else(media_skeletal_animation::Pose::default, media_skeletal_animation::Pose::rest);
                 let state = media_mesh::EvaluatedState {
                     skeleton,
                     pose,
@@ -486,7 +486,7 @@ pub fn check(document: &str, request: &str) -> Result<String, Error> {
     let state = match (&request.pose, &request.clip) {
         (Some(_), Some(_)) => return Err(Error::invalid_input("check takes a pose or a clip, not both")),
         (Some(pose), None) => {
-            let (skeleton, solved) = crate::rig::posed(&pose.skeleton, pose.clamp)?;
+            let (skeleton, solved) = crate::skeletal_animation::posed(&pose.skeleton, pose.clamp)?;
             media_mesh::EvaluatedState {
                 skeleton: Some(skeleton),
                 pose: solved,
@@ -497,7 +497,7 @@ pub fn check(document: &str, request: &str) -> Result<String, Error> {
         (None, Some(clip)) => document.evaluate_clip(&clip.name, clip.frame)?,
         (None, None) => {
             let skeleton = document.skeleton().cloned();
-            let pose = skeleton.as_ref().map_or_else(media_rig::Pose::default, media_rig::Pose::rest);
+            let pose = skeleton.as_ref().map_or_else(media_skeletal_animation::Pose::default, media_skeletal_animation::Pose::rest);
             media_mesh::EvaluatedState { skeleton, pose, object_offsets: BTreeMap::new(), morph_weights: BTreeMap::new() }
         }
     };
@@ -524,7 +524,7 @@ pub fn export_glb(document: &str, request: &str) -> Result<String, Error> {
     }
     let mut animations = Vec::with_capacity(clips.len());
     for clip in clips {
-        animations.push(crate::rig::glb_animation(clip, document.skeleton())?);
+        animations.push(crate::skeletal_animation::glb_animation(clip, document.skeleton())?);
     }
     let options = media_gltf::GlbOptions { generator: request.generator, fps: request.fps, animations };
     let bytes = media_gltf::to_glb(&document, &options)?;
@@ -818,7 +818,7 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
         "skeleton-set" => {
             let command: SkeletonSet = decode(command)?;
             document.set_skeleton(&command.joints)?;
-            let joints = document.skeleton().map_or(0, media_rig::Skeleton::len);
+            let joints = document.skeleton().map_or(0, media_skeletal_animation::Skeleton::len);
             Ok(json!({ "joints": joints, "records": document.skeleton_records() }))
         }
         "skeleton-clear" => {
@@ -1901,7 +1901,7 @@ struct RenderClip {
 #[serde(rename_all = "camelCase")]
 struct RenderPose {
     #[serde(flatten)]
-    skeleton: crate::rig::SkeletonDeclaration,
+    skeleton: crate::skeletal_animation::SkeletonDeclaration,
     /// Clamp hinged joints to their range; defaults to true.
     #[serde(default = "clamping")]
     clamp: bool,

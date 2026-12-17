@@ -13,7 +13,7 @@ pub mod doc {
     pub use open3d_types::doc::*;
 }
 
-pub mod rig {
-    //! Skeleton posing, skinning, IK and clip sampling.
-    pub use open3d_types::rig::*;
+pub mod skeletal_animation {
+    //! Skeletons, skinning, inverse kinematics and clip sampling.
+    pub use open3d_types::skeletal_animation::*;
 }

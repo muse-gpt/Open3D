@@ -23,7 +23,7 @@
 
 pub mod gui;
 
-use open3d::{doc, rig};
+use open3d::{doc, skeletal_animation};
 use wae::{CallContext, Env, JsValue, Result, function, register_module};
 
 /// Library version used by `@wae/open-3d`.
@@ -210,37 +210,38 @@ fn doc_pick(ctx: CallContext) -> Result<JsValue> {
 ///
 /// A rotation is given as an axis and an angle in the joint's own rest space, so
 /// nothing here can rewrite the rest pose.
-#[function(js_name = "rigPose")]
-fn rig_pose(ctx: CallContext) -> Result<JsValue> {
+#[function(js_name = "skeletalAnimationPose")]
+fn skeletal_animation_pose(ctx: CallContext) -> Result<JsValue> {
     let request = ctx.arg(0)?.as_string()?;
-    let text = rig::pose(&request).map_err(native_error)?;
+    let text = skeletal_animation::pose(&request).map_err(native_error)?;
     ctx.env().string(&text)
 }
 
 /// Deforms local positions with linear blend skinning under one pose.
-#[function(js_name = "rigDeform")]
-fn rig_deform(ctx: CallContext) -> Result<JsValue> {
+#[function(js_name = "skeletalAnimationDeform")]
+fn skeletal_animation_deform(ctx: CallContext) -> Result<JsValue> {
     let request = ctx.arg(0)?.as_string()?;
-    let text = rig::deform(&request).map_err(native_error)?;
+    let text = skeletal_animation::deform(&request).map_err(native_error)?;
     ctx.env().string(&text)
 }
 
 /// Solves a two-bone chain and reports the shortfall instead of stretching.
-#[function(js_name = "rigIk")]
-fn rig_ik(ctx: CallContext) -> Result<JsValue> {
+#[function(js_name = "skeletalAnimationInverseKinematics")]
+fn skeletal_animation_inverse_kinematics(ctx: CallContext) -> Result<JsValue> {
     let request = ctx.arg(0)?.as_string()?;
-    let text = rig::ik(&request).map_err(native_error)?;
+    let text = skeletal_animation::ik(&request).map_err(native_error)?;
     ctx.env().string(&text)
 }
 
 /// Samples a keyed clip at one frame and answers the turns a pose can take.
 ///
 /// The answer is axis-and-angle rotations for every joint the clip actually
-/// moves, so it feeds straight back into `rigPose`, `rigDeform` or a render.
-#[function(js_name = "rigSample")]
-fn rig_sample(ctx: CallContext) -> Result<JsValue> {
+/// moves, so it feeds straight back into `skeletalAnimationPose`,
+/// `skeletalAnimationDeform` or a render.
+#[function(js_name = "skeletalAnimationSample")]
+fn skeletal_animation_sample(ctx: CallContext) -> Result<JsValue> {
     let request = ctx.arg(0)?.as_string()?;
-    let text = rig::sample(&request).map_err(native_error)?;
+    let text = skeletal_animation::sample(&request).map_err(native_error)?;
     ctx.env().string(&text)
 }
 
@@ -389,9 +390,9 @@ register_module![
     doc_check,
     doc_render,
     doc_pick,
-    rig_pose,
-    rig_deform,
-    rig_ik,
-    rig_sample,
+    skeletal_animation_pose,
+    skeletal_animation_deform,
+    skeletal_animation_inverse_kinematics,
+    skeletal_animation_sample,
     doc_export_glb
 ];

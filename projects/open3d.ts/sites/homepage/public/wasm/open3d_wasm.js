@@ -383,10 +383,10 @@ export function docVertices(document, request) {
  * @param {string} request
  * @returns {any}
  */
-export function rigDeform(request) {
+export function skeletalAnimationDeform(request) {
     const ptr0 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.rigDeform(ptr0, len0);
+    const ret = wasm.skeletalAnimationDeform(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -398,10 +398,10 @@ export function rigDeform(request) {
  * @param {string} request
  * @returns {any}
  */
-export function rigIk(request) {
+export function skeletalAnimationInverseKinematics(request) {
     const ptr0 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.rigIk(ptr0, len0);
+    const ret = wasm.skeletalAnimationInverseKinematics(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -413,10 +413,10 @@ export function rigIk(request) {
  * @param {string} request
  * @returns {any}
  */
-export function rigPose(request) {
+export function skeletalAnimationPose(request) {
     const ptr0 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.rigPose(ptr0, len0);
+    const ret = wasm.skeletalAnimationPose(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -428,10 +428,10 @@ export function rigPose(request) {
  * @param {string} request
  * @returns {any}
  */
-export function rigSample(request) {
+export function skeletalAnimationSample(request) {
     const ptr0 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.rigSample(ptr0, len0);
+    const ret = wasm.skeletalAnimationSample(ptr0, len0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

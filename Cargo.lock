@@ -229,7 +229,7 @@ dependencies = [
  "geometry",
  "media-mesh",
  "media-motion",
- "media-rig",
+ "media-skeletal-animation",
  "media-types",
  "serde_json",
 ]
@@ -250,7 +250,7 @@ version = "0.1.0"
 dependencies = [
  "geometry",
  "media-motion",
- "media-rig",
+ "media-skeletal-animation",
  "media-types",
  "serde",
  "serde_json",
@@ -266,7 +266,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "media-rig"
+name = "media-skeletal-animation"
 version = "0.1.0"
 dependencies = [
  "geometry",
@@ -522,7 +522,7 @@ dependencies = [
  "geometry",
  "media-gltf",
  "media-mesh",
- "media-rig",
+ "media-skeletal-animation",
  "media-types",
  "media-viewport",
  "serde",

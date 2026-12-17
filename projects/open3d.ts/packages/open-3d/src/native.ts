@@ -70,13 +70,13 @@ export interface NativeBinding {
     /** Whether a workbench window is currently open. */
     isGuiOpen(): boolean;
     /** Poses a declared skeleton; answers `{ joints }` as JSON text. */
-    rigPose(request: string): string;
+    skeletalAnimationPose(request: string): string;
     /** Deforms local positions under a declared pose; answers `{ positions }`. */
-    rigDeform(request: string): string;
+    skeletalAnimationDeform(request: string): string;
     /** Solves a two-bone chain; answers `{ elbow, effector, reached, residual }`. */
-    rigIk(request: string): string;
+    skeletalAnimationInverseKinematics(request: string): string;
     /** Samples a keyed clip; answers `{ rotations, clamped, frame, length }`. */
-    rigSample(request: string): string;
+    skeletalAnimationSample(request: string): string;
     /** Transforms a batch of points and directions by one rigid frame. */
     transformRigid(request: string): string;
     /** Composes an outer rigid frame with a batch of inner frames. */

@@ -88,7 +88,7 @@ export interface DeformResult {
 }
 
 /** The three points of a two-bone chain plus where it should reach. */
-export interface IkOptions {
+export interface InverseKinematicsOptions {
     readonly head: Vec3;
     /** Middle joint of the chain. */
     readonly joint: Vec3;
@@ -100,7 +100,7 @@ export interface IkOptions {
 }
 
 /** What a two-bone solve produced. */
-export interface IkSolution {
+export interface InverseKinematicsSolution {
     readonly elbow: Vec3;
     readonly effector: Vec3;
     readonly reached: boolean;
@@ -255,17 +255,17 @@ export interface ClipSampleResult {
 /** Poses a declared skeleton and answers every joint's head and tail. */
 export function poseSkeleton(skeleton: SkeletonDeclaration, options: PoseOptions = {}): PoseResult {
     const request = { ...skeleton, clamp: options.clamp ?? true };
-    return JSON.parse(native.rigPose(JSON.stringify(request))) as PoseResult;
+    return JSON.parse(native.skeletalAnimationPose(JSON.stringify(request))) as PoseResult;
 }
 
 /** Deforms local positions with linear blend skinning under one pose. */
 export function deformSkin(options: DeformOptions): DeformResult {
-    return JSON.parse(native.rigDeform(JSON.stringify(options))) as DeformResult;
+    return JSON.parse(native.skeletalAnimationDeform(JSON.stringify(options))) as DeformResult;
 }
 
 /** Solves a two-bone chain; an unreachable target keeps the bone lengths. */
-export function solveTwoBone(chain: IkOptions): IkSolution {
-    return JSON.parse(native.rigIk(JSON.stringify(chain))) as IkSolution;
+export function solveTwoBone(chain: InverseKinematicsOptions): InverseKinematicsSolution {
+    return JSON.parse(native.skeletalAnimationInverseKinematics(JSON.stringify(chain))) as InverseKinematicsSolution;
 }
 
 /**
@@ -277,5 +277,5 @@ export function solveTwoBone(chain: IkOptions): IkSolution {
  */
 export function sampleClip(options: ClipSampleOptions): ClipSampleResult {
     const request = { ...options, clamp: options.clamp ?? true };
-    return JSON.parse(native.rigSample(JSON.stringify(request))) as ClipSampleResult;
+    return JSON.parse(native.skeletalAnimationSample(JSON.stringify(request))) as ClipSampleResult;
 }

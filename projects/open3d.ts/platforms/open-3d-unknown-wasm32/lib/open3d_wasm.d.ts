@@ -84,22 +84,22 @@ export function docVertices(document: string, request: string): any;
 /**
  * Deforms local positions under a declared pose.
  */
-export function rigDeform(request: string): any;
+export function skeletalAnimationDeform(request: string): any;
 
 /**
  * Solves a two-bone chain.
  */
-export function rigIk(request: string): any;
+export function skeletalAnimationInverseKinematics(request: string): any;
 
 /**
  * Poses a declared skeleton.
  */
-export function rigPose(request: string): any;
+export function skeletalAnimationPose(request: string): any;
 
 /**
  * Samples a keyed clip.
  */
-export function rigSample(request: string): any;
+export function skeletalAnimationSample(request: string): any;
 
 /**
  * Transforms a batch of points and directions by one rigid frame.
@@ -131,10 +131,10 @@ export interface InitOutput {
     readonly docStamp: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly docSummary: (a: number, b: number) => [number, number, number];
     readonly docVertices: (a: number, b: number, c: number, d: number) => [number, number, number];
-    readonly rigDeform: (a: number, b: number) => [number, number, number];
-    readonly rigIk: (a: number, b: number) => [number, number, number];
-    readonly rigPose: (a: number, b: number) => [number, number, number];
-    readonly rigSample: (a: number, b: number) => [number, number, number];
+    readonly skeletalAnimationDeform: (a: number, b: number) => [number, number, number];
+    readonly skeletalAnimationInverseKinematics: (a: number, b: number) => [number, number, number];
+    readonly skeletalAnimationPose: (a: number, b: number) => [number, number, number];
+    readonly skeletalAnimationSample: (a: number, b: number) => [number, number, number];
     readonly transformRigid: (a: number, b: number) => [number, number, number];
     readonly version: () => [number, number];
     readonly __wbindgen_malloc: (a: number, b: number) => number;
