@@ -1057,18 +1057,6 @@ pub fn check_typed(document: &str, options: &CheckOptions) -> Result<media_mesh:
 /// limit violations, edge strain, flipped or collapsed faces and tracked anchor
 /// displacements. `findings` lists every problem; only `error` findings make
 /// `ok` false.
-pub fn check(document: &str, request: &str) -> Result<String, Error> {
-    let request: CheckRequest = decode_request(request)?;
-    let options = CheckOptions {
-        pose: request.pose.map(crate::review::RenderPose::from),
-        clip: request.clip.map(crate::review::RenderClip::from),
-        anchors: request.anchors,
-        rest_tolerance_mm: request.rest_tolerance_mm,
-    };
-    let report = check_typed(document, &options)?;
-    serde_json::to_string(&report).map_err(|error| Error::invalid_input(format!("check: {error}")))
-}
-
 /// Options of one binary glTF export in native form.
 #[derive(Debug, Clone)]
 pub struct GlbOptions {
@@ -2706,21 +2694,6 @@ struct EvaluateRequest {
     /// Frames per second used for `timeSeconds`; defaults to 24.
     #[serde(default)]
     fps: Option<f32>,
-}
-
-/// One health-check request: a pose, a stored clip or rest, plus anchors.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CheckRequest {
-    #[serde(default)]
-    pose: Option<RenderPoseJson>,
-    #[serde(default)]
-    clip: Option<RenderClipJson>,
-    #[serde(default)]
-    anchors: Vec<media_mesh::AnchorSpec>,
-    /// Allowed rest-pose binding drift in millimetres; defaults to 0.01.
-    #[serde(default)]
-    rest_tolerance_mm: Option<f32>,
 }
 
 fn clamping() -> bool {
