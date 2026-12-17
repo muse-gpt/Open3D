@@ -194,6 +194,19 @@ fn doc_render(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
+/// Picks the frontmost surface at one pixel of the rendered frame.
+///
+/// The request is `{ camera, width, height, x, y, pose?, clip? }`; the answer
+/// names the stable placement id, its definition, effective material slot,
+/// depth in millimetres, world normal and uv when one was rasterised.
+#[function(js_name = "docPick")]
+fn doc_pick(ctx: CallContext) -> Result<JsValue> {
+    let document = ctx.arg(0)?.as_string()?;
+    let request = ctx.arg(1)?.as_string()?;
+    let text = doc::pick(&document, &request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
 /// Poses a declared skeleton and answers each joint's head, tail and length.
 ///
 /// A rotation is given as an axis and an angle in the joint's own rest space, so
@@ -351,6 +364,7 @@ register_module![
     doc_evaluate,
     doc_check,
     doc_render,
+    doc_pick,
     rig_pose,
     rig_deform,
     rig_ik,

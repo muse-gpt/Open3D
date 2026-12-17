@@ -228,32 +228,8 @@ fn stage_mesh(document: &MeshDocument, id: DefinitionId, stage: Option<&str>) ->
 pub fn render(document: &str, request: &str) -> Result<String, Error> {
     let document = decode_document(document)?;
     let request: RenderRequest = decode_request(request)?;
-    let posed = match (&request.pose, &request.clip) {
-        (Some(_), Some(_)) => return Err(Error::invalid_input("a render takes a pose or a clip, not both")),
-        (Some(pose), None) => Some(pose_document(&document, pose)?),
-        (None, Some(clip)) => Some(clip_document(&document, clip)?),
-        (None, None) => {
-            // A per-placement material override lives on the placement, so a
-            // rest render bakes it through the evaluated view just like a posed
-            // one does.
-            if document.objects().iter().any(|object| !object.material_overrides.is_empty()) {
-                let skeleton = document.skeleton().cloned();
-                let pose = skeleton.as_ref().map_or_else(media_rig::Pose::default, media_rig::Pose::rest);
-                let state = media_mesh::EvaluatedState {
-                    skeleton,
-                    pose,
-                    object_offsets: BTreeMap::new(),
-                    morph_weights: BTreeMap::new(),
-                };
-                Some(document.evaluated_view(&state)?)
-            }
-            else {
-                None
-            }
-        }
-    };
-    let subject = posed.as_ref().unwrap_or(&document);
-    let review = media_viewport::review(subject, &request.camera, request.width, request.height, &request.options)?;
+    let subject = subject_document(&document, request.pose.as_ref(), request.clip.as_ref())?;
+    let review = media_viewport::review(&subject, &request.camera, request.width, request.height, &request.options)?;
     let mut images = serde_json::Map::new();
     for pass in review.passes() {
         if let Some(png) = review.png(pass)? {
@@ -398,6 +374,94 @@ pub fn evaluate(document: &str, request: &str) -> Result<String, Error> {
         "objects": objects,
     })
     .to_string())
+}
+
+/// Builds the document the viewport actually draws: a posed or clipped view,
+/// or the rest view with per-placement material overrides baked. Render and
+/// pick share this so a hit always lands on the same surface as the picture.
+fn subject_document(document: &MeshDocument, pose: Option<&RenderPose>, clip: Option<&RenderClip>) -> Result<MeshDocument, Error> {
+    match (pose, clip) {
+        (Some(_), Some(_)) => Err(Error::invalid_input("a render takes a pose or a clip, not both")),
+        (Some(pose), None) => pose_document(document, pose),
+        (None, Some(clip)) => clip_document(document, clip),
+        (None, None) => {
+            if document.objects().iter().any(|object| !object.material_overrides.is_empty()) {
+                let skeleton = document.skeleton().cloned();
+                let pose = skeleton.as_ref().map_or_else(media_rig::Pose::default, media_rig::Pose::rest);
+                let state = media_mesh::EvaluatedState {
+                    skeleton,
+                    pose,
+                    object_offsets: BTreeMap::new(),
+                    morph_weights: BTreeMap::new(),
+                };
+                document.evaluated_view(&state)
+            }
+            else {
+                Ok(document.clone())
+            }
+        }
+    }
+}
+
+/// Picks the frontmost surface at one pixel through the same camera and
+/// evaluated view the picture used.
+///
+/// The request carries `{ camera, width, height, x, y, pose?, clip? }`; pixel
+/// `(x, y)` is counted from the top-left, matching `docRender`. The answer is
+/// `{ x, y, width, height, hit }` where `hit` is `null` on an empty pixel or
+/// `{ object, name, definition, viewDefinition, material, depthMm, normal, uv }`.
+/// Object ids are the document's stable placement ids, so a host can select the
+/// scene-tree row without trusting display colours.
+pub fn pick(document: &str, request: &str) -> Result<String, Error> {
+    let document = decode_document(document)?;
+    let request: PickRequest = decode_request(request)?;
+    if request.width == 0 || request.height == 0 || request.x >= request.width || request.y >= request.height {
+        return Err(Error::invalid_input(format!(
+            "pick: pixel ({}, {}) is outside a {}x{} frame",
+            request.x, request.y, request.width, request.height
+        )));
+    }
+    let subject = subject_document(&document, request.pose.as_ref(), request.clip.as_ref())?;
+    let render = media_viewport::render_document(&subject, &request.camera, request.width, request.height)?;
+    let index = request.y as usize * request.width as usize + request.x as usize;
+    let object_id = render.object_ids[index];
+    let hit = if object_id == media_viewport::NO_OBJECT {
+        Value::Null
+    } else {
+        let object = document
+            .objects()
+            .iter()
+            .find(|object| object.id.0 == object_id)
+            .ok_or_else(|| Error::invalid_input(format!("pick: object {object_id} is not in the document")))?;
+        let view_definition = subject.object(object.id).map(|viewed| viewed.definition.0);
+        json!({
+            "object": object.id.0,
+            "name": object.name,
+            "definition": object.definition.0,
+            "viewDefinition": view_definition,
+            "visible": object.visible,
+            "material": render.materials[index],
+            "depthMm": render.depth_mm[index],
+            "normal": render.normals[index],
+            "uv": if render.uv_covered[index] { json!(render.uvs[index]) } else { Value::Null },
+        })
+    };
+    Ok(json!({ "x": request.x, "y": request.y, "width": request.width, "height": request.height, "hit": hit }).to_string())
+}
+
+/// One pixel pick request; frame size and coordinates match the render request.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PickRequest {
+    camera: media_viewport::Camera,
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    #[serde(default)]
+    pose: Option<RenderPose>,
+    #[serde(default)]
+    clip: Option<RenderClip>,
 }
 
 /// A 4×4 column-major matrix for a JSON answer, matching glTF's layout.
@@ -2316,6 +2380,47 @@ mod tests {
         let still = render(&stored, &json!({ "camera": camera, "width": 32, "height": 32, "passes": ["clay"] }).to_string()).expect("rest");
         let still: Value = serde_json::from_str(&still).expect("json");
         assert_ne!(hopped["images"]["clay"], still["images"]["clay"], "a placement channel reaches the picture");
+    }
+
+    #[test]
+    fn a_pixel_pick_names_the_frontmost_placement_under_the_same_camera() {
+        let empty = new_document().expect("new");
+        let placed = apply(
+            &empty,
+            r##"[{"kind":"add-boxy","name":"near","size":[100,100,40]},{"kind":"place","name":"near","definition":0,"transform":{"translation":[0,0,60]}},
+                {"kind":"add-boxy","name":"far","size":[100,100,100]},{"kind":"place","name":"far","definition":1},
+                {"kind":"add-material","name":"brass","color":"#cc9933"},
+                {"kind":"assign-material","definition":0,"by":{"kind":"bounds","min":[-60,-60,-30],"max":[60,60,30]},"slot":1}]"##,
+            None,
+        )
+        .expect("place");
+        let camera = json!({ "eye": [0, 0, 500], "target": [0, 0, 0], "projection": { "kind": "orthographic", "verticalSize": 200 } });
+        let probe = |text: &str, body: Value| -> Value {
+            serde_json::from_str(&pick(text, &body.to_string()).expect("pick")).expect("json")
+        };
+        let front = probe(&placed, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 32 }));
+        assert_eq!(front["hit"]["name"], "near");
+        assert_eq!(front["hit"]["object"], 0);
+        assert_eq!(front["hit"]["material"], 1, "the effective material slot comes back");
+        let depth = front["hit"]["depthMm"].as_f64().expect("depth");
+        assert!((420.0..=421.0).contains(&depth), "the near plate front sits 420 mm away: {depth}");
+        let corner = probe(&placed, json!({ "camera": camera, "width": 64, "height": 64, "x": 2, "y": 2 }));
+        assert!(corner["hit"].is_null(), "an empty pixel has no hit");
+
+        let hidden = apply(&placed, r#"[{"kind":"show-object","object":0,"visible":false}]"#, None).expect("hide");
+        let back = probe(&hidden, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 32 }));
+        assert_eq!(back["hit"]["name"], "far", "hiding the near plate exposes the far one");
+        assert_eq!(back["hit"]["object"], 1);
+        assert_eq!(back["hit"]["material"], 0);
+
+        let moved = apply(&placed, r#"[{"kind":"transform-object","object":0,"transform":{"translation":[0,80,60]}}]"#, None).expect("move");
+        let low = probe(&moved, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 32 }));
+        assert_eq!(low["hit"]["name"], "far", "the moved plate no longer covers the centre");
+        let high = probe(&moved, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 14 }));
+        assert_eq!(high["hit"]["name"], "near", "the lifted plate is hit where it moved to");
+
+        let error = pick(&placed, &json!({ "camera": camera, "width": 64, "height": 64, "x": 64, "y": 0 }).to_string()).expect_err("outside");
+        assert!(error.message.contains("outside"), "{}", error.message);
     }
 
     #[test]
