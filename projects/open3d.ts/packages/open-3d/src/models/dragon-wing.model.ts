@@ -7,13 +7,6 @@ interface Weights {
     readonly influences: readonly { readonly joint: number; readonly weight: number }[];
 }
 
-function segmentDistance(point: V3, a: V3, b: V3): number {
-    const span = v3.sub(b, a);
-    const lengthSq = v3.dot(span, span);
-    const t = lengthSq <= 1e-9 ? 0 : Math.min(1, Math.max(0, v3.dot(v3.sub(point, a), span) / lengthSq));
-    return v3.length(v3.sub(point, v3.add(a, v3.scale(span, t))));
-}
-
 /**
  * One bat-style wing module: arm bones from the root to the wrist, three
  * fingers fanning out from the wrist and a membrane sheet spanning leading and
@@ -96,26 +89,6 @@ export default defineModel({
             ? { positions: rawMembrane.positions, faces: rawMembrane.faces.map((face) => [...face].reverse()) }
             : rawMembrane;
 
-        const segmentBones: readonly [V3, V3][] = [
-            [root, elbow],
-            [elbow, wrist],
-            [wrist, tip1],
-            [wrist, tip2],
-            [wrist, tip3],
-        ];
-        const membraneWeights: Weights[] = membrane.positions.map((position, vertex) => {
-            let raw = segmentBones.map(([a, b]) => 1 / Math.pow(segmentDistance(position, a, b) + span * 0.012, 2.2));
-            const order = raw.map((weight, index) => ({ weight, index })).sort((a, b) => b.weight - a.weight);
-            for (const drop of order.slice(3)) raw[drop.index] = 0;
-            const total = raw.reduce((sum, weight) => sum + weight, 0) || 1;
-            raw = raw.map((weight) => weight / total);
-            const influences = raw
-                .map((weight, joint) => ({ joint, weight }))
-                .filter((entry) => entry.weight > 0.015);
-            const influenceTotal = influences.reduce((sum, entry) => sum + entry.weight, 0) || 1;
-            return { vertex, influences: influences.map((entry) => ({ joint: entry.joint, weight: entry.weight / influenceTotal })) };
-        });
-
         const armTube = (
             name: string,
             points: readonly V3[],
@@ -176,7 +149,15 @@ export default defineModel({
             { kind: 'set-weights', definition: definitionOf(3), weights: rigid(finger2.vertices, 3) },
             { kind: 'set-weights', definition: definitionOf(4), weights: rigid(finger3.vertices, 4) },
             { kind: 'set-weights', definition: definitionOf(5), weights: rigid(clawVertices, 2) },
-            { kind: 'set-weights', definition: definitionOf(6), weights: membraneWeights },
+            {
+                kind: 'auto-weights',
+                definition: definitionOf(6),
+                segments: joints.map((joint, index) => ({ joint: index, head: joint.head, tail: joint.tail })),
+                bias: span * 0.012,
+                power: 2.2,
+                maxInfluences: 3,
+                threshold: 0.015,
+            },
         );
         m.edit(commands);
 
