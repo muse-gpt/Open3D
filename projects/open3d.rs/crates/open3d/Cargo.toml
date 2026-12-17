@@ -1,0 +1,12 @@
+[package]
+name = "open3d"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Open3D facade: one public surface over the base authoring library"
+
+[dependencies]
+open3d-types = { path = "../open3d-types" }

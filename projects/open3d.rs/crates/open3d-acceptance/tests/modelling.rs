@@ -5,7 +5,7 @@
 //! same one the Node surface forwards, so a green run here means the emitted
 //! addon performs the same edit, not a parallel implementation of it.
 
-use open3d_napi::doc::{apply, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary};
+use open3d::doc::{apply, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary};
 use serde_json::Value;
 
 /// Runs a batch and returns the new document text plus the per-command results.
@@ -582,3 +582,4 @@ fn a_stored_clip_exports_as_a_valid_glb_animation() {
         assert_eq!(view.get("target"), None, "animation input carries no buffer target");
     }
 }
+

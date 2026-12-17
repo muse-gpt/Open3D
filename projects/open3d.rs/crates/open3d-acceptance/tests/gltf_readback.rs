@@ -3,7 +3,7 @@
 //! the glTF 2.0 formulas only, and compare joints and vertices with the core
 //! evaluation. Nothing here imports the boost exporter, mesh or rig crates.
 
-use open3d_napi::doc::{apply, evaluate, export_glb, new_document};
+use open3d::doc::{apply, evaluate, export_glb, new_document};
 use serde_json::Value;
 
 type Mat4 = [f32; 16];
@@ -656,3 +656,4 @@ fn a_windowed_single_lid_blink_with_texture_maps_every_vertex_without_loss() {
     assert!(mapped_corners >= 5 * 4 * 8, "corners were mapped across five samples: {mapped_corners}");
     assert!(source_vertices >= 4 * 8, "each object keeps its source vertices: {source_vertices}");
 }
+

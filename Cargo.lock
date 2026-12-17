@@ -34,7 +34,6 @@ dependencies = [
 [[package]]
 name = "boost-collection"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "boost-collection-macro",
 ]
@@ -42,7 +41,6 @@ dependencies = [
 [[package]]
 name = "boost-collection-macro"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -52,12 +50,10 @@ dependencies = [
 [[package]]
 name = "boost-console"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 
 [[package]]
 name = "boost-harness"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "boost-console",
  "boost-harness-macro",
@@ -69,7 +65,6 @@ dependencies = [
 [[package]]
 name = "boost-harness-macro"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -79,7 +74,6 @@ dependencies = [
 [[package]]
 name = "boost-math"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "boost-collection",
 ]
@@ -87,10 +81,15 @@ dependencies = [
 [[package]]
 name = "boost-source"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "bumpalo"
+version = "3.20.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "cfg-if"
@@ -101,7 +100,6 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "data-binary-core"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "boost-harness",
 ]
@@ -109,12 +107,10 @@ dependencies = [
 [[package]]
 name = "data-checksum"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 
 [[package]]
 name = "data-compression"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "data-binary-core",
  "data-checksum",
@@ -131,9 +127,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures-core"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
+
+[[package]]
+name = "futures-task"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
+
+[[package]]
+name = "futures-util"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
+dependencies = [
+ "futures-core",
+ "futures-task",
+ "pin-project-lite",
+ "slab",
+]
+
+[[package]]
 name = "geometry"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "geometry-motion",
  "geometry-types",
@@ -142,7 +161,6 @@ dependencies = [
 [[package]]
 name = "geometry-motion"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "geometry-types",
  "serde",
@@ -151,7 +169,6 @@ dependencies = [
 [[package]]
 name = "geometry-types"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "serde",
 ]
@@ -161,6 +178,17 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "js-sys"
+version = "0.3.107"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
+dependencies = [
+ "cfg-if",
+ "futures-util",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "libc"
@@ -181,7 +209,6 @@ dependencies = [
 [[package]]
 name = "media-codec"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "data-checksum",
  "data-compression",
@@ -194,12 +221,10 @@ dependencies = [
 [[package]]
 name = "media-dsp"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 
 [[package]]
 name = "media-gltf"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "geometry",
  "media-mesh",
@@ -212,7 +237,6 @@ dependencies = [
 [[package]]
 name = "media-image"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "data-checksum",
  "data-compression",
@@ -223,7 +247,6 @@ dependencies = [
 [[package]]
 name = "media-mesh"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "geometry",
  "media-motion",
@@ -236,7 +259,6 @@ dependencies = [
 [[package]]
 name = "media-motion"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "geometry",
  "media-types",
@@ -246,7 +268,6 @@ dependencies = [
 [[package]]
 name = "media-rig"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "geometry",
  "media-motion",
@@ -257,12 +278,10 @@ dependencies = [
 [[package]]
 name = "media-types"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 
 [[package]]
 name = "media-viewport"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=5377cbe8977c2a20d2fe39a04d9215b3e2120a75#5377cbe8977c2a20d2fe39a04d9215b3e2120a75"
 dependencies = [
  "geometry",
  "media-codec",
@@ -468,6 +487,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "open3d"
+version = "0.0.1"
+dependencies = [
+ "open3d-types",
+]
+
+[[package]]
 name = "open3d-acceptance"
 version = "0.0.1"
 dependencies = [
@@ -475,12 +501,22 @@ dependencies = [
  "media-mesh",
  "media-types",
  "media-viewport",
- "open3d-napi",
+ "open3d",
  "serde_json",
 ]
 
 [[package]]
 name = "open3d-napi"
+version = "0.0.1"
+dependencies = [
+ "media-types",
+ "open3d",
+ "serde_json",
+ "wae",
+]
+
+[[package]]
+name = "open3d-types"
 version = "0.0.1"
 dependencies = [
  "geometry",
@@ -491,8 +527,25 @@ dependencies = [
  "media-viewport",
  "serde",
  "serde_json",
- "wae",
 ]
+
+[[package]]
+name = "open3d-wasm"
+version = "0.0.1"
+dependencies = [
+ "media-types",
+ "open3d",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "pin-project-lite"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "proc-macro2"
@@ -513,6 +566,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustversion"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
 name = "serde"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -520,6 +579,17 @@ checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
+]
+
+[[package]]
+name = "serde-wasm-bindgen"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8302e169f0eddcc139c70f139d19d6467353af16f9fce27e8c30158036a1e16b"
+dependencies = [
+ "js-sys",
+ "serde",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -554,6 +624,12 @@ dependencies = [
  "serde_core",
  "zmij",
 ]
+
+[[package]]
+name = "slab"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "syn"
@@ -686,6 +762,50 @@ source = "git+https://github.com/doki-land/wae-framework.git?rev=7617356cedcca45
 dependencies = [
  "webview",
  "windows 0.61.3",
+]
+
+[[package]]
+name = "wasm-bindgen"
+version = "0.2.130"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c"
+dependencies = [
+ "cfg-if",
+ "rustversion",
+ "wasm-bindgen-macro",
+ "wasm-bindgen-shared",
+]
+
+[[package]]
+name = "wasm-bindgen-macro"
+version = "0.2.130"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9"
+dependencies = [
+ "quote",
+ "wasm-bindgen-macro-support",
+]
+
+[[package]]
+name = "wasm-bindgen-macro-support"
+version = "0.2.130"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a"
+dependencies = [
+ "bumpalo",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "wasm-bindgen-shared",
+]
+
+[[package]]
+name = "wasm-bindgen-shared"
+version = "0.2.130"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
+dependencies = [
+ "unicode-ident",
 ]
 
 [[package]]

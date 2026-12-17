@@ -1,0 +1,15 @@
+//! Open3D base library.
+//!
+//! This crate owns the authoring protocol and all product logic: command
+//! decoding, the neutral mesh domain calls, rig evaluation and the JSON answers
+//! every export surface returns. It never links a JavaScript host, a window or a
+//! file-system API, so the desktop addon and the browser module share exactly
+//! one implementation.
+//!
+//! Wire rules: millimetres, Y up, right-handed, local space with an explicit
+//! pivot, and stable ids for objects and mesh elements.
+
+#![deny(missing_docs)]
+
+pub mod doc;
+pub mod rig;

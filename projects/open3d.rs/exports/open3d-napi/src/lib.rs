@@ -21,10 +21,9 @@
 
 #![deny(missing_docs)]
 
-pub mod doc;
 pub mod gui;
-pub mod rig;
 
+use open3d::{doc, rig};
 use wae::{CallContext, Env, JsValue, Result, function, register_module};
 
 /// Library version used by `@wae/open-3d`.
