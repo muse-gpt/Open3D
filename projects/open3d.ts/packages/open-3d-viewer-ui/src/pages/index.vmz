@@ -329,10 +329,20 @@ export default class ViewerPage {
     onHostBinary(event) {
         const additional = event && event.additionalData;
         const metadata = additional && additional.metadata;
-        if (!metadata || metadata.type !== "reply" || !metadata.binary || !event.buffer) return;
+        if (!metadata || metadata.type !== "reply" || !metadata.binary) return;
+        let bytes = null;
+        try {
+            const buffer = event.getBuffer ? event.getBuffer() : event.buffer;
+            if (!buffer) return;
+            bytes = new Uint8Array(buffer).slice();
+            if (this._webview && this._webview.releaseBuffer) this._webview.releaseBuffer(buffer);
+        }
+        catch {
+            return;
+        }
         const id = metadata.id;
         const entry = this.binaryPending.get(id) || { metadata, images: {} };
-        entry.images[metadata.binary.pass] = new Uint8Array(event.buffer).slice();
+        entry.images[metadata.binary.pass] = bytes;
         const count = Number(metadata.binary.count) || 1;
         if (Object.keys(entry.images).length < count) {
             this.binaryPending.set(id, entry);
