@@ -4,10 +4,12 @@
             <div class="brand">Open3D<span>审看工作台</span></div>
             <div class="meta" v-if="session">
                 <span class="pill mono">rev {{ session.revision }}</span>
+                <span class="pill dirty" v-if="dirty" data-testid="dirty">未保存</span>
                 <span class="pill">摆放 {{ summary.counts.objects }}</span>
                 <span class="pill">定义 {{ summary.counts.definitions }}</span>
                 <span class="pill">面 {{ summary.counts.faces }}</span>
                 <span class="pill">骨骼 {{ summary.counts.joints }}</span>
+                <span class="pill mono path" v-if="projectPath">{{ projectPath }}</span>
             </div>
             <div class="spacer"></div>
             <div class="group">
@@ -109,6 +111,11 @@
                         >{{ choice.label }}</button>
                     </div>
                     <div class="spacer"></div>
+                    <button class="btn" type="button" :disabled="!canUndo || busy" data-action="undo" @click="undo">撤销</button>
+                    <button class="btn" type="button" :disabled="!canRedo || busy" data-action="redo" @click="redo">重做</button>
+                    <button class="btn" type="button" :disabled="busy" data-action="save" @click="save">保存</button>
+                    <button class="btn" type="button" :disabled="busy" data-action="export-glb" @click="exportFile('glb')">导出 GLB</button>
+                    <button class="btn" type="button" :disabled="busy" data-action="export-obj" @click="exportFile('obj')">导出 OBJ</button>
                     <button class="btn primary" type="button" :disabled="rendering" data-testid="render" @click="requestRender">
                         {{ rendering ? '渲染中…' : '重新渲染' }}
                     </button>
@@ -124,12 +131,14 @@
                 </div>
 
                 <footer class="statusbar">
-                    <span v-if="session" class="mono">rev {{ session.revision }}</span>
+                    <span v-if="session" class="mono" data-testid="revision">rev {{ session.revision }}</span>
                     <span v-if="session">对象 {{ summary.counts.objects }}</span>
                     <span v-if="session">材质 {{ summary.counts.materials }}</span>
+                    <span class="ok" v-if="saveInfo">{{ saveInfo }}</span>
+                    <span class="ok" v-if="exportInfo">{{ exportInfo }}</span>
                     <span class="spacer"></span>
                     <span class="mono" v-if="buildInfo">{{ buildInfo }}</span>
-                    <span>只读审看</span>
+                    <span>{{ dirty ? '有未保存修改' : '已同步' }}</span>
                 </footer>
             </section>
 
@@ -144,8 +153,33 @@
                         </div>
                     </dl>
                     <p class="hint" v-if="!selectedRows.length">没有更多字段。</p>
+                    <div class="edit" v-if="selectedKind === 'object'">
+                        <h3>对象操作</h3>
+                        <div class="group">
+                            <button class="btn" type="button" :disabled="busy" data-action="rotate-x" @click="rotateX">绕 X 轴 -90°</button>
+                            <button class="btn" type="button" :disabled="busy" data-action="toggle-visible" @click="toggleVisible">{{ selectedObjectVisible ? '隐藏' : '显示' }}</button>
+                        </div>
+                        <label class="field">材质覆盖
+                            <select :value="overrideMaterial" data-testid="override-material-select" @change="onOverrideInput">
+                                <option v-for="material in materials" :key="material.index" :value="material.index">{{ material.index }} · {{ material.name }}</option>
+                            </select>
+                        </label>
+                        <div class="group">
+                            <button class="btn" type="button" :disabled="busy" data-action="override-material" @click="applyOverride">设为覆盖</button>
+                            <button class="btn" type="button" :disabled="busy" data-action="clear-override" @click="clearOverride">清除覆盖</button>
+                        </div>
+                    </div>
+                    <div class="edit" v-if="selectedKind === 'definition'">
+                        <h3>定义修改器</h3>
+                        <p class="hint" data-testid="modifier-hint">{{ modifierHint }}</p>
+                        <label class="field">倒角宽度 mm
+                            <input type="number" min="0.5" max="60" step="0.5" :value="bevelWidth" data-testid="bevel-width" @input="onBevelInput" />
+                        </label>
+                        <button class="btn primary" type="button" :disabled="busy" data-action="apply-bevel" @click="applyBevel">{{ hasBevel ? '更新倒角' : '添加顶面倒角' }}</button>
+                    </div>
+                    <p class="hint" v-if="lastChange" data-testid="last-change">{{ lastChange }}</p>
                 </div>
-                <p class="empty" v-else>在左侧对象树或视口里选择一项。</p>
+                <p class="empty" v-else>在左侧对象树里选择一项。</p>
 
                 <h2>诊断</h2>
                 <div class="diagnostics">
@@ -290,6 +324,57 @@
     border-color: #f2c4bd;
     background: #fdf0ee;
     color: var(--danger);
+}
+
+.pill.dirty {
+    border-color: #e2b24a;
+    background: #fff4d6;
+    color: #7a5a12;
+    font-weight: 600;
+}
+
+.theme-dark .pill.dirty,
+.theme-contrast .pill.dirty {
+    border-color: #e2b24a;
+    background: #3a2f12;
+    color: #ffe8a3;
+}
+
+.pill.path {
+    max-width: 16rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.edit {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+}
+
+.edit h3 {
+    margin: 0 0 6px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.field {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 6px 0;
+    color: var(--muted);
+}
+
+.field select,
+.field input {
+    width: 8.5rem;
+    padding: 4px 6px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--ink);
 }
 
 .banner code {
@@ -661,6 +746,24 @@ export default class WorkbenchPage {
     checkOk = false;
     checkStatus = "尚未检查";
     checkFindings = [];
+    dirty = false;
+    canUndo = false;
+    canRedo = false;
+    projectPath = "";
+    busy = false;
+    details = { definitions: [] };
+    selectedKind = "";
+    selectedObject = null;
+    selectedObjectVisible = true;
+    hasBevel = false;
+    bevelIndex = 0;
+    existingBevel = null;
+    bevelWidth = 4;
+    modifierHint = "";
+    overrideMaterial = 0;
+    lastChange = "";
+    saveInfo = "";
+    exportInfo = "";
     nextId = 1;
     requestSeq = 0;
     renderStarted = 0;
@@ -700,8 +803,8 @@ export default class WorkbenchPage {
         if (message.type !== "session.open" && this.sessionId) {
             envelope.sessionId = this.sessionId;
         }
-        if (message.type === "view.render" || message.type === "scene.list" || message.type === "scene.check" || message.type === "project.save") {
-            if (this.revision > 0) envelope.baseRevision = this.revision;
+        if (message.type !== "session.open" && this.revision > 0) {
+            envelope.baseRevision = this.revision;
         }
         this.pending.set(id, message.type);
         this._webview.postMessage(JSON.stringify(envelope));
@@ -726,32 +829,90 @@ export default class WorkbenchPage {
             const failure = data.error || {};
             this.error = `${failure.code || "error"}: ${failure.message || "unknown failure"}`;
             if (kind === "view.render") this.rendering = false;
+            if (kind === "edit.commit" || kind === "edit.undo" || kind === "edit.redo" || kind === "project.save" || kind === "export.start") this.busy = false;
             if (kind === "session.open") this.statusText = "会话打开失败";
             return;
         }
         if (kind === "session.open" || kind === "scene.list") this.applySession(data.data || {});
         else if (kind === "view.render") this.applyRender(data.data || {});
         else if (kind === "scene.check") this.applyCheck(data.data || {});
+        else if (kind === "edit.commit") this.applyMutation(data.data || {}, "已提交修改");
+        else if (kind === "edit.undo") this.applyMutation(data.data || {}, "已撤销");
+        else if (kind === "edit.redo") this.applyMutation(data.data || {}, "已重做");
+        else if (kind === "project.save") this.applySave(data.data || {});
+        else if (kind === "export.start") this.applyExport(data.data || {});
+    }
+
+    applyScene(summary, details) {
+        this.summary = summary || { counts: {}, previews: [], objects: [], materials: [], clips: [] };
+        this.objects = this.summary.objects || [];
+        this.definitions = this.summary.previews || [];
+        this.materials = (this.summary.materials || []).map((material, index) => ({ ...material, index }));
+        if (details) this.details = details;
+        this.applyFilter();
+        this.refreshSelection();
     }
 
     applySession(data) {
         this.sessionId = data.sessionId || "";
         this.revision = data.revision || 0;
+        this.dirty = data.dirty === true;
+        this.canUndo = data.canUndo === true;
+        this.canRedo = data.canRedo === true;
+        this.projectPath = data.projectPath || "";
         this.session = { revision: this.revision, sessionId: this.sessionId, build: data.build || {}, capabilities: data.capabilities || {} };
-        this.summary = data.summary || { counts: {}, previews: [], objects: [], materials: [], clips: [] };
-        this.objects = this.summary.objects || [];
-        this.definitions = this.summary.previews || [];
-        this.materials = (this.summary.materials || []).map((material, index) => ({ ...material, index }));
+        this.applyScene(data.summary, data.details);
         const build = data.build || {};
         this.buildInfo = `build ${build.version || "?"} · ${build.sourceRev || "?"}${build.dirty ? "*" : ""} · ${build.profile || "?"}`;
         this.statusText = "工程已载入";
         this.error = "";
-        this.applyFilter();
         if (this.objects.length && !this.selectedKey) {
             this.selectKey("object:" + this.objects[0].id);
         }
         this.post({ type: "scene.check" });
         this.requestRender();
+    }
+
+    applyMutation(data, label) {
+        this.busy = false;
+        this.error = "";
+        this.revision = data.revision || this.revision;
+        this.session = { ...this.session, revision: this.revision };
+        this.dirty = data.dirty === true;
+        this.canUndo = data.canUndo === true;
+        this.canRedo = data.canRedo === true;
+        const affected = data.changed && Array.isArray(data.changed.affected) ? data.changed.affected : [];
+        this.lastChange = `${label} · rev ${this.revision} · 受影响 ${affected.length} 项`;
+        this.saveInfo = "";
+        this.exportInfo = "";
+        this.statusText = label;
+        this.applyScene(data.summary, data.details);
+        this.post({ type: "scene.check" });
+        this.requestRender();
+    }
+
+    applySave(data) {
+        this.busy = false;
+        this.error = "";
+        if (data.saved) {
+            this.projectPath = data.path || this.projectPath;
+            this.dirty = data.dirty === true;
+            this.canUndo = data.canUndo === true;
+            this.canRedo = data.canRedo === true;
+            this.saveInfo = `已保存 ${data.path}（${data.bytes} 字节）`;
+            this.statusText = "已保存";
+        }
+        else {
+            this.saveInfo = "";
+            this.error = "save_failed: 当前会话没有工程路径，请用 open-3d gui <project.json> 打开工程后再保存";
+        }
+    }
+
+    applyExport(data) {
+        this.busy = false;
+        this.error = "";
+        this.exportInfo = `已导出 ${String(data.format || "").toUpperCase()} · ${data.path}（${data.bytes} 字节）`;
+        this.statusText = "已导出";
     }
 
     applyCheck(data) {
@@ -807,12 +968,33 @@ export default class WorkbenchPage {
         this.selectKey(key);
     }
 
+    refreshSelection() {
+        if (!this.selectedKey) return;
+        const stillExists = this.selectedKey.startsWith("object:")
+            ? this.objects.some((entry) => "object:" + entry.id === this.selectedKey)
+            : this.definitions.some((entry) => "definition:" + entry.definition === this.selectedKey);
+        if (!stillExists) {
+            this.selectedKey = "";
+            this.selectedKind = "";
+            this.selectedObject = null;
+            this.selectedTitle = "";
+            this.selectedRows = [];
+            return;
+        }
+        this.selectKey(this.selectedKey);
+    }
+
     selectKey(key) {
         this.selectedKey = key;
         if (key.startsWith("object:")) {
             const id = Number(key.slice(7));
             const object = this.objects.find((entry) => entry.id === id);
             if (!object) return;
+            this.selectedKind = "object";
+            this.selectedObject = object;
+            this.selectedObjectVisible = object.visible !== false;
+            const override = (object.materialOverrides || []).find((entry) => entry.slot === 0);
+            this.overrideMaterial = override ? override.material : 0;
             const definition = this.definitions.find((entry) => entry.definition === object.definition);
             const min = object.worldBounds ? object.worldBounds.min : [0, 0, 0];
             const max = object.worldBounds ? object.worldBounds.max : [0, 0, 0];
@@ -820,10 +1002,10 @@ export default class WorkbenchPage {
             this.selectedRows = [
                 { label: "对象 id", value: String(object.id) },
                 { label: "源定义", value: `#${object.definition} ${definition ? definition.name : ""}` },
-                { label: "可见", value: object.visible ? "是" : "否" },
+                { label: "可见", value: this.selectedObjectVisible ? "是" : "否" },
                 { label: "世界最小", value: this.triple(min) },
                 { label: "世界最大", value: this.triple(max) },
-                { label: "材质覆盖", value: String((object.materialOverrides || []).length) },
+                { label: "槽 0 覆盖", value: override ? `材质 #${override.material}` : "无" },
             ];
             return;
         }
@@ -831,6 +1013,18 @@ export default class WorkbenchPage {
             const id = Number(key.slice(11));
             const preview = this.definitions.find((entry) => entry.definition === id);
             if (!preview) return;
+            this.selectedKind = "definition";
+            this.selectedObject = null;
+            const detail = (this.details.definitions || []).find((entry) => entry.id === id);
+            const modifiers = detail ? detail.modifiers || [] : [];
+            const bevelIndex = modifiers.findIndex((modifier) => modifier && modifier.kind === "bevel");
+            this.hasBevel = bevelIndex >= 0;
+            this.bevelIndex = bevelIndex >= 0 ? bevelIndex : 0;
+            this.existingBevel = bevelIndex >= 0 ? modifiers[bevelIndex] : null;
+            if (this.existingBevel && typeof this.existingBevel.width === "number") this.bevelWidth = this.existingBevel.width;
+            this.modifierHint = modifiers.length
+                ? `已有 ${modifiers.length} 层修改器${this.existingBevel ? ` · 倒角 ${this.existingBevel.width} mm` : ""}`
+                : "尚无修改器（可为 +Y 顶面添加单段倒角）";
             this.selectedTitle = `定义 · ${preview.name}`;
             this.selectedRows = [
                 { label: "定义 id", value: String(preview.definition) },
@@ -843,6 +1037,96 @@ export default class WorkbenchPage {
                 { label: "已蒙皮", value: preview.skinned ? `是（${preview.weightedVertices} 顶点）` : "否" },
             ];
         }
+    }
+
+    submitCommands(commands) {
+        if (this.busy) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "edit.commit", commands });
+    }
+
+    rotateX() {
+        if (!this.selectedObject) return;
+        const s = Math.SQRT1_2;
+        this.submitCommands([
+            { kind: "transform-object", object: this.selectedObject.id, transform: { rotation: [-s, 0, 0, s] } },
+        ]);
+    }
+
+    toggleVisible() {
+        if (!this.selectedObject) return;
+        this.submitCommands([
+            { kind: "show-object", object: this.selectedObject.id, visible: !this.selectedObjectVisible },
+        ]);
+    }
+
+    onOverrideInput(event) {
+        this.overrideMaterial = Number(event && event.target ? event.target.value : 0) || 0;
+    }
+
+    applyOverride() {
+        if (!this.selectedObject) return;
+        this.submitCommands([
+            { kind: "override-material", object: this.selectedObject.id, slot: 0, material: Number(this.overrideMaterial) },
+        ]);
+    }
+
+    clearOverride() {
+        if (!this.selectedObject) return;
+        this.submitCommands([
+            { kind: "override-material", object: this.selectedObject.id, slot: 0, material: null },
+        ]);
+    }
+
+    onBevelInput(event) {
+        this.bevelWidth = Number(event && event.target ? event.target.value : 4) || 4;
+    }
+
+    applyBevel() {
+        if (this.selectedKind !== "definition" || !this.selectedKey.startsWith("definition:")) return;
+        const definition = Number(this.selectedKey.slice(11));
+        const width = Number(this.bevelWidth) || 4;
+        if (this.existingBevel) {
+            this.submitCommands([
+                { kind: "modifier-update", definition, index: this.bevelIndex, modifier: { ...this.existingBevel, width } },
+            ]);
+        }
+        else {
+            this.submitCommands([
+                { kind: "modifier-add", definition, modifier: { kind: "bevel", edgesOf: { kind: "group", name: "+y" }, width, segments: 1 } },
+            ]);
+        }
+    }
+
+    undo() {
+        if (!this.canUndo || this.busy) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "edit.undo" });
+    }
+
+    redo() {
+        if (!this.canRedo || this.busy) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "edit.redo" });
+    }
+
+    save() {
+        if (this.busy) return;
+        this.busy = true;
+        this.error = "";
+        this.saveInfo = "";
+        this.post({ type: "project.save" });
+    }
+
+    exportFile(format) {
+        if (this.busy) return;
+        this.busy = true;
+        this.error = "";
+        this.exportInfo = "";
+        this.post({ type: "export.start", format });
     }
 
     triple(values) {
