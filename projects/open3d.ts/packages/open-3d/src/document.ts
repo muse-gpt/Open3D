@@ -428,6 +428,79 @@ export type Command =
       }
     | { readonly kind: 'clip-remove'; readonly name: string }
     | {
+          readonly kind: 'configure-audio';
+          readonly numerator: number;
+          readonly denominator: number;
+          readonly sampleRate: number;
+          readonly durationFrames: number;
+      }
+    | {
+          readonly kind: 'audio-asset-add';
+          readonly id: string;
+          readonly revision?: number;
+          /** Media type; defaults to `audio/wav`. */
+          readonly mediaType?: string;
+          /** The WAV file bytes as standard base64. */
+          readonly data: string;
+      }
+    | { readonly kind: 'audio-asset-remove'; readonly id: string }
+    | {
+          readonly kind: 'audio-track-add';
+          readonly id: string;
+          readonly name: string;
+          readonly trackKind: AudioTrackKind;
+          readonly gain?: number;
+          readonly muted?: boolean;
+      }
+    | {
+          readonly kind: 'audio-track-update';
+          readonly id: string;
+          readonly name?: string;
+          readonly gain?: number;
+          readonly muted?: boolean;
+      }
+    | { readonly kind: 'audio-track-remove'; readonly id: string }
+    | {
+          readonly kind: 'audio-clip-add';
+          readonly track: string;
+          readonly id: string;
+          readonly asset: string;
+          readonly startFrame: number;
+          readonly sourceIn: number;
+          readonly sourceOut: number;
+          readonly gain?: number;
+          readonly fadeIn?: number;
+          readonly fadeOut?: number;
+          readonly locked?: boolean;
+      }
+    | {
+          readonly kind: 'audio-clip-update';
+          readonly track: string;
+          readonly clip: string;
+          readonly gain?: number;
+          readonly fadeIn?: number;
+          readonly fadeOut?: number;
+          readonly locked?: boolean;
+      }
+    | { readonly kind: 'audio-clip-move'; readonly track: string; readonly clip: string; readonly startFrame: number }
+    | {
+          readonly kind: 'audio-clip-trim';
+          readonly track: string;
+          readonly clip: string;
+          readonly startFrame?: number;
+          readonly sourceIn?: number;
+          readonly sourceOut?: number;
+      }
+    | {
+          readonly kind: 'audio-clip-split';
+          readonly track: string;
+          readonly clip: string;
+          readonly atFrame: number;
+          readonly newClip: string;
+      }
+    | { readonly kind: 'audio-clip-remove'; readonly track: string; readonly clip: string }
+    | { readonly kind: 'audio-insert-frames'; readonly atFrame: number; readonly frames: number }
+    | {
           readonly kind: 'assign-material';
           readonly definition: number;
           /** A local point inside the face to assign; give this or `by`. */
@@ -1059,6 +1132,15 @@ export type CommandResult =
     | TextureAssignResult
     | ClipResult
     | ClipRemoveResult
+    | AudioConfigureResult
+    | AudioAssetAddResult
+    | AudioAssetRemoveResult
+    | AudioTrackResult
+    | AudioTrackRemoveResult
+    | AudioClipResult
+    | AudioClipSplitResult
+    | AudioClipRemoveResult
+    | AudioInsertFramesResult
     | ShapeFieldResult
     | MorphFieldResult
     | MorphRotateResult
@@ -1078,6 +1160,160 @@ export interface ClipRemoveResult {
     readonly removed: string;
     /** Clips in the document now. */
     readonly clips: number;
+}
+
+/** Use label of one audio track. */
+export type AudioTrackKind = 'dialogue' | 'sfx' | 'ambience' | 'music';
+
+/** One audio clip on a timeline track. */
+export interface AudioClipState {
+    readonly track: string;
+    readonly id: string;
+    readonly asset: string;
+    readonly startFrame: number;
+    /** Absolute project sample where the clip starts under the endpoint rule. */
+    readonly startSample: number;
+    readonly sourceIn: number;
+    readonly sourceOut: number;
+    readonly gain: number;
+    readonly fadeIn: number;
+    readonly fadeOut: number;
+    /** Locked clips keep their project frame across inserted pauses. */
+    readonly locked: boolean;
+}
+
+/** One embedded audio asset and its measured shape. */
+export interface AudioAssetState {
+    readonly id: string;
+    readonly revision: number;
+    readonly mediaType: string;
+    readonly bytes: number;
+    readonly digest: string;
+    readonly sampleRate: number;
+    readonly frames: number;
+}
+
+/** One audio track with its clips. */
+export interface AudioTrackState {
+    readonly id: string;
+    readonly name: string;
+    readonly trackKind: AudioTrackKind;
+    readonly gain: number;
+    readonly muted: boolean;
+    readonly clips: readonly AudioClipState[];
+}
+
+/** Timeline clock, embedded assets and tracks. */
+export interface AudioState {
+    readonly numerator: number;
+    readonly denominator: number;
+    readonly sampleRate: number;
+    readonly durationFrames: number;
+    readonly totalSamples: number;
+    readonly assets: readonly AudioAssetState[];
+    readonly tracks: readonly AudioTrackState[];
+}
+
+/** Mix window and temporary monitoring overrides. */
+export interface AudioMixRequest {
+    readonly startFrame?: number;
+    readonly endFrame?: number;
+    /** Temporary monitor gain, 0..=4; defaults to one. */
+    readonly monitorGain?: number;
+    /** Temporary solo track ids; empty listens to every unmuted track. */
+    readonly soloTracks?: readonly string[];
+}
+
+/** One mixed window of interleaved stereo samples. */
+export interface AudioMixResult {
+    readonly sampleRate: number;
+    readonly startSample: number;
+    readonly endSample: number;
+    readonly channels: number;
+    readonly samples: Float32Array;
+}
+
+/** Peak bins of one embedded audio asset. */
+export interface AudioWaveform {
+    readonly sampleRate: number;
+    readonly frames: number;
+    readonly peaks: readonly number[];
+}
+
+/** The timeline audio clock was configured. */
+export interface AudioConfigureResult {
+    readonly kind: 'configure-audio';
+    readonly numerator: number;
+    readonly denominator: number;
+    readonly sampleRate: number;
+    readonly durationFrames: number;
+    readonly totalSamples: number;
+}
+
+/** One audio asset was embedded. */
+export interface AudioAssetAddResult {
+    readonly kind: 'audio-asset-add';
+    readonly id: string;
+    readonly revision: number;
+    readonly bytes: number;
+    readonly sampleRate: number;
+    readonly frames: number;
+    readonly digest: string;
+    readonly assets: number;
+}
+
+/** One audio asset was removed. */
+export interface AudioAssetRemoveResult {
+    readonly kind: 'audio-asset-remove';
+    readonly removed: string;
+    readonly assets: number;
+}
+
+/** One audio track after an edit. */
+export interface AudioTrackResult {
+    readonly kind: 'audio-track-add' | 'audio-track-update';
+    readonly id: string;
+    readonly name: string;
+    readonly trackKind: AudioTrackKind;
+    readonly gain: number;
+    readonly muted: boolean;
+    readonly clips: number;
+}
+
+/** One audio track was removed. */
+export interface AudioTrackRemoveResult {
+    readonly kind: 'audio-track-remove';
+    readonly removed: string;
+    readonly tracks: number;
+}
+
+/** One audio clip after an edit. */
+export interface AudioClipResult extends AudioClipState {
+    readonly kind: 'audio-clip-add' | 'audio-clip-update' | 'audio-clip-move' | 'audio-clip-trim';
+}
+
+/** One audio clip was split into two halves. */
+export interface AudioClipSplitResult {
+    readonly kind: 'audio-clip-split';
+    readonly track: string;
+    readonly left: AudioClipState;
+    readonly right: AudioClipState;
+}
+
+/** One audio clip was removed. */
+export interface AudioClipRemoveResult {
+    readonly kind: 'audio-clip-remove';
+    readonly track: string;
+    readonly removed: string;
+    readonly clips: number;
+}
+
+/** A silent pause was inserted into the project frames. */
+export interface AudioInsertFramesResult {
+    readonly kind: 'audio-insert-frames';
+    readonly durationFrames: number;
+    readonly totalSamples: number;
+    readonly moved: number;
 }
 
 /** One embedded texture after it was stored. */
@@ -1357,6 +1593,19 @@ export interface CommandResultMap {
     'texture-assign': TextureAssignResult;
     'clip-add': ClipResult;
     'clip-remove': ClipRemoveResult;
+    'configure-audio': AudioConfigureResult;
+    'audio-asset-add': AudioAssetAddResult;
+    'audio-asset-remove': AudioAssetRemoveResult;
+    'audio-track-add': AudioTrackResult;
+    'audio-track-update': AudioTrackResult;
+    'audio-track-remove': AudioTrackRemoveResult;
+    'audio-clip-add': AudioClipResult;
+    'audio-clip-update': AudioClipResult;
+    'audio-clip-move': AudioClipResult;
+    'audio-clip-trim': AudioClipResult;
+    'audio-clip-split': AudioClipSplitResult;
+    'audio-clip-remove': AudioClipRemoveResult;
+    'audio-insert-frames': AudioInsertFramesResult;
     'assign-material': MaterialResult;
     'override-material': MaterialOverrideResult;
     'select-faces': SelectionResult;
@@ -1546,6 +1795,33 @@ export class ModelDocument {
      */
     pick(request: PickRequest): PickResult {
         return native.docPick(this.text, request) as PickResult;
+    }
+
+    /** Timeline audio state, or `null` before the timeline is configured. */
+    audioState(): AudioState | null {
+        return (native.audioState(this.text).state as AudioState | null) ?? null;
+    }
+
+    /** Mixes a project frame window into interleaved stereo samples. */
+    mixAudio(request: AudioMixRequest = {}): AudioMixResult {
+        const answer = native.audioMix(this.text, request);
+        return {
+            sampleRate: answer.sampleRate,
+            startSample: answer.startSample,
+            endSample: answer.endSample,
+            channels: answer.channels,
+            samples: new Float32Array(answer.samples),
+        };
+    }
+
+    /** Exports the timeline audio with persistent mute, gain and fades as PCM16 WAV bytes. */
+    exportAudioWav(): Uint8Array {
+        return native.audioExportWav(this.text).wav;
+    }
+
+    /** Summarizes one embedded asset's waveform into fixed peak bins. */
+    audioWaveform(asset: string, bins: number): AudioWaveform {
+        return native.audioWaveform(this.text, asset, bins);
     }
 }
 

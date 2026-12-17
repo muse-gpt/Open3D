@@ -86,6 +86,77 @@ export interface NativeImportReport {
     warnings: string[];
 }
 
+/** One audio clip on a timeline track as the native binding returns it. */
+export interface NativeAudioClip {
+    track: string;
+    id: string;
+    asset: string;
+    startFrame: number;
+    startSample: number;
+    sourceIn: number;
+    sourceOut: number;
+    gain: number;
+    fadeIn: number;
+    fadeOut: number;
+    locked: boolean;
+}
+
+/** One embedded audio asset and its measured shape. */
+export interface NativeAudioAssetState {
+    id: string;
+    revision: number;
+    mediaType: string;
+    bytes: number;
+    digest: string;
+    sampleRate: number;
+    frames: number;
+}
+
+/** One timeline track with its clips. */
+export interface NativeAudioTrackState {
+    id: string;
+    name: string;
+    trackKind: string;
+    gain: number;
+    muted: boolean;
+    clips: NativeAudioClip[];
+}
+
+/** Full timeline audio state. */
+export interface NativeAudioState {
+    numerator: number;
+    denominator: number;
+    sampleRate: number;
+    durationFrames: number;
+    totalSamples: number;
+    assets: NativeAudioAssetState[];
+    tracks: NativeAudioTrackState[];
+}
+
+/** Mix window and temporary monitoring overrides. */
+export interface NativeAudioMixRequest {
+    startFrame?: number;
+    endFrame?: number;
+    monitorGain?: number;
+    soloTracks?: readonly string[];
+}
+
+/** One mixed window of interleaved stereo samples. */
+export interface NativeAudioMixAnswer {
+    sampleRate: number;
+    startSample: number;
+    endSample: number;
+    channels: number;
+    samples: number[];
+}
+
+/** Peak bins of one embedded audio asset. */
+export interface NativeAudioWaveform {
+    sampleRate: number;
+    frames: number;
+    peaks: number[];
+}
+
 export interface NativeBinding {
     version(): string;
     build(): BuildInfo;
@@ -151,6 +222,14 @@ export interface NativeBinding {
     rotationFromAxisAngle(axis: readonly [number, number, number], degrees: number): [number, number, number, number];
     /** Imports an OBJ text or GLB binary as a fresh document plus its report. */
     docImportAsset(format: string, bytes: Uint8Array): { document: string; report: NativeImportReport };
+    /** Reads the timeline audio state; `state` is null before any timeline exists. */
+    audioState(document: string): { state: NativeAudioState | null };
+    /** Mixes a project frame window into interleaved stereo samples. */
+    audioMix(document: string, request?: NativeAudioMixRequest): NativeAudioMixAnswer;
+    /** Exports the timeline audio as PCM16 WAV bytes. */
+    audioExportWav(document: string): { bytes: number; wav: Uint8Array };
+    /** Summarizes one embedded asset's waveform into fixed peak bins. */
+    audioWaveform(document: string, asset: string, bins: number): NativeAudioWaveform;
 }
 
 const PLATFORM_PACKAGE = '@wae/open-3d-win32-x64';
