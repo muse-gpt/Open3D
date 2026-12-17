@@ -162,9 +162,9 @@ pub fn doc_diff(before: String, after: String) -> Result<JsValue, String> {
 
 /// Stamps restored content with a newer revision.
 #[wasm_function(js_name = "docStamp")]
-pub fn doc_stamp(document: String, request: Option<String>) -> Result<JsValue, String> {
-    let text = request.unwrap_or_else(|| "{}".to_owned());
-    answer(doc::stamp(&document, &text))
+fn doc_stamp(document: String, request: Option<StampDto>) -> Result<String, String> {
+    let revision = request.map(|request| request.revision).unwrap_or(0);
+    doc::stamp_typed(&document, revision).map_err(failure)
 }
 
 /// Ids, names, counts, previews and world bounds of a document.
@@ -182,15 +182,26 @@ pub fn doc_diagnose(document: String, request: Option<String>) -> Result<JsValue
 
 /// Live vertices of one definition.
 #[wasm_function(js_name = "docVertices")]
-pub fn doc_vertices(document: String, request: String) -> Result<JsValue, String> {
-    answer(doc::vertices(&document, &request))
+fn doc_vertices(document: String, request: VerticesRequestDto) -> Result<VerticesResultDto, String> {
+    let result = doc::vertices_typed(&document, request.definition).map_err(failure)?;
+    Ok(VerticesResultDto {
+        definition: result.definition,
+        vertices: result.vertices.into_iter().map(|vertex| VertexDto { id: vertex.id, position: vertex.position }).collect(),
+    })
 }
 
 /// OBJ text of one definition or of the merged visible placements.
 #[wasm_function(js_name = "docExportObj")]
-pub fn doc_export_obj(document: String, request: Option<String>) -> Result<String, String> {
-    let text = request.unwrap_or_else(|| "{}".to_owned());
-    doc::export_obj(&document, &text).map_err(failure)
+fn doc_export_obj(document: String, request: Option<ExportObjRequestDto>) -> Result<String, String> {
+    let request = request
+        .map(|request| doc::ExportObjRequest {
+            definition: request.definition,
+            name: request.name,
+            precision: request.precision,
+            stage: request.stage,
+        })
+        .unwrap_or_default();
+    doc::export_obj_typed(&document, &request).map_err(failure)
 }
 
 /// Renders the document into the requested PNG passes.
@@ -314,6 +325,36 @@ fn compose_rigid(request: ComposeRigidRequestDto) -> Result<ComposeRigidResultDt
     };
     let result = rigid::compose(&typed).map_err(failure)?;
     Ok(ComposeRigidResultDto { frames: result.frames.into_iter().map(RigidFrameDto::from_core).collect() })
+}
+
+#[wasm_object]
+struct StampDto {
+    revision: u32,
+}
+
+#[wasm_object]
+struct VerticesRequestDto {
+    definition: u32,
+}
+
+#[wasm_object]
+struct VertexDto {
+    id: u32,
+    position: [f32; 3],
+}
+
+#[wasm_object]
+struct VerticesResultDto {
+    definition: u32,
+    vertices: Vec<VertexDto>,
+}
+
+#[wasm_object]
+struct ExportObjRequestDto {
+    definition: Option<u32>,
+    name: Option<String>,
+    precision: Option<usize>,
+    stage: Option<String>,
 }
 
 #[wasm_object]

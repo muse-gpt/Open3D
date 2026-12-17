@@ -163,9 +163,9 @@ fn doc_diff(before: String, after: String) -> Result<String> {
 
 /// Gives restored content a newer revision and answers the canonical text.
 #[function(js_name = "docStamp")]
-fn doc_stamp(document: String, request: Option<String>) -> Result<String> {
-    let request = request.unwrap_or_else(|| "{}".to_owned());
-    doc::stamp(&document, &request).map_err(native_error)
+fn doc_stamp(document: String, request: Option<StampDto>) -> Result<String> {
+    let revision = request.map(|request| request.revision).unwrap_or(0);
+    doc::stamp_typed(&document, revision).map_err(native_error)
 }
 
 /// Ids, names, counts, previews and world bounds of a document.
@@ -183,15 +183,26 @@ fn doc_diagnose(document: String, request: Option<String>) -> Result<String> {
 
 /// Lists the live vertices of one definition, so a host can bind weights by id.
 #[function(js_name = "docVertices")]
-fn doc_vertices(document: String, request: String) -> Result<String> {
-    doc::vertices(&document, &request).map_err(native_error)
+fn doc_vertices(document: String, request: VerticesRequestDto) -> Result<VerticesResultDto> {
+    let result = doc::vertices_typed(&document, request.definition).map_err(native_error)?;
+    Ok(VerticesResultDto {
+        definition: result.definition,
+        vertices: result.vertices.into_iter().map(|vertex| VertexDto { id: vertex.id, position: vertex.position }).collect(),
+    })
 }
 
 /// Static OBJ text of one definition, or of every visible placement merged.
 #[function(js_name = "docExportObj")]
-fn doc_export_obj(document: String, request: Option<String>) -> Result<String> {
-    let request = request.unwrap_or_else(|| "{}".to_owned());
-    doc::export_obj(&document, &request).map_err(native_error)
+fn doc_export_obj(document: String, request: Option<ExportObjRequestDto>) -> Result<String> {
+    let request = request
+        .map(|request| doc::ExportObjRequest {
+            definition: request.definition,
+            name: request.name,
+            precision: request.precision,
+            stage: request.stage,
+        })
+        .unwrap_or_default();
+    doc::export_obj_typed(&document, &request).map_err(native_error)
 }
 
 /// Evaluates the document at one instant and answers joints, morphs, placements
@@ -325,6 +336,36 @@ fn doc_export_glb(document: String, request: Option<String>) -> Result<String> {
 /// Surfaces a domain failure with its stable code and structured facts.
 fn native_error(error: Error) -> wae_napi::Error {
     wae_napi::Error::new(core::failure(&error)).code(error.code().to_owned())
+}
+
+#[object]
+struct StampDto {
+    revision: u32,
+}
+
+#[object]
+struct VerticesRequestDto {
+    definition: u32,
+}
+
+#[object]
+struct VertexDto {
+    id: u32,
+    position: [f32; 3],
+}
+
+#[object]
+struct VerticesResultDto {
+    definition: u32,
+    vertices: Vec<VertexDto>,
+}
+
+#[object]
+struct ExportObjRequestDto {
+    definition: Option<u32>,
+    name: Option<String>,
+    precision: Option<usize>,
+    stage: Option<String>,
 }
 
 #[object]

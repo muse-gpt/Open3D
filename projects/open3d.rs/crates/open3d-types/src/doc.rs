@@ -80,15 +80,20 @@ pub fn decode_base(request: &str) -> Result<Option<u32>, Error> {
 }
 
 /// Gives restored content a newer revision and returns the canonical text.
+pub fn stamp_typed(document: &str, revision: u32) -> Result<String, Error> {
+    let mut document = decode_document(document)?;
+    document.stamp(revision)?;
+    document.to_json()
+}
+
+/// Gives restored content a newer revision and returns the canonical text.
 ///
 /// An undo or a redo swaps the body back but the result is a new state, so the
 /// revision moves forward instead of being reused. A revision that is not
 /// strictly newer is refused as `stale_revision`.
 pub fn stamp(document: &str, request: &str) -> Result<String, Error> {
-    let mut document = decode_document(document)?;
     let request: StampRequest = decode_request(request)?;
-    document.stamp(request.revision)?;
-    document.to_json()
+    stamp_typed(document, request.revision)
 }
 
 /// Ids, names, counts and world bounds a host panel can show without geometry.
@@ -178,17 +183,69 @@ pub fn diagnose(document: &str, request: &str) -> Result<String, Error> {
     Ok(json!({ "tolerance": tolerance, "closed": closed, "meshes": meshes }).to_string())
 }
 
+/// One live vertex: stable id and local position in millimetres.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VertexRecord {
+    /// Stable vertex id.
+    pub id: u32,
+    /// Local position in millimetres.
+    pub position: Vec3,
+}
+
+/// Live vertices of one definition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerticesResult {
+    /// Definition the vertices belong to.
+    pub definition: u32,
+    /// Vertices in id order.
+    pub vertices: Vec<VertexRecord>,
+}
+
+/// Lists the live vertices of one definition, so a host can bind weights by id.
+pub fn vertices_typed(document: &str, definition: u32) -> Result<VerticesResult, Error> {
+    let document = decode_document(document)?;
+    let id = DefinitionId(definition);
+    let mesh = document.definition_mesh(id).ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?;
+    Ok(VerticesResult {
+        definition: id.0,
+        vertices: mesh.vertices().map(|vertex| VertexRecord { id: vertex.id.0, position: vertex.position }).collect(),
+    })
+}
+
 /// Lists the live vertices of one definition, so a host can bind weights by id.
 ///
 /// Positions are local millimetres; the ids are the same stable ids the commands
 /// answer with, so a weight set written now keeps pointing at the same corners.
 pub fn vertices(document: &str, request: &str) -> Result<String, Error> {
-    let document = decode_document(document)?;
     let request: VerticesRequest = decode_request(request)?;
-    let id = DefinitionId(request.definition);
-    let mesh = document.definition_mesh(id).ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?;
-    let vertices: Vec<Value> = mesh.vertices().map(|vertex| json!({ "id": vertex.id.0, "position": vertex.position })).collect();
-    Ok(json!({ "definition": id.0, "vertices": vertices }).to_string())
+    let result = vertices_typed(document, request.definition)?;
+    let vertices: Vec<Value> = result.vertices.iter().map(|vertex| json!({ "id": vertex.id, "position": vertex.position })).collect();
+    Ok(json!({ "definition": result.definition, "vertices": vertices }).to_string())
+}
+
+/// What a static OBJ export needs: which definition, name and stage.
+#[derive(Debug, Clone, Default)]
+pub struct ExportObjRequest {
+    /// Definition to export; absent merges every visible placement.
+    pub definition: Option<u32>,
+    /// Optional `o` name line.
+    pub name: Option<String>,
+    /// Coordinate digits; six keeps a millimetre mesh exact enough to re-read.
+    pub precision: Option<usize>,
+    /// Export the evaluated mesh (the default) or the control cage.
+    pub stage: Option<String>,
+}
+
+/// Static OBJ text of one definition, or of every visible placement merged.
+pub fn export_obj_typed(document: &str, request: &ExportObjRequest) -> Result<String, Error> {
+    let document = decode_document(document)?;
+    let materials = document.materials().iter().map(|slot| slot.name.clone()).collect::<Vec<_>>();
+    let options = ObjOptions { name: request.name.clone(), materials, precision: request.precision };
+    let mesh = match request.definition {
+        Some(id) => stage_mesh(&document, DefinitionId(id), request.stage.as_deref())?,
+        None => merged(&document)?,
+    };
+    Ok(to_obj_with(&mesh, &options))
 }
 
 /// Static OBJ text of one definition, or of every visible placement merged.
@@ -197,15 +254,16 @@ pub fn vertices(document: &str, request: &str) -> Result<String, Error> {
 /// and emits one mesh, which is what a static consumer can read. Positions stay
 /// in millimetres exactly as authored.
 pub fn export_obj(document: &str, request: &str) -> Result<String, Error> {
-    let document = decode_document(document)?;
     let request: ExportRequest = decode_request(request)?;
-    let materials = document.materials().iter().map(|slot| slot.name.clone()).collect::<Vec<_>>();
-    let options = ObjOptions { name: request.name, materials, precision: request.precision };
-    let mesh = match request.definition {
-        Some(id) => stage_mesh(&document, DefinitionId(id), request.stage.as_deref())?,
-        None => merged(&document)?,
-    };
-    Ok(to_obj_with(&mesh, &options))
+    export_obj_typed(
+        document,
+        &ExportObjRequest {
+            definition: request.definition,
+            name: request.name,
+            precision: request.precision,
+            stage: request.stage,
+        },
+    )
 }
 
 /// 按 `stage` 取控制笼或求值网格；缺省是求值网格。

@@ -211,7 +211,7 @@ export class Project {
     private restore(index: number): ProjectCommit {
         const target = this.history[index];
         const revision = this.document.revision + 1;
-        const text = native.docStamp(target.text, JSON.stringify({ revision }));
+        const text = native.docStamp(target.text, { revision });
         const previous = this.document;
         const restored = ModelDocument.open(text);
         this.document = restored;

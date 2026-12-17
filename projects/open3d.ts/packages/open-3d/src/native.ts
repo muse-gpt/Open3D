@@ -81,15 +81,18 @@ export interface NativeBinding {
     /** Reports what changed between two document revisions as JSON text. */
     docDiff(before: string, after: string): string;
     /** Gives restored content a newer revision; the request is `{ revision }`. */
-    docStamp(document: string, request: string): string;
+    docStamp(document: string, request?: { revision: number }): string;
     /** Counts, ids and bounds as JSON text. */
     docSummary(document: string): string;
     /** Measured topology as JSON text; the request defaults to `{}`. */
     docDiagnose(document: string, request?: string): string;
-    /** Live vertices of one definition as JSON text; the request is `{ definition }`. */
-    docVertices(document: string, request: string): string;
+    /** Live vertices of one definition. */
+    docVertices(document: string, request: { definition: number }): {
+        definition: number;
+        vertices: Array<{ id: number; position: [number, number, number] }>;
+    };
     /** OBJ text of one definition or of the merged visible placements. */
-    docExportObj(document: string, request?: string): string;
+    docExportObj(document: string, request?: { definition?: number; name?: string; precision?: number; stage?: 'control' | 'evaluated' }): string;
     /** Renders the document; answers typed size and raw PNG bytes per pass. */
     docRender(document: string, request: unknown): NativeRenderAnswer;
     /** Evaluates the document at one instant; answers joints, morphs and deformed vertices. */

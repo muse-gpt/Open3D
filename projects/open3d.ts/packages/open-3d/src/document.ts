@@ -1185,15 +1185,12 @@ export class ModelDocument {
      * with, not positions it would have to match by eye.
      */
     vertices(definition: number): readonly DocumentVertex[] {
-        const answer = JSON.parse(native.docVertices(this.text, JSON.stringify({ definition }))) as {
-            readonly vertices: readonly DocumentVertex[];
-        };
-        return answer.vertices;
+        return native.docVertices(this.text, { definition }).vertices;
     }
 
     /** Static OBJ text of one definition, or of every visible placement merged. */
     exportObj(request: ExportRequest = {}): string {
-        return native.docExportObj(this.text, JSON.stringify(request));
+        return native.docExportObj(this.text, request);
     }
 
     /**
