@@ -449,6 +449,13 @@ test('the workbench answers audio state, mix, waveform and WAV export', async ()
         assert.equal(refused.ok, false);
         assert.equal(refused.error.code, 'invalid_input');
 
+        const viewerAudio = new WorkbenchSession(Project.open(project.current().text), { sessionId: 'viewer-audio', mode: 'viewer' });
+        const viewerState = ask(viewerAudio, { type: 'audio.state', baseRevision: viewerAudio.revision });
+        assert.equal(viewerState.ok, true, JSON.stringify(viewerState));
+        assert.equal(viewerState.data.audio.durationFrames, 24, 'the read-only viewer reads the saved timeline');
+        const viewerIdle = ask(viewerAudio, { type: 'audio.playback.control', action: 'status' });
+        assert.equal(viewerIdle.ok, true);
+        assert.equal(viewerIdle.data.playback.state, 'stopped', 'the viewer may control read-only playback');
         const started = ask(session, { type: 'audio.playback.start', startFrame: 0, endFrame: 12, loopEnabled: false });
         if (!started.ok && started.error.code === 'media') return;
         assert.equal(started.ok, true, JSON.stringify(started));

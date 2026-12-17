@@ -38,9 +38,15 @@
                 <select class="select" :value="clipName" @change="onClip">
                     <option v-for="clip in clips" :key="clip.name" :value="clip.name">{{ clip.name }}</option>
                 </select>
-                <button class="btn" type="button" data-testid="play" @click="togglePlay">{{ playing ? "暂停" : "播放" }}</button>
+                <button class="btn" type="button" data-testid="play" @click="togglePlay">{{ playing ? "暂停" : audioPlayback === "paused" ? "继续" : "播放" }}</button>
                 <input class="range" type="range" min="0" :max="lastFrame" step="1" :value="frame" @input="onFrame" />
                 <span class="mono frame">{{ frame }} / {{ lastFrame }}</span>
+            </div>
+            <div class="group audio" v-if="audioState" data-testid="audio-controls">
+                <button class="btn" type="button" data-testid="audio-mute" @click="toggleAudioMute">{{ audioMuted ? "取消静音" : "静音" }}</button>
+                <input class="range" type="range" min="0" max="4" step="0.05" :value="audioVolume" data-testid="audio-volume" @change="onAudioVolume" />
+                <input v-if="!clips.length" class="range" type="range" min="0" :max="audioLastFrame" step="1" :value="audioPosition" data-testid="audio-seek" @input="onAudioSeek" />
+                <span class="mono frame" data-testid="audio-position">{{ audioPosition }} / {{ audioState.durationFrames }}</span>
             </div>
             <span class="mono info" v-if="buildInfo">{{ buildInfo }}</span>
         </footer>
@@ -285,6 +291,14 @@ export default class ViewerPage {
     activeRequest = 0;
     pending = new Map();
     _webview = null;
+    audioState = null;
+    audioPlayback = "stopped";
+    audioPosition = 0;
+    audioMuted = false;
+    audioVolume = 1;
+    audioLastFrame = 0;
+    _audioTimer = null;
+    _audioGainDirty = false;
     center = [0, 0, 0];
     extent = 200;
     yaw = VIEW_ANGLES["three-quarter"][0];
@@ -371,11 +385,127 @@ export default class ViewerPage {
             const failure = data.error || {};
             this.error = `${failure.code || "error"}: ${failure.message || "unknown failure"}`;
             if (kind === "view.render") this.rendering = false;
+            if (kind === "audio.playback.start" || kind === "audio.playback.control") {
+                this.stopAudioPoll();
+                this.audioPlayback = "unavailable";
+                if (this.playing) this.startPlayTimer();
+            }
             return;
         }
         if (kind === "session.open" || kind === "scene.list") this.applySession(data.data || {});
         else if (kind === "view.render") this.applyRender(data.data || {});
         else if (kind === "shell.openEditor") this.statusText = "正在切换到编辑器";
+        else if (kind === "audio.state") this.applyAudioState(data.data || {});
+        else if (kind === "audio.playback.start" || kind === "audio.playback.control") this.applyAudioPlayback(data.data || {});
+    }
+
+    requestAudioState() {
+        this.post({ type: "audio.state" });
+    }
+
+    applyAudioState(data) {
+        if (data.sessionId && this.sessionId && data.sessionId !== this.sessionId) return;
+        this.audioState = data.audio || null;
+        if (!this.audioState) return;
+        this.audioLastFrame = Math.max(0, Number(this.audioState.durationFrames) - 1);
+        if (this.playing && (this.audioPlayback === "stopped" || this.audioPlayback === "finished")) {
+            this.startAudioFromFrame(this.frame);
+        }
+    }
+
+    startAudioFromFrame(frame) {
+        if (!this.audioState) return;
+        const last = Math.max(0, Number(this.audioState.durationFrames) - 1);
+        const start = Math.max(0, Math.min(Math.floor(Number(frame) || 0), last));
+        this.audioPosition = start;
+        this.post({
+            type: "audio.playback.start",
+            startFrame: start,
+            endFrame: Number(this.audioState.durationFrames),
+            loopEnabled: false,
+            monitorGain: this.audioMuted ? 0 : Number(this.audioVolume) || 1,
+        });
+    }
+
+    applyAudioPlayback(data) {
+        if (data.sessionId && this.sessionId && data.sessionId !== this.sessionId) return;
+        const playback = data.playback || {};
+        const state = playback.state || "stopped";
+        this.audioPlayback = state;
+        this.audioPosition = Number(playback.positionFrame) || 0;
+        if (state === "playing") {
+            this.playing = true;
+            if (this.playTimer) {
+                clearInterval(this.playTimer);
+                this.playTimer = null;
+            }
+            this.startAudioPoll();
+            if (this.clips.length) {
+                const next = Math.max(0, Math.min(this.lastFrame, this.audioPosition));
+                if (next !== this.frame) {
+                    this.frame = next;
+                    if (!this.rendering) this.requestRender();
+                }
+            }
+        }
+        else {
+            this.stopAudioPoll();
+            if (state === "paused" || state === "finished" || state === "stopped") {
+                this.playing = false;
+            }
+        }
+    }
+
+    startAudioPoll() {
+        if (this._audioTimer) return;
+        this._audioTimer = setInterval(() => {
+            if (this.audioPlayback === "playing") this.post({ type: "audio.playback.control", action: "status" });
+        }, 80);
+    }
+
+    stopAudioPoll() {
+        if (this._audioTimer) {
+            clearInterval(this._audioTimer);
+            this._audioTimer = null;
+        }
+    }
+
+    restartAudio() {
+        const position = this.audioPosition;
+        this.audioGainDirty = false;
+        if (this.audioPlayback === "playing" || this.audioPlayback === "paused") {
+            this.post({ type: "audio.playback.control", action: "stop" });
+        }
+        if (this.playing) this.startAudioFromFrame(position);
+        else if (this.audioPlayback === "paused") this.audioPlayback = "stopped";
+    }
+
+    toggleAudioMute() {
+        this.audioMuted = !this.audioMuted;
+        this.audioGainDirty = true;
+        if (this.audioPlayback === "playing") this.restartAudio();
+    }
+
+    onAudioVolume(event) {
+        const value = Number(event && event.target ? event.target.value : 1);
+        this.audioVolume = Number.isFinite(value) ? Math.max(0, Math.min(4, value)) : 1;
+        this.audioGainDirty = true;
+        if (this.audioPlayback === "playing") this.restartAudio();
+    }
+
+    onAudioSeek(event) {
+        const value = Number(event && event.target ? event.target.value : 0) || 0;
+        const target = Math.max(0, Math.min(this.audioLastFrame, Math.round(value)));
+        this.stopPlay();
+        if (this.audioPlayback === "playing" || this.audioPlayback === "paused") {
+            this.post({ type: "audio.playback.control", action: "stop" });
+        }
+        this.audioPlayback = "stopped";
+        this.audioPosition = target;
+        if (this.clips.length) {
+            this.frame = Math.max(0, Math.min(this.lastFrame, target));
+            this.requestRender();
+        }
     }
 
     applySession(data) {
@@ -395,7 +525,15 @@ export default class ViewerPage {
         this.buildInfo = `build ${build.version || "?"} · ${build.sourceRev || "?"}${build.dirty ? "*" : ""}`;
         this.statusText = "工程已载入";
         this.error = "";
+        this.stopAudioPoll();
+        if (this.audioPlayback === "playing" || this.audioPlayback === "paused") {
+            this.post({ type: "audio.playback.control", action: "stop" });
+        }
+        this.audioState = null;
+        this.audioPlayback = "stopped";
+        this.audioPosition = 0;
         this.sceneBounds();
+        this.requestAudioState();
         if (this.clips.length) {
             const first = this.clips[0].name;
             if (!this.clips.some((clip) => clip.name === this.clipName)) this.clipName = first;
@@ -425,6 +563,8 @@ export default class ViewerPage {
     onClip(event) {
         const name = event && event.target ? event.target.value : "";
         if (!name) return;
+        this.stopPlay(false);
+        this.resetAudioToFrame(0);
         this.clipName = name;
         this.frame = 0;
         this.applyClipLength();
@@ -433,9 +573,20 @@ export default class ViewerPage {
     }
 
     onFrame(event) {
-        this.stopPlay();
+        this.stopPlay(false);
         this.frame = Math.max(0, Math.min(this.lastFrame, Number(event && event.target ? event.target.value : 0) || 0));
+        this.resetAudioToFrame(this.frame);
         this.requestRender();
+    }
+
+    resetAudioToFrame(frame) {
+        if (!this.audioState) return;
+        if (this.audioPlayback === "playing" || this.audioPlayback === "paused") {
+            this.post({ type: "audio.playback.control", action: "stop" });
+        }
+        this.stopAudioPoll();
+        this.audioPlayback = "stopped";
+        this.audioPosition = Math.max(0, Math.min(this.audioLastFrame, Math.floor(Number(frame) || 0)));
     }
 
     togglePlay() {
@@ -444,8 +595,25 @@ export default class ViewerPage {
     }
 
     startPlay() {
-        if (!this.clips.length || this.playing) return;
+        if ((!this.clips.length && !this.audioState) || this.playing) return;
         this.playing = true;
+        if (this.audioState) {
+            if (this.audioPlayback === "paused" && !this.audioGainDirty) {
+                this.post({ type: "audio.playback.control", action: "resume" });
+                return;
+            }
+            this.audioGainDirty = false;
+            if (this.audioPlayback === "paused" || this.audioPlayback === "playing") {
+                this.post({ type: "audio.playback.control", action: "stop" });
+            }
+            this.startAudioFromFrame(this.frame);
+            return;
+        }
+        this.startPlayTimer();
+    }
+
+    startPlayTimer() {
+        if (!this.clips.length) return;
         this.playStartedAt = this.now();
         this.playStartFrame = this.frame;
         if (this.playTimer) clearInterval(this.playTimer);
@@ -461,10 +629,15 @@ export default class ViewerPage {
         }, 33);
     }
 
-    stopPlay() {
+    stopPlay(pauseAudio = true) {
         this.playing = false;
         if (this.playTimer) clearInterval(this.playTimer);
         this.playTimer = null;
+        if (pauseAudio && this.audioPlayback === "playing") {
+            this.audioPlayback = "paused";
+            this.stopAudioPoll();
+            this.post({ type: "audio.playback.control", action: "pause" });
+        }
     }
 
     now() {
