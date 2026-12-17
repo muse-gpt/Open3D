@@ -227,21 +227,6 @@ function rewrite(command: Command, namespace: string, rigid: Rigid, definitions:
     if (typeof source.name === 'string') next.name = prefix(namespace, source.name);
     remapLocalReferences(next, definitions, objects);
     switch (kind) {
-        case 'add-mesh': {
-            next.positions = (source.positions as readonly (readonly number[])[]).map((point) => transformPoint(rigid, point));
-            break;
-        }
-        case 'loft': {
-            next.sections = (source.sections as readonly (readonly (readonly number[])[])[]).map((section) =>
-                section.map((point) => transformPoint(rigid, point)),
-            );
-            break;
-        }
-        case 'sweep': {
-            next.path = (source.path as readonly (readonly number[])[]).map((point) => transformPoint(rigid, point));
-            if (source.up) next.up = transformVec3(rigid, source.up as readonly number[]);
-            break;
-        }
         case 'place': {
             next.transform = composePlaceTrs(rigid, source.transform as Record<string, unknown> | undefined);
             break;
@@ -259,49 +244,6 @@ function rewrite(command: Command, namespace: string, rigid: Rigid, definitions:
                 tail: transformPoint(rigid, joint.tail as readonly number[]),
                 up: transformVec3(rigid, joint.up as readonly number[]),
             }));
-            break;
-        }
-        case 'morph-add': {
-            const morph = { ...(source.morph as Record<string, unknown>) };
-            morph.offsets = (morph.offsets as readonly Record<string, unknown>[]).map((entry) => ({
-                ...entry,
-                offset: transformVec3(rigid, entry.offset as readonly number[]),
-            }));
-            next.morph = morph;
-            break;
-        }
-        case 'extrude': {
-            next.point = transformPoint(rigid, source.point as readonly number[]);
-            break;
-        }
-        case 'move-vertices': {
-            if (Array.isArray(source.delta)) next.delta = transformVec3(rigid, source.delta as readonly number[]);
-            if (Array.isArray(source.moves)) {
-                next.moves = (source.moves as readonly Record<string, unknown>[]).map((entry) => ({
-                    ...entry,
-                    delta: transformVec3(rigid, entry.delta as readonly number[]),
-                }));
-            }
-            break;
-        }
-        case 'assign-material': {
-            if (Array.isArray(source.point)) next.point = transformPoint(rigid, source.point as readonly number[]);
-            if (source.by && (source.by as Record<string, unknown>).kind === 'bounds') {
-                const bounds = source.by as Record<string, unknown>;
-                const min = bounds.min as readonly number[];
-                const max = bounds.max as readonly number[];
-                const corners: [number, number, number][] = [];
-                for (const x of [min[0]!, max[0]!]) {
-                    for (const y of [min[1]!, max[1]!]) {
-                        for (const z of [min[2]!, max[2]!]) corners.push(rigidPoint(rigid, [x, y, z]));
-                    }
-                }
-                next.by = {
-                    kind: 'bounds',
-                    min: [0, 1, 2].map((axis) => Math.min(...corners.map((corner) => corner[axis]!))),
-                    max: [0, 1, 2].map((axis) => Math.max(...corners.map((corner) => corner[axis]!))),
-                };
-            }
             break;
         }
         case 'clip-add': {
@@ -339,6 +281,9 @@ function rewrite(command: Command, namespace: string, rigid: Rigid, definitions:
             break;
         }
         default:
+            // Geometry, morphs and vertex tools author in definition-local
+            // space; the placement transform composed above carries them into
+            // the host once, so their coordinates are left untouched.
             break;
     }
     return next as unknown as Command;
