@@ -23,8 +23,11 @@
 
 #![deny(missing_docs)]
 
-use open3d::{Error, contract as core, doc, skeletal_animation};
-use wae_napi::{CallContext, JsValue, Result, function, json_text_to_js, object, register_module};
+use std::collections::HashMap;
+
+
+use open3d::{Error, contract as core, doc, review, skeletal_animation};
+use wae_napi::{Bytes, CallContext, JsValue, Nullable, Result, function, json_text_to_js, object, register_module};
 
 /// Library version used by `@wae/open-3d`.
 #[function]
@@ -206,16 +209,24 @@ fn doc_check(document: String, request: Option<String>) -> Result<String> {
     doc::check(&document, &request).map_err(native_error)
 }
 
-/// Renders the document through one camera and answers the passes as base64 PNG.
+/// Renders the document through one camera and answers the passes as PNG bytes.
+///
+/// The request and the result are typed: the JavaScript projection maps
+/// `verticalSize`, `coveredPixels` and pass bytes at this boundary, and the
+/// core receives native camera and review option values.
 #[function(js_name = "docRender")]
-fn doc_render(document: String, request: String) -> Result<String> {
-    doc::render(&document, &request).map_err(native_error)
+fn doc_render(document: String, request: RenderRequestDto) -> Result<RenderResultDto> {
+    let request = into_render_request(request)?;
+    let result = review::render_typed(&document, &request).map_err(native_error)?;
+    Ok(render_result_dto(result))
 }
 
 /// Picks the frontmost surface at one pixel of the rendered frame.
 #[function(js_name = "docPick")]
-fn doc_pick(document: String, request: String) -> Result<String> {
-    doc::pick(&document, &request).map_err(native_error)
+fn doc_pick(document: String, request: PickRequestDto) -> Result<PickResultDto> {
+    let request = into_pick_request(request)?;
+    let result = review::pick_typed(&document, &request).map_err(native_error)?;
+    Ok(pick_result_dto(result))
 }
 
 /// Poses a declared skeleton and answers each joint's head, tail and length.
@@ -264,6 +275,278 @@ fn doc_export_glb(document: String, request: Option<String>) -> Result<String> {
 /// Surfaces a domain failure with its stable code and structured facts.
 fn native_error(error: Error) -> wae_napi::Error {
     wae_napi::Error::new(core::failure(&error)).code(error.code().to_owned())
+}
+
+#[object]
+struct ProjectionDto {
+    kind: String,
+    vertical_size: Option<f32>,
+    vertical_fov_degrees: Option<f32>,
+}
+
+#[object]
+struct CameraDto {
+    eye: [f32; 3],
+    target: [f32; 3],
+    up: Option<[f32; 3]>,
+    projection: ProjectionDto,
+    near: Option<f32>,
+    far: Option<f32>,
+}
+
+#[object]
+struct ShadeDto {
+    background: Option<[u8; 3]>,
+    clay: Option<[u8; 3]>,
+    light: Option<[f32; 3]>,
+    ambient: Option<f32>,
+}
+
+#[object]
+struct BoneDto {
+    head: [f32; 3],
+    tail: [f32; 3],
+}
+
+#[object]
+struct HingeDto {
+    axis: [f32; 3],
+    low: f32,
+    high: f32,
+}
+
+#[object]
+struct JointDto {
+    name: String,
+    parent: Option<String>,
+    head: [f32; 3],
+    tail: [f32; 3],
+    up: [f32; 3],
+    hinge: Option<HingeDto>,
+}
+
+#[object]
+struct RotationDto {
+    joint: String,
+    axis: [f32; 3],
+    degrees: f32,
+}
+
+#[object]
+struct TranslationDto {
+    joint: String,
+    offset: [f32; 3],
+}
+
+#[object]
+struct PoseDto {
+    joints: Vec<JointDto>,
+    rotations: Option<Vec<RotationDto>>,
+    translations: Option<Vec<TranslationDto>>,
+    clamp: Option<bool>,
+}
+
+#[object]
+struct ClipDto {
+    name: String,
+    frame: f32,
+}
+
+#[object]
+struct RenderRequestDto {
+    camera: CameraDto,
+    width: u32,
+    height: u32,
+    passes: Option<Vec<String>>,
+    shade: Option<ShadeDto>,
+    line: Option<[u8; 3]>,
+    line_width: Option<f32>,
+    bones: Option<Vec<BoneDto>>,
+    bone: Option<[u8; 3]>,
+    bone_width: Option<f32>,
+    weight_joint: Option<u32>,
+    depth_range: Option<[f32; 2]>,
+    pose: Option<PoseDto>,
+    clip: Option<ClipDto>,
+}
+
+#[object]
+struct RenderResultDto {
+    width: u32,
+    height: u32,
+    covered_pixels: usize,
+    revision: u32,
+    images: HashMap<String, Bytes>,
+}
+
+#[object]
+struct PickRequestDto {
+    camera: CameraDto,
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+    pose: Option<PoseDto>,
+    clip: Option<ClipDto>,
+}
+
+#[object]
+struct PickHitDto {
+    object: u32,
+    name: String,
+    definition: u32,
+    view_definition: Option<u32>,
+    visible: bool,
+    material: u16,
+    depth_mm: f32,
+    normal: [f32; 3],
+    uv: Nullable<[f32; 2]>,
+}
+
+#[object]
+struct PickResultDto {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    hit: Nullable<PickHitDto>,
+}
+
+impl CameraDto {
+    fn into_core(self) -> Result<review::Camera> {
+        let projection = review::projection(&self.projection.kind, self.projection.vertical_size, self.projection.vertical_fov_degrees)
+            .map_err(native_error)?;
+        review::camera(self.eye, self.target, self.up, projection, self.near, self.far).map_err(native_error)
+    }
+}
+
+fn pose_into_core(value: PoseDto) -> review::RenderPose {
+    review::RenderPose {
+        skeleton: skeletal_animation::SkeletonDeclaration {
+            joints: value
+                .joints
+                .into_iter()
+                .map(|joint| skeletal_animation::JointDeclaration {
+                    name: joint.name,
+                    parent: joint.parent,
+                    head: joint.head,
+                    tail: joint.tail,
+                    up: joint.up,
+                    hinge: joint
+                        .hinge
+                        .map(|hinge| skeletal_animation::HingeDeclaration { axis: hinge.axis, low: hinge.low, high: hinge.high }),
+                })
+                .collect(),
+            rotations: value
+                .rotations
+                .unwrap_or_default()
+                .into_iter()
+                .map(|rotation| skeletal_animation::RotationDeclaration {
+                    joint: rotation.joint,
+                    axis: rotation.axis,
+                    degrees: rotation.degrees,
+                })
+                .collect(),
+            translations: value
+                .translations
+                .unwrap_or_default()
+                .into_iter()
+                .map(|translation| skeletal_animation::TranslationDeclaration {
+                    joint: translation.joint,
+                    offset: translation.offset,
+                })
+                .collect(),
+        },
+        clamp: value.clamp.unwrap_or(true),
+    }
+}
+
+fn into_render_request(request: RenderRequestDto) -> Result<review::RenderRequest> {
+    let camera = request.camera.into_core()?;
+    let passes = review::passes_named(request.passes.as_deref()).map_err(native_error)?;
+    let mut options = review::ReviewOptions { passes, ..review::ReviewOptions::default() };
+    if let Some(shade) = request.shade {
+        let default = review::Shade::default();
+        options.shade.background = shade.background.unwrap_or(default.background);
+        options.shade.clay = shade.clay.unwrap_or(default.clay);
+        options.shade.light = shade.light.unwrap_or(default.light);
+        options.shade.ambient = shade.ambient.unwrap_or(default.ambient);
+    }
+    if let Some(line) = request.line {
+        options.line = line;
+    }
+    if let Some(line_width) = request.line_width {
+        options.line_width = line_width;
+    }
+    if let Some(bones) = request.bones {
+        options.bones = bones.into_iter().map(|bone| review::Bone { head: bone.head, tail: bone.tail }).collect();
+    }
+    if let Some(bone) = request.bone {
+        options.bone = bone;
+    }
+    if let Some(bone_width) = request.bone_width {
+        options.bone_width = bone_width;
+    }
+    if let Some(weight_joint) = request.weight_joint {
+        options.weight_joint = weight_joint;
+    }
+    if let Some(depth_range) = request.depth_range {
+        options.depth_range = Some(depth_range);
+    }
+    Ok(review::RenderRequest {
+        camera,
+        width: request.width,
+        height: request.height,
+        pose: request.pose.map(pose_into_core),
+        clip: request.clip.map(|clip| review::RenderClip { name: clip.name, frame: clip.frame }),
+        options,
+    })
+}
+
+fn into_pick_request(request: PickRequestDto) -> Result<review::PickRequest> {
+    Ok(review::PickRequest {
+        camera: request.camera.into_core()?,
+        width: request.width,
+        height: request.height,
+        x: request.x,
+        y: request.y,
+        pose: request.pose.map(pose_into_core),
+        clip: request.clip.map(|clip| review::RenderClip { name: clip.name, frame: clip.frame }),
+    })
+}
+
+fn render_result_dto(result: review::RenderResult) -> RenderResultDto {
+    let mut images = HashMap::with_capacity(result.passes.len());
+    for pass in result.passes {
+        images.insert(review::pass_name(pass.pass).to_owned(), Bytes(pass.png));
+    }
+    RenderResultDto {
+        width: result.width,
+        height: result.height,
+        covered_pixels: result.covered_pixels,
+        revision: result.revision,
+        images,
+    }
+}
+
+fn pick_result_dto(result: review::PickResult) -> PickResultDto {
+    PickResultDto {
+        x: result.x,
+        y: result.y,
+        width: result.width,
+        height: result.height,
+        hit: Nullable(result.hit.map(|hit| PickHitDto {
+            object: hit.object,
+            name: hit.name,
+            definition: hit.definition,
+            view_definition: hit.view_definition,
+            visible: hit.visible,
+            material: hit.material,
+            depth_mm: hit.depth_mm,
+            normal: hit.normal,
+            uv: Nullable(hit.uv),
+        })),
+    }
 }
 
 register_module![

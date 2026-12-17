@@ -535,7 +535,7 @@ export class WorkbenchSession {
                 for (const key of ['camera', 'width', 'height', 'x', 'y', 'pose', 'clip']) {
                     if (request[key] !== undefined && request[key] !== null) payload[key] = request[key];
                 }
-                const answer = JSON.parse(native.docPick(this.project.current().text, JSON.stringify(payload))) as Record<string, unknown>;
+                const answer = native.docPick(this.project.current().text, payload);
                 return {
                     sessionId: this.sessionId,
                     revision: this.project.revision,

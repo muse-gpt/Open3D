@@ -490,13 +490,13 @@ export interface RenderOptions {
     readonly depthRange?: readonly [number, number];
 }
 
-/** The wire answer of one render call, before the images are decoded. */
+/** The answer of one render call: raw PNG bytes per pass. */
 export interface RenderAnswer {
     readonly width: number;
     readonly height: number;
     readonly coveredPixels: number;
     readonly revision: number;
-    readonly images: Readonly<Record<string, string>>;
+    readonly images: Readonly<Record<string, Uint8Array>>;
 }
 
 /** What to evaluate: a declared pose, a stored clip at a project frame, or neither. */
@@ -722,7 +722,7 @@ export class RenderImage {
     readonly coveredPixels: number;
     /** Revision the picture was drawn from. */
     readonly revision: number;
-    private readonly images: Readonly<Record<string, string>>;
+    private readonly images: Readonly<Record<string, Uint8Array>>;
 
     private constructor(answer: RenderAnswer) {
         this.width = answer.width;
@@ -732,9 +732,9 @@ export class RenderImage {
         this.images = answer.images;
     }
 
-    /** Decodes the answer of one render call. */
-    static from(text: string): RenderImage {
-        return new RenderImage(JSON.parse(text) as RenderAnswer);
+    /** Wraps the typed answer of one render call. */
+    static from(answer: RenderAnswer): RenderImage {
+        return new RenderImage(answer);
     }
 
     /** Which passes this render carries, in the order the core reports them. */
@@ -744,11 +744,11 @@ export class RenderImage {
 
     /** PNG bytes of one pass; a pass that was not requested throws. */
     png(pass: RenderPass): Uint8Array {
-        const encoded = this.images[pass];
-        if (encoded === undefined) {
+        const bytes = this.images[pass];
+        if (bytes === undefined) {
             throw new Error(`invalid_input: the render has no ${pass} pass`);
         }
-        return Buffer.from(encoded, 'base64');
+        return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     }
 }
 
@@ -1216,7 +1216,7 @@ export class ModelDocument {
      * trusted as a screenshot. The caller writes the bytes wherever it wants.
      */
     render(options: RenderOptions): RenderImage {
-        return RenderImage.from(native.docRender(this.text, JSON.stringify(options)));
+        return RenderImage.from(native.docRender(this.text, options));
     }
 
     /**
@@ -1248,7 +1248,7 @@ export class ModelDocument {
      * document and never writes a temporary vertex index back to the cage.
      */
     pick(request: PickRequest): PickResult {
-        return JSON.parse(native.docPick(this.text, JSON.stringify(request))) as PickResult;
+        return native.docPick(this.text, request) as PickResult;
     }
 }
 

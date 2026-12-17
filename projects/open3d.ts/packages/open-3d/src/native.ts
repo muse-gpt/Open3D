@@ -39,6 +39,37 @@ export interface ApplyEnvelope {
     changes: unknown;
 }
 
+/** One render answer as the native binding returns it: raw PNG bytes per pass. */
+export interface NativeRenderAnswer {
+    width: number;
+    height: number;
+    coveredPixels: number;
+    revision: number;
+    images: Record<string, Uint8Array>;
+}
+
+/** The frontmost surface a typed pick answered, or null on an empty pixel. */
+export interface NativePickHit {
+    object: number;
+    name: string;
+    definition: number;
+    viewDefinition?: number;
+    visible: boolean;
+    material: number;
+    depthMm: number;
+    normal: [number, number, number];
+    uv: [number, number] | null;
+}
+
+/** One pick answer as the native binding returns it. */
+export interface NativePickAnswer {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    hit: NativePickHit | null;
+}
+
 export interface NativeBinding {
     version(): string;
     build(): BuildInfo;
@@ -59,16 +90,16 @@ export interface NativeBinding {
     docVertices(document: string, request: string): string;
     /** OBJ text of one definition or of the merged visible placements. */
     docExportObj(document: string, request?: string): string;
-    /** Renders the document; answers `{ width, height, coveredPixels, images }` as JSON text. */
-    docRender(document: string, request: string): string;
+    /** Renders the document; answers typed size and raw PNG bytes per pass. */
+    docRender(document: string, request: unknown): NativeRenderAnswer;
     /** Evaluates the document at one instant; answers joints, morphs and deformed vertices. */
     docEvaluate(document: string, request?: string): string;
     /** Checks the document at rest and at one instant; answers the health report. */
     docCheck(document: string, request?: string): string;
     /** Writes the visible scene as one binary glTF; answers `{ bytes, glb }`. */
     docExportGlb(document: string, request?: string): string;
-    /** Picks the frontmost surface at one pixel; answers `{ x, y, hit }` JSON. */
-    docPick(document: string, request: string): string;
+    /** Picks the frontmost surface at one pixel; answers typed x, y, size and hit. */
+    docPick(document: string, request: unknown): NativePickAnswer;
     /** Poses a declared skeleton; answers `{ joints }` as JSON text. */
     skeletalAnimationPose(request: string): string;
     /** Deforms local positions under a declared pose; answers `{ positions }`. */

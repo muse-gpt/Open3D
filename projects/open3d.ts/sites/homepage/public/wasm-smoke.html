@@ -22,15 +22,15 @@ try {
     const summary = wasm.docSummary(documentText);
     lines.objects = summary.counts.objects;
     lines.materials = summary.counts.materials;
-    const image = wasm.docRender(documentText, JSON.stringify({
+    const image = wasm.docRender(documentText, {
         camera: { eye: [0, 0, 500], target: [0, 0, 0], projection: { kind: "orthographic", verticalSize: 300 } },
         width: 64,
         height: 64,
         passes: ["clay", "toon"],
-    }));
+    });
     lines.covered = image.coveredPixels;
     lines.passes = Object.keys(image.images).sort();
-    lines.png = image.images.clay.slice(0, 12);
+    lines.png = Array.from(image.images.clay.slice(0, 12));
     const glb = wasm.docExportGlb(documentText, JSON.stringify({ generator: "open3d-wasm-smoke" }));
     lines.glbBytes = JSON.parse(glb).bytes;
     lines.ok = true;

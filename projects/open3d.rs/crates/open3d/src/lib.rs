@@ -21,6 +21,11 @@ pub mod doc {
     pub use open3d_types::doc::*;
 }
 
+pub mod review {
+    //! Typed render and pick interface with raw pass bytes.
+    pub use open3d_types::review::*;
+}
+
 pub mod skeletal_animation {
     //! Skeletons, skinning, inverse kinematics and clip sampling.
     pub use open3d_types::skeletal_animation::*;

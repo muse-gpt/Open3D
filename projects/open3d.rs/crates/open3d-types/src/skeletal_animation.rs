@@ -18,56 +18,72 @@ use serde_json::{Value, json};
 use crate::doc::Trs;
 
 /// One joint as a host declares it; parents are named, not numbered.
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct JointDeclaration {
-    name: String,
+pub struct JointDeclaration {
+    /// Joint name, unique inside the declaration.
+    pub name: String,
+    /// Parent joint name; absent for a root joint.
     #[serde(default)]
-    parent: Option<String>,
-    head: Vec3,
-    tail: Vec3,
-    up: Vec3,
+    pub parent: Option<String>,
+    /// Joint head in rest world millimetres.
+    pub head: Vec3,
+    /// Joint tail in rest world millimetres.
+    pub tail: Vec3,
+    /// Up hint for the joint's rest frame.
+    pub up: Vec3,
     /// Optional hinge; the range is in degrees about an axis in the joint's
     /// own rest space.
     #[serde(default)]
-    hinge: Option<HingeDeclaration>,
+    pub hinge: Option<HingeDeclaration>,
 }
 
 /// The turn one joint is allowed about one axis.
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HingeDeclaration {
-    axis: Vec3,
-    low: f32,
-    high: f32,
+pub struct HingeDeclaration {
+    /// Hinge axis in the joint's own rest space.
+    pub axis: Vec3,
+    /// Lower bound in degrees.
+    pub low: f32,
+    /// Upper bound in degrees.
+    pub high: f32,
 }
 
 /// One turn about an axis in the joint's own rest space.
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RotationDeclaration {
-    joint: String,
-    axis: Vec3,
-    degrees: f32,
+pub struct RotationDeclaration {
+    /// Joint the turn applies to.
+    pub joint: String,
+    /// Axis in the joint's own rest space.
+    pub axis: Vec3,
+    /// Turn in degrees, right-handed about the axis.
+    pub degrees: f32,
 }
 
 /// One joint translation in its parent's local frame, in millimetres.
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TranslationDeclaration {
-    joint: String,
-    offset: Vec3,
+pub struct TranslationDeclaration {
+    /// Joint the offset applies to.
+    pub joint: String,
+    /// Offset in millimetres.
+    pub offset: Vec3,
 }
 
 /// Joints plus the pose to solve.
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SkeletonDeclaration {
-    joints: Vec<JointDeclaration>,
+pub struct SkeletonDeclaration {
+    /// Declared joints; parents are named rather than numbered.
+    pub joints: Vec<JointDeclaration>,
+    /// Turns applied after binding the rest pose.
     #[serde(default)]
-    rotations: Vec<RotationDeclaration>,
+    pub rotations: Vec<RotationDeclaration>,
+    /// Joint translations applied after binding the rest pose.
     #[serde(default)]
-    translations: Vec<TranslationDeclaration>,
+    pub translations: Vec<TranslationDeclaration>,
 }
 
 /// One vertex's link to a joint, named.
