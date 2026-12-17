@@ -6,7 +6,7 @@
     "scripts": {
         "build": "pnpm run build:napi && pnpm run build:ts && pnpm run build:ui",
         "build:ts": "pnpm --filter @wae/open-3d run build",
-        "build:napi": "cargo build -p open3d-napi --release && node scripts/stage-native.mjs",
+        "build:napi": "cargo build -p open3d-napi -p open3d-desktop --release && node scripts/stage-native.mjs",
         "build:wasm": "node scripts/build-wasm.mjs",
         "build:ui": "pnpm --filter @wae/open-3d-editor-ui run build && pnpm --filter @wae/open-3d-editor-ui run stage && pnpm --filter @wae/open-3d-viewer-ui run build && pnpm --filter @wae/open-3d-viewer-ui run stage",
         "check:ui": "pnpm --filter @wae/open-3d-editor-ui run check && pnpm --filter @wae/open-3d-viewer-ui run check",

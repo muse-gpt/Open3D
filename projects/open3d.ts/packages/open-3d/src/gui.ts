@@ -8,12 +8,61 @@
  * export all run through the public `Project` and `ModelDocument` APIs here.
  */
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ModelDocument } from './document.js';
 import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass } from './document.js';
 import { native } from './native.js';
 import { Project } from './project.js';
+
+/**
+ * The desktop host binding: window slot, static content, message queue and
+ * event pump owned by WAE. It is a separate addon from the headless SDK export
+ * and is loaded only when a workbench actually opens.
+ */
+interface DesktopBinding {
+    openWindow(request: Record<string, unknown>): WorkbenchOpenResult;
+    pumpWindowEvents(): string[];
+    postWindowMessage(message: string): void;
+    closeWindow(): void;
+    isWindowOpen(): boolean;
+}
+
+const desktopRequire = createRequire(import.meta.url);
+const DESKTOP_FILE = 'open-3d-desktop.win32-x64.node';
+let desktopBinding: DesktopBinding | null = null;
+
+/** Loads the desktop host on demand; a headless SDK never reaches this path. */
+function desktop(): DesktopBinding {
+    if (desktopBinding !== null) return desktopBinding;
+    const errors: string[] = [];
+    const candidates: string[] = [];
+    if (process.env.OPEN3D_DESKTOP) candidates.push(process.env.OPEN3D_DESKTOP);
+    const mainCandidates = [process.env.OPEN3D_NATIVE, '@wae/open-3d-win32-x64'].filter((value): value is string => typeof value === 'string' && value !== '');
+    for (const main of mainCandidates) {
+        try {
+            const sibling = join(dirname(desktopRequire.resolve(main)), DESKTOP_FILE);
+            if (existsSync(sibling) && !candidates.includes(sibling)) candidates.push(sibling);
+        }
+        catch (error) {
+            errors.push(`${main}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    for (const candidate of candidates) {
+        try {
+            desktopBinding = desktopRequire(candidate) as DesktopBinding;
+            return desktopBinding;
+        }
+        catch (error) {
+            errors.push(`${candidate}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+    throw new Error(
+        'Open3D desktop host is not available. Set OPEN3D_DESKTOP to the desktop addon, or install the platform package that ships it.\n' +
+            `Tried:\n${errors.map((line) => `  - ${line}`).join('\n')}`,
+    );
+}
 
 /** Which desktop entry the host starts: the read-only viewer or the editor. */
 export type WorkbenchMode = 'editor' | 'viewer';
@@ -545,8 +594,7 @@ export function openWorkbench(options: WorkbenchOpenOptions = {}): WorkbenchOpen
         ...(options.initial !== undefined ? { initial: options.initial } : {}),
     });
     const title = options.title ?? (mode === 'viewer' ? 'Open3D Viewer' : 'Open3D Editor');
-    const raw = native.openGui(JSON.stringify({ contentDir, title, sessionId, revision: project.revision }));
-    const result = JSON.parse(raw) as WorkbenchOpenResult;
+    const result = desktop().openWindow({ contentDir, title, sessionId, revision: project.revision });
     if (result.opened) {
         active = { session: projectSession, canvas: { width: mode === 'viewer' ? 1280 : 1080, height: 760 } };
     }
@@ -562,23 +610,29 @@ export function openWorkbench(options: WorkbenchOpenOptions = {}): WorkbenchOpen
  * refuses a revision it has moved past.
  */
 export function pumpWorkbenchEvents(): boolean {
-    const requests = native.pumpEvents();
-    if (requests === null) {
+    const host = desktop();
+    const requests = host.pumpWindowEvents();
+    if (requests.length === 0 && !host.isWindowOpen()) {
         active = null;
         return false;
     }
     if (active === null) {
-        const parsed = JSON.parse(requests) as Record<string, unknown>[];
-        for (const request of parsed) {
-            native.guiReply(JSON.stringify({ type: 'reply', id: request.id ?? null, ok: false, error: { code: 'gui_not_ready', message: 'no workbench session is active' } }));
+        for (const text of requests) {
+            const request = parseRequest(text);
+            host.postWindowMessage(JSON.stringify({ type: 'reply', id: request?.id ?? null, ok: false, error: { code: 'gui_not_ready', message: 'no workbench session is active' } }));
         }
-        return native.isGuiOpen();
+        return host.isWindowOpen();
     }
     const session = active.session;
     let handoff: { project: Project; projectPath?: string; initial?: WorkbenchInitialView } | null = null;
-    for (const request of JSON.parse(requests) as Record<string, unknown>[]) {
+    for (const text of requests) {
+        const request = parseRequest(text);
+        if (request === null) {
+            host.postWindowMessage(JSON.stringify({ type: 'reply', id: null, ok: false, error: { code: 'invalid_json', message: 'the page message is not a JSON object' } }));
+            continue;
+        }
         const reply = session.handle(request);
-        native.guiReply(JSON.stringify(reply));
+        host.postWindowMessage(JSON.stringify(reply));
         const answer = reply as { ok?: unknown; data?: { toEditor?: unknown; initial?: WorkbenchInitialView } };
         if (answer.ok === true && answer.data?.toEditor === true) {
             handoff = {
@@ -597,7 +651,18 @@ export function pumpWorkbenchEvents(): boolean {
             console.error(`open-3d: could not open the editor (${error instanceof Error ? error.message : String(error)})`);
         }
     }
-    return native.isGuiOpen();
+    return host.isWindowOpen();
+}
+
+/** Parses one page message; anything that is not a JSON object reads as null. */
+function parseRequest(text: string): Record<string, unknown> | null {
+    try {
+        const value: unknown = JSON.parse(text);
+        return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+    }
+    catch {
+        return null;
+    }
 }
 
 /** The live session behind the window, or `undefined` when none is open. */
@@ -608,10 +673,10 @@ export function activeWorkbenchSession(): WorkbenchSession | undefined {
 /** Closes the workbench window and releases its session. */
 export function closeWorkbench(): void {
     active = null;
-    native.closeGui();
+    if (desktopBinding !== null) desktopBinding.closeWindow();
 }
 
 /** Whether a workbench window is currently alive in this process. */
 export function isWorkbenchOpen(): boolean {
-    return native.isGuiOpen();
+    return desktopBinding !== null && desktopBinding.isWindowOpen();
 }

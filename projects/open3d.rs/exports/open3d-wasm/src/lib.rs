@@ -1,32 +1,27 @@
 //! Browser WebAssembly export for Open3D.
 //!
-//! Pure export: this crate owns only the function signatures, the JSON
-//! conversion and error text. Every command, revision rule and evaluation path
-//! lives in the `open3d` facade over `open3d-types`. The typed exports come
-//! from `wae-wasm`, so this crate names no `wasm-bindgen` type or attribute and
-//! cannot drift from the N-API surface by choosing its own conversion.
+//! Pure export: this crate owns only the function signatures, the WAE value
+//! conversion and the error text. Every command, revision rule and evaluation
+//! path lives in the `open3d` facade over `open3d-types`; the production
+//! dependency list is exactly `open3d` and `wae-wasm`, so this crate names no
+//! `wasm-bindgen` type or attribute and cannot drift from the N-API surface by
+//! choosing its own conversion.
 //!
 //! Units, axes, winding and identity rules are the frozen contract reported by
 //! `contractSurface`; nothing here re-implements them.
 
 #![deny(missing_docs)]
 
-use open3d::{doc, skeletal_animation};
-use serde_json::Value;
-use wae_wasm::{JsValue, wasm_function};
+use open3d::{Error, contract as core, doc, skeletal_animation};
+use wae_wasm::{JsValue, json_text_to_js, wasm_function, wasm_object};
 
-fn failure(error: media_types::Error) -> String {
-    open3d_binding::failure(&error)
+fn failure(error: Error) -> String {
+    core::failure(&error)
 }
 
-fn to_js(value: &Value) -> Result<JsValue, String> {
-    wae_wasm::json_to_js(value).map_err(|error| format!("bind_failed: {error}"))
-}
-
-fn answer(result: Result<String, media_types::Error>) -> Result<JsValue, String> {
+fn answer(result: Result<String, Error>) -> Result<JsValue, String> {
     let text = result.map_err(failure)?;
-    let value: Value = serde_json::from_str(&text).map_err(|error| format!("invalid_json: {error}"))?;
-    to_js(&value)
+    json_text_to_js(&text).map_err(|error| error.to_string())
 }
 
 /// Library version shared with the desktop addon.
@@ -36,21 +31,109 @@ pub fn version() -> String {
 }
 
 /// Build provenance of this WebAssembly module.
+#[wasm_object]
+struct BuildInfo {
+    /// Crate version.
+    pub version: String,
+    /// Commit the module was compiled from (`unknown` outside a checkout).
+    pub source_rev: String,
+    /// Whether that tree had uncommitted changes.
+    pub dirty: bool,
+    /// Upstream geometry pin from the workspace manifest.
+    pub geometry_rev: String,
+    /// `debug` or `release`.
+    pub profile: String,
+}
+
+/// Build provenance of this WebAssembly module.
 #[wasm_function(js_name = "build")]
-pub fn build_info() -> Result<JsValue, String> {
-    to_js(&serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "sourceRev": env!("OPEN3D_SOURCE_REV"),
-        "dirty": env!("OPEN3D_SOURCE_DIRTY") == "true",
-        "geometryRev": env!("OPEN3D_GEOMETRY_REV"),
-        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
-    }))
+fn build_info() -> Result<BuildInfo, String> {
+    Ok(BuildInfo {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        source_rev: env!("OPEN3D_SOURCE_REV").to_owned(),
+        dirty: env!("OPEN3D_SOURCE_DIRTY") == "true",
+        geometry_rev: env!("OPEN3D_GEOMETRY_REV").to_owned(),
+        profile: if cfg!(debug_assertions) { "debug" } else { "release" }.to_owned(),
+    })
+}
+
+#[wasm_object]
+struct ContractUnits {
+    name: String,
+    per_metre: f64,
+}
+
+#[wasm_object]
+struct ContractSpace {
+    stored: String,
+    pivot: String,
+    world_derived: bool,
+}
+
+#[wasm_object]
+struct ContractIdentity {
+    objects: String,
+    elements: String,
+    reorder_stable: bool,
+}
+
+#[wasm_object]
+struct ContractFormats {
+    export: Vec<String>,
+    planned: Vec<String>,
+}
+
+/// Browser projection of the frozen authoring contract.
+#[wasm_object]
+struct ContractSurface {
+    /// Contract schema namespace.
+    pub schema: String,
+    /// Length unit and its metre scale.
+    pub units: ContractUnits,
+    /// World up axis.
+    pub up: Vec<f32>,
+    /// World forward axis.
+    pub forward: Vec<f32>,
+    /// World right axis.
+    pub right: Vec<f32>,
+    /// Handedness of the world basis.
+    pub handedness: String,
+    /// Local-space rules.
+    pub space: ContractSpace,
+    /// Stable identity rules.
+    pub identity: ContractIdentity,
+    /// Export format coverage.
+    pub formats: ContractFormats,
+}
+
+impl From<core::ContractSurface> for ContractSurface {
+    fn from(value: core::ContractSurface) -> Self {
+        Self {
+            schema: value.schema,
+            units: ContractUnits { name: value.units.name, per_metre: value.units.per_metre },
+            up: value.up.to_vec(),
+            forward: value.forward.to_vec(),
+            right: value.right.to_vec(),
+            handedness: value.handedness,
+            space: ContractSpace {
+                stored: value.space.stored,
+                pivot: value.space.pivot,
+                world_derived: value.space.world_derived,
+            },
+            identity: ContractIdentity {
+                objects: value.identity.objects,
+                elements: value.identity.elements,
+                reorder_stable: value.identity.reorder_stable,
+            },
+            formats: ContractFormats { export: value.formats.export, planned: value.formats.planned },
+        }
+    }
 }
 
 /// The frozen basis a host must agree with before sending authoring work.
 #[wasm_function(js_name = "contractSurface")]
-pub fn contract_surface() -> Result<JsValue, String> {
-    to_js(&open3d_binding::contract_surface())
+fn contract_surface() -> Result<ContractSurface, String> {
+    Ok(core::contract_surface().into())
 }
 
 /// Canonical JSON text of a new, empty modelling document.
@@ -176,4 +259,3 @@ pub fn transform_rigid(request: String) -> Result<JsValue, String> {
 pub fn compose_rigid(request: String) -> Result<JsValue, String> {
     answer(doc::compose_rigid(&request))
 }
-

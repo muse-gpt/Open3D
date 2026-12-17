@@ -69,16 +69,6 @@ export interface NativeBinding {
     docExportGlb(document: string, request?: string): string;
     /** Picks the frontmost surface at one pixel; answers `{ x, y, hit }` JSON. */
     docPick(document: string, request: string): string;
-    /** Opens the desktop workbench window; the options are JSON text. */
-    openGui(options: string): string;
-    /** Pumps window messages; answers a JSON array of page requests, or null when gone. */
-    pumpEvents(): string | null;
-    /** Posts one JSON reply back to the workbench page. */
-    guiReply(message: string): void;
-    /** Closes the workbench window and releases its session. */
-    closeGui(): void;
-    /** Whether a workbench window is currently open. */
-    isGuiOpen(): boolean;
     /** Poses a declared skeleton; answers `{ joints }` as JSON text. */
     skeletalAnimationPose(request: string): string;
     /** Deforms local positions under a declared pose; answers `{ positions }`. */

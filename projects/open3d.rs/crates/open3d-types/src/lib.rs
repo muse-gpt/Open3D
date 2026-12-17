@@ -11,5 +11,8 @@
 
 #![deny(missing_docs)]
 
+pub mod contract;
 pub mod doc;
 pub mod skeletal_animation;
+
+pub use media_types::Error;

@@ -198,6 +198,10 @@ if (!existsSync(join(platform, 'open-3d.win32-x64.node'))) {
     console.error('missing projects/open3d.ts/platforms/open-3d-win32-x64/open-3d.win32-x64.node, run `pnpm run build:napi` first');
     process.exit(1);
 }
+if (!existsSync(join(platform, 'open-3d-desktop.win32-x64.node'))) {
+    console.error('missing projects/open3d.ts/platforms/open-3d-win32-x64/open-3d-desktop.win32-x64.node, run `pnpm run build:napi` first');
+    process.exit(1);
+}
 
 const workspace = mkdtempSync(join(tmpdir(), 'open-3d-install-'));
 let movedWorkspace = null;
@@ -235,6 +239,9 @@ try {
     }
     if (!existsSync(join(workspace, 'node_modules/@wae/open-3d/dist/gui-viewer/index.html'))) {
         throw new Error('the installed @wae/open-3d package is missing dist/gui-viewer/index.html');
+    }
+    if (!existsSync(join(workspace, 'node_modules/@wae/open-3d-win32-x64/open-3d-desktop.win32-x64.node'))) {
+        throw new Error('the installed platform package is missing open-3d-desktop.win32-x64.node');
     }
 
     // The probe imports the installed package, so a path override would hide a
