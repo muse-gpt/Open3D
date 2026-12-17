@@ -14,8 +14,12 @@
 
 use std::collections::HashMap;
 
+use open3d::command::{
+    Axis, Command as CoreCommand, FaceSelection, Hinge, Influence, JointRecord, JointRole, Modifier, Morph, TextureUsage, VertexId,
+    VertexMove as CoreVertexMove, VertexOffset, UvSample as CoreUvSample, WeightedVertex,
+};
 use open3d::{Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
-use wae_wasm::{Bytes, Nullable, wasm_function, wasm_object};
+use wae_wasm::{Bytes, Nullable, NullableField, wasm_function, wasm_object};
 
 fn failure(error: Error) -> String {
     core::failure(&error)
@@ -159,13 +163,370 @@ struct ApplyAnswer {
     changes: ChangeSetDto,
 }
 
+#[wasm_object(deny_unknown_fields)]
+struct UvSampleDto {
+    face: u32,
+    corner: u32,
+    uv: [f32; 2],
+}
+
+#[wasm_object(deny_unknown_fields)]
+struct VertexMoveDto {
+    vertex: u32,
+    delta: [f32; 3],
+}
+
+#[wasm_object(tag = "kind", deny_unknown_fields)]
+enum FaceSelectionDto {
+    #[js_name = "ids"]
+    Ids { ids: Vec<u32> },
+    #[js_name = "group"]
+    Group { name: String },
+    #[js_name = "bounds"]
+    Bounds { min: [f32; 3], max: [f32; 3] },
+}
+
+#[wasm_object(tag = "kind", deny_unknown_fields)]
+enum ModifierDto {
+    #[js_name = "bevel"]
+    Bevel { edges: Vec<[u32; 2]>, width: f32, segments: Option<u32> },
+    #[js_name = "mirror"]
+    Mirror { axis: String, tolerance: Option<f32> },
+    #[js_name = "subdivide"]
+    Subdivide { levels: Option<u32> },
+}
+
+#[wasm_object(deny_unknown_fields)]
+struct VertexOffsetDto {
+    vertex: u32,
+    offset: [f32; 3],
+}
+
+#[wasm_object(deny_unknown_fields)]
+struct MorphDto {
+    name: String,
+    weight: Option<f32>,
+    offsets: Option<Vec<VertexOffsetDto>>,
+}
+
+#[wasm_object(deny_unknown_fields)]
+struct SkinInfluenceDto {
+    joint: u32,
+    weight: f32,
+}
+
+#[wasm_object(deny_unknown_fields)]
+struct VertexWeightsDto {
+    vertex: u32,
+    influences: Option<Vec<SkinInfluenceDto>>,
+}
+
+#[wasm_object(deny_unknown_fields)]
+struct JointRecordDto {
+    name: String,
+    parent: Option<String>,
+    head: [f32; 3],
+    tail: [f32; 3],
+    up: [f32; 3],
+    role: Option<String>,
+    hinge: Option<HingeDto>,
+}
+
+/// One authoring command in JavaScript spelling, converted to the typed core enum.
+#[wasm_object(tag = "kind", deny_unknown_fields)]
+enum CommandDto {
+    AddBoxy { name: String, size: [f32; 3] },
+    AddMesh { name: String, positions: Vec<[f32; 3]>, faces: Vec<Vec<u32>> },
+    Loft {
+        name: String,
+        sections: Vec<Vec<[f32; 3]>>,
+        closed_profile: Option<bool>,
+        cap_ends: Option<bool>,
+    },
+    Sweep {
+        name: String,
+        path: Vec<[f32; 3]>,
+        profile: Vec<[f32; 2]>,
+        up: Option<[f32; 3]>,
+        scales: Option<Vec<f32>>,
+        twist: Option<Vec<f32>>,
+        cap_ends: Option<bool>,
+    },
+    Bridge { definition: u32, a: Vec<u32>, b: Vec<u32> },
+    MarkSeams { definition: u32, edges: Option<Vec<[u32; 2]>>, edges_of: Option<FaceSelectionDto> },
+    Unwrap { definition: u32, padding: Option<f32>, resolution: Option<u32> },
+    SetUvs { definition: u32, samples: Vec<UvSampleDto> },
+    ClearUvs { definition: u32 },
+    SetWeights { definition: u32, weights: Vec<VertexWeightsDto> },
+    ClearWeights { definition: u32 },
+    PaintWeights { definition: u32, joint: u32, point: [f32; 3], radius: f32, weight: f32 },
+    MorphAdd { definition: u32, morph: MorphDto },
+    MorphWeight { definition: u32, name: String, weight: f32 },
+    MorphRemove { definition: u32, name: String },
+    ModifierAdd { definition: u32, modifier: ModifierDto },
+    ModifierUpdate { definition: u32, index: usize, modifier: ModifierDto },
+    ModifierRemove { definition: u32, index: usize },
+    ModifierReorder { definition: u32, from: usize, to: usize },
+    ModifierApply { definition: u32, index: usize },
+    Place { name: String, definition: u32, transform: Option<TrsDto> },
+    TransformObject { object: u32, transform: TrsDto },
+    ShowObject { object: u32, visible: bool },
+    Extrude { definition: u32, point: [f32; 3], distance: f32, tolerance: Option<f32> },
+    Inset { definition: u32, point: [f32; 3], amount: f32, tolerance: Option<f32> },
+    Mirror { definition: u32, axis: String, tolerance: Option<f32> },
+    Weld { definition: u32, tolerance: f32 },
+    AddMaterial { name: String, color: String },
+    SkeletonSet { joints: Vec<JointRecordDto> },
+    SkeletonClear,
+    TextureAdd { name: String, media_type: Option<String>, data: String },
+    TextureAssign { slot: u16, texture: Nullable<u16>, usage: Option<String> },
+    ClipAdd { clip: ClipDto },
+    ClipRemove { name: String },
+    AssignMaterial {
+        definition: u32,
+        point: Option<[f32; 3]>,
+        by: Option<FaceSelectionDto>,
+        slot: u16,
+        tolerance: Option<f32>,
+    },
+    OverrideMaterial { object: u32, slot: u16, material: NullableField<u16> },
+    SelectFaces { definition: u32, by: FaceSelectionDto },
+    GroupFaces { definition: u32, name: String, by: FaceSelectionDto },
+    UngroupFaces { definition: u32, name: String },
+    Bevel {
+        definition: u32,
+        width: f32,
+        segments: Option<u32>,
+        edges: Option<Vec<[u32; 2]>>,
+        edges_of: Option<FaceSelectionDto>,
+    },
+    WorldPoint { object: u32, point: [f32; 3] },
+    MoveVertices {
+        definition: u32,
+        vertices: Option<Vec<u32>>,
+        delta: Option<[f32; 3]>,
+        moves: Option<Vec<VertexMoveDto>>,
+    },
+    SmoothVertices { definition: u32, vertices: Vec<u32>, iterations: Option<u32>, strength: Option<f32> },
+    DeleteVertices { definition: u32, vertices: Vec<u32> },
+}
+
+fn axis_into_core(name: &str) -> Result<Axis, String> {
+    match name {
+        "x" => Ok(Axis::X),
+        "y" => Ok(Axis::Y),
+        "z" => Ok(Axis::Z),
+        other => Err(failure(Error::invalid_input(format!("unknown axis `{other}`, expected x, y or z")))),
+    }
+}
+
+fn texture_usage_into_core(name: Option<String>) -> Result<TextureUsage, String> {
+    match name.as_deref() {
+        None | Some("base") => Ok(TextureUsage::Base),
+        Some("normal") => Ok(TextureUsage::Normal),
+        Some("metallic-roughness") => Ok(TextureUsage::MetallicRoughness),
+        Some(other) => Err(failure(Error::invalid_input(format!(
+            "unknown texture usage `{other}`, expected base, normal or metallic-roughness"
+        )))),
+    }
+}
+
+fn joint_role_into_core(name: Option<String>) -> Result<JointRole, String> {
+    match name.as_deref() {
+        None | Some("deform") => Ok(JointRole::Deform),
+        Some("helper") => Ok(JointRole::Helper),
+        Some(other) => Err(failure(Error::invalid_input(format!("unknown joint role `{other}`, expected deform or helper")))),
+    }
+}
+
+fn trs_into_core(value: TrsDto) -> doc::Trs {
+    doc::Trs {
+        translation: value.translation.unwrap_or([0.0; 3]),
+        rotation: value.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]),
+        scale: value.scale.unwrap_or([1.0; 3]),
+        pivot: value.pivot.unwrap_or([0.0; 3]),
+    }
+}
+
+fn face_selection_into_core(value: FaceSelectionDto) -> FaceSelection {
+    match value {
+        FaceSelectionDto::Ids { ids } => FaceSelection::Ids { ids },
+        FaceSelectionDto::Group { name } => FaceSelection::Group { name },
+        FaceSelectionDto::Bounds { min, max } => FaceSelection::Bounds { min, max },
+    }
+}
+
+fn modifier_into_core(value: ModifierDto) -> Result<Modifier, String> {
+    Ok(match value {
+        ModifierDto::Bevel { edges, width, segments } => Modifier::Bevel { edges, width, segments: segments.unwrap_or(1) },
+        ModifierDto::Mirror { axis, tolerance } => Modifier::Mirror { axis: axis_into_core(&axis)?, tolerance: tolerance.unwrap_or(0.0) },
+        ModifierDto::Subdivide { levels } => Modifier::Subdivide { levels: levels.unwrap_or(1) },
+    })
+}
+
+fn morph_into_core(value: MorphDto) -> Morph {
+    Morph {
+        name: value.name,
+        weight: value.weight.unwrap_or(0.0),
+        offsets: value
+            .offsets
+            .unwrap_or_default()
+            .into_iter()
+            .map(|offset| VertexOffset { vertex: VertexId(offset.vertex), offset: offset.offset })
+            .collect(),
+    }
+}
+
+fn weights_into_core(value: VertexWeightsDto) -> WeightedVertex {
+    WeightedVertex {
+        vertex: VertexId(value.vertex),
+        influences: value
+            .influences
+            .unwrap_or_default()
+            .into_iter()
+            .map(|influence| Influence { joint: influence.joint, weight: influence.weight })
+            .collect(),
+    }
+}
+
+fn joint_record_into_core(value: JointRecordDto) -> Result<JointRecord, String> {
+    Ok(JointRecord {
+        name: value.name,
+        parent: value.parent,
+        head: value.head,
+        tail: value.tail,
+        up: value.up,
+        role: joint_role_into_core(value.role)?,
+        hinge: value.hinge.map(|hinge| Hinge { axis: hinge.axis, low: hinge.low, high: hinge.high }),
+    })
+}
+
+fn command_into_core(value: CommandDto) -> Result<CoreCommand, String> {
+    Ok(match value {
+        CommandDto::AddBoxy { name, size } => CoreCommand::AddBoxy { name, size },
+        CommandDto::AddMesh { name, positions, faces } => CoreCommand::AddMesh { name, positions, faces },
+        CommandDto::Loft { name, sections, closed_profile, cap_ends } => CoreCommand::Loft {
+            name,
+            sections,
+            closed_profile: closed_profile.unwrap_or(true),
+            cap_ends: cap_ends.unwrap_or(true),
+        },
+        CommandDto::Sweep { name, path, profile, up, scales, twist, cap_ends } => CoreCommand::Sweep {
+            name,
+            path,
+            profile,
+            up: up.unwrap_or([0.0, 1.0, 0.0]),
+            scales: scales.unwrap_or_default(),
+            twist: twist.unwrap_or_default(),
+            cap_ends: cap_ends.unwrap_or(true),
+        },
+        CommandDto::Bridge { definition, a, b } => CoreCommand::Bridge { definition, a, b },
+        CommandDto::MarkSeams { definition, edges, edges_of } => {
+            CoreCommand::MarkSeams { definition, edges, edges_of: edges_of.map(face_selection_into_core) }
+        }
+        CommandDto::Unwrap { definition, padding, resolution } => CoreCommand::Unwrap { definition, padding, resolution },
+        CommandDto::SetUvs { definition, samples } => CoreCommand::SetUvs {
+            definition,
+            samples: samples
+                .into_iter()
+                .map(|sample| CoreUvSample { face: sample.face, corner: sample.corner, uv: sample.uv })
+                .collect(),
+        },
+        CommandDto::ClearUvs { definition } => CoreCommand::ClearUvs { definition },
+        CommandDto::SetWeights { definition, weights } => {
+            CoreCommand::SetWeights { definition, weights: weights.into_iter().map(weights_into_core).collect() }
+        }
+        CommandDto::ClearWeights { definition } => CoreCommand::ClearWeights { definition },
+        CommandDto::PaintWeights { definition, joint, point, radius, weight } => {
+            CoreCommand::PaintWeights { definition, joint, point, radius, weight }
+        }
+        CommandDto::MorphAdd { definition, morph } => CoreCommand::MorphAdd { definition, morph: morph_into_core(morph) },
+        CommandDto::MorphWeight { definition, name, weight } => CoreCommand::MorphWeight { definition, name, weight },
+        CommandDto::MorphRemove { definition, name } => CoreCommand::MorphRemove { definition, name },
+        CommandDto::ModifierAdd { definition, modifier } => {
+            CoreCommand::ModifierAdd { definition, modifier: modifier_into_core(modifier)? }
+        }
+        CommandDto::ModifierUpdate { definition, index, modifier } => {
+            CoreCommand::ModifierUpdate { definition, index, modifier: modifier_into_core(modifier)? }
+        }
+        CommandDto::ModifierRemove { definition, index } => CoreCommand::ModifierRemove { definition, index },
+        CommandDto::ModifierReorder { definition, from, to } => CoreCommand::ModifierReorder { definition, from, to },
+        CommandDto::ModifierApply { definition, index } => CoreCommand::ModifierApply { definition, index },
+        CommandDto::Place { name, definition, transform } => {
+            CoreCommand::Place { name, definition, transform: transform.map(trs_into_core).unwrap_or_default() }
+        }
+        CommandDto::TransformObject { object, transform } => {
+            CoreCommand::TransformObject { object, transform: trs_into_core(transform) }
+        }
+        CommandDto::ShowObject { object, visible } => CoreCommand::ShowObject { object, visible },
+        CommandDto::Extrude { definition, point, distance, tolerance } => {
+            CoreCommand::Extrude { definition, point, distance, tolerance }
+        }
+        CommandDto::Inset { definition, point, amount, tolerance } => CoreCommand::Inset { definition, point, amount, tolerance },
+        CommandDto::Mirror { definition, axis, tolerance } => {
+            CoreCommand::Mirror { definition, axis: axis_into_core(&axis)?, tolerance }
+        }
+        CommandDto::Weld { definition, tolerance } => CoreCommand::Weld { definition, tolerance },
+        CommandDto::AddMaterial { name, color } => CoreCommand::AddMaterial { name, color },
+        CommandDto::SkeletonSet { joints } => CoreCommand::SkeletonSet {
+            joints: joints.into_iter().map(joint_record_into_core).collect::<Result<Vec<_>, String>>()?,
+        },
+        CommandDto::SkeletonClear => CoreCommand::SkeletonClear,
+        CommandDto::TextureAdd { name, media_type, data } => CoreCommand::TextureAdd { name, media_type, data },
+        CommandDto::TextureAssign { slot, texture, usage } => {
+            CoreCommand::TextureAssign { slot, texture: texture.0, usage: texture_usage_into_core(usage)? }
+        }
+        CommandDto::ClipAdd { clip } => CoreCommand::ClipAdd { clip: clip_into_core(clip)? },
+        CommandDto::ClipRemove { name } => CoreCommand::ClipRemove { name },
+        CommandDto::AssignMaterial { definition, point, by, slot, tolerance } => CoreCommand::AssignMaterial {
+            definition,
+            point,
+            by: by.map(face_selection_into_core),
+            slot,
+            tolerance,
+        },
+        CommandDto::OverrideMaterial { object, slot, material } => {
+            CoreCommand::OverrideMaterial { object, slot, material: material.0 }
+        }
+        CommandDto::SelectFaces { definition, by } => {
+            CoreCommand::SelectFaces { definition, by: face_selection_into_core(by) }
+        }
+        CommandDto::GroupFaces { definition, name, by } => {
+            CoreCommand::GroupFaces { definition, name, by: face_selection_into_core(by) }
+        }
+        CommandDto::UngroupFaces { definition, name } => CoreCommand::UngroupFaces { definition, name },
+        CommandDto::Bevel { definition, width, segments, edges, edges_of } => CoreCommand::Bevel {
+            definition,
+            width,
+            segments: segments.unwrap_or(1),
+            edges,
+            edges_of: edges_of.map(face_selection_into_core),
+        },
+        CommandDto::WorldPoint { object, point } => CoreCommand::WorldPoint { object, point },
+        CommandDto::MoveVertices { definition, vertices, delta, moves } => CoreCommand::MoveVertices {
+            definition,
+            vertices: vertices.unwrap_or_default(),
+            delta,
+            moves: moves.map(|moves| moves.into_iter().map(|entry| CoreVertexMove { vertex: entry.vertex, delta: entry.delta }).collect()),
+        },
+        CommandDto::SmoothVertices { definition, vertices, iterations, strength } => {
+            CoreCommand::SmoothVertices { definition, vertices, iterations, strength }
+        }
+        CommandDto::DeleteVertices { definition, vertices } => CoreCommand::DeleteVertices { definition, vertices },
+    })
+}
+
 /// Applies a batch of modelling commands atomically.
 ///
 /// Commands travel as decoded JavaScript values rather than embedded JSON
 /// text, and the answer keeps the new document as canonical text.
 #[wasm_function(js_name = "docApply")]
-fn doc_apply(document: String, commands: Vec<doc::CommandValue>, request: Option<ApplyRequest>) -> Result<ApplyAnswer, String> {
-    let result = doc::apply_typed(&document, &commands, request.and_then(|request| request.base)).map_err(failure)?;
+fn doc_apply(document: String, commands: Vec<CommandDto>, request: Option<ApplyRequest>) -> Result<ApplyAnswer, String> {
+    let mut decoded = Vec::with_capacity(commands.len());
+    for command in commands {
+        decoded.push(command_into_core(command)?);
+    }
+    let result = doc::apply_commands(&document, &decoded, request.and_then(|request| request.base)).map_err(failure)?;
     Ok(ApplyAnswer {
         document: result.document,
         results: result.results,
