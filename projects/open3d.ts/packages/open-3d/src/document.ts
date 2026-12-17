@@ -200,6 +200,7 @@ export type Command =
     | { readonly kind: 'morph-weight'; readonly definition: number; readonly name: string; readonly weight: number }
     | { readonly kind: 'morph-remove'; readonly definition: number; readonly name: string }
     | { readonly kind: 'modifier-add'; readonly definition: number; readonly modifier: Modifier }
+    | { readonly kind: 'modifier-update'; readonly definition: number; readonly index: number; readonly modifier: Modifier }
     | { readonly kind: 'modifier-remove'; readonly definition: number; readonly index: number }
     | { readonly kind: 'modifier-reorder'; readonly definition: number; readonly from: number; readonly to: number }
     | { readonly kind: 'modifier-apply'; readonly definition: number; readonly index: number }

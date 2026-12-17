@@ -594,6 +594,17 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
                 "preview": preview(document, id)?,
             }))
         }
+        "modifier-update" => {
+            let command: ModifierUpdate = decode(command)?;
+            let id = DefinitionId(command.definition);
+            document.update_modifier(id, command.index, command.modifier)?;
+            Ok(json!({
+                "definition": id.0,
+                "index": command.index,
+                "modifiers": document.definition(id).map_or(0, |definition| definition.modifiers.len()),
+                "preview": preview(document, id)?,
+            }))
+        }
         "modifier-reorder" => {
             let command: ModifierReorder = decode(command)?;
             let id = DefinitionId(command.definition);
@@ -818,6 +829,7 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "morph-weight" => &["kind", "definition", "name", "weight"],
         "morph-remove" => &["kind", "definition", "name"],
         "modifier-add" => &["kind", "definition", "modifier"],
+        "modifier-update" => &["kind", "definition", "index", "modifier"],
         "modifier-remove" => &["kind", "definition", "index"],
         "modifier-reorder" => &["kind", "definition", "from", "to"],
         "modifier-apply" => &["kind", "definition", "index"],
@@ -888,7 +900,10 @@ fn merged(document: &MeshDocument) -> Result<Mesh, Error> {
             if corners.len() < 3 {
                 continue;
             }
-            merged.add_face(&corners)?;
+            let added = merged.add_face(&corners)?;
+            if face.material != 0 {
+                merged.set_material(added, face.material)?;
+            }
         }
     }
     Ok(merged)
@@ -1152,6 +1167,14 @@ struct ModifierAdd {
 struct ModifierIndex {
     definition: u32,
     index: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModifierUpdate {
+    definition: u32,
+    index: usize,
+    modifier: media_mesh::Modifier,
 }
 
 #[derive(Deserialize)]

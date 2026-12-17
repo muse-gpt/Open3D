@@ -1044,6 +1044,32 @@ test('posed material and object-id passes keep the original slot and object', ()
     assert.notDeepEqual(movedIds.pixel(64, 32).slice(0, 3), expected, 'the old centre is empty after the move');
 });
 
+test('a modifier layer is replaced in place and a merged OBJ keeps its material groups', () => {
+    const placed = crate().edit([{ kind: 'place', name: 'crate-b', definition: 0, transform: { translation: [300, 0, 0] } }]).document;
+    const { document: withSlot } = placed.edit([{ kind: 'add-material', name: 'brass', color: '#cc9933' }]);
+    const { document: painted } = withSlot.edit([
+        { kind: 'assign-material', definition: 0, by: { kind: 'bounds', min: [-1e6, -1e6, -1e6], max: [1e6, 1e6, 1e6] }, slot: 1 },
+    ]);
+    const { document: stacked } = painted.edit([{ kind: 'modifier-add', definition: 0, modifier: { kind: 'subdivide', levels: 1 } }]);
+    assert.equal(stacked.summary().previews[0].evaluatedFaces, 24);
+    const { document: updated, results } = stacked.edit([
+        { kind: 'modifier-update', definition: 0, index: 0, modifier: { kind: 'subdivide', levels: 2 } },
+    ]);
+    assert.equal(results[0].modifiers, 1, 'the stack keeps its length');
+    assert.equal(updated.summary().previews[0].evaluatedFaces, 96, 'the replacement drives evaluation');
+    assert.throws(
+        () => stacked.edit([{ kind: 'modifier-update', definition: 0, index: 0, modifier: { kind: 'bevel', edges: [[999, 998]], width: 1 } }]),
+        /bevel names edge|missing/,
+    );
+    assert.equal(stacked.summary().previews[0].evaluatedFaces, 24, 'a refused replacement changes nothing');
+    assert.throws(() => stacked.edit([{ kind: 'modifier-update', definition: 0, index: 4, modifier: { kind: 'subdivide', levels: 1 } }]), /modifier 4/);
+    // A merged OBJ bakes both placements and still names the assigned material.
+    const merged = updated.exportObj();
+    assert.ok(merged.includes('usemtl brass'), 'the merged export keeps the material group');
+    assert.ok(!merged.includes('usemtl default'), 'no face falls back to the default slot');
+    assert.equal(merged.split('\n').filter((line) => line.startsWith('f ')).length, 2 * 96, 'two placements of the updated stack');
+});
+
 test('assign-material fills a face selection and reports the faces', () => {
     const document = crate();
     const { document: withSlot } = document.edit([{ kind: 'add-material', name: 'brass', color: '#cc9933' }]);
