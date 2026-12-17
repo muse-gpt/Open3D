@@ -285,8 +285,31 @@ export type Command =
       }
     | { readonly kind: 'delete-vertices'; readonly definition: number; readonly vertices: readonly number[] };
 
+/** Commands that answer with the edited definition and its preview. */
+export type DefinitionResultKind =
+    | 'add-boxy'
+    | 'add-mesh'
+    | 'loft'
+    | 'sweep'
+    | 'bridge'
+    | 'clear-uvs'
+    | 'set-weights'
+    | 'clear-weights'
+    | 'paint-weights'
+    | 'morph-add'
+    | 'morph-weight'
+    | 'morph-remove'
+    | 'extrude'
+    | 'inset'
+    | 'mirror'
+    | 'weld'
+    | 'move-vertices'
+    | 'smooth-vertices'
+    | 'delete-vertices';
+
 /** A definition was created or edited. */
 export interface DefinitionResult {
+    readonly kind: DefinitionResultKind;
     readonly definition: number;
     readonly preview: MeshPreview;
     /** The face a point-addressed verb acted on, when there was one. */
@@ -299,6 +322,7 @@ export interface DefinitionResult {
 
 /** A placement was created, moved or hidden. */
 export interface ObjectResult {
+    readonly kind: 'place' | 'transform-object' | 'show-object';
     readonly object: number;
     readonly worldBounds?: Bounds;
     readonly visible?: boolean;
@@ -306,17 +330,19 @@ export interface ObjectResult {
 
 /** A material slot was created or assigned to a face. */
 export interface MaterialResult {
+    readonly kind: 'add-material' | 'assign-material';
     readonly slot: number;
-    readonly name: string;
-    readonly color: string;
+    readonly name?: string;
+    readonly color?: string;
     readonly definition?: number;
-    readonly face?: number;
+    readonly face?: number | null;
     /** Every face the assignment reached, in ascending id order. */
     readonly faces?: readonly number[];
 }
 
 /** One placement's material override after it was set or cleared. */
 export interface MaterialOverrideResult {
+    readonly kind: 'override-material';
     readonly object: number;
     readonly slot: number;
     /** Effective target slot, or `null` when the override was cleared. */
@@ -325,6 +351,7 @@ export interface MaterialOverrideResult {
 
 /** A definition was chamfered along the edges it named. */
 export interface BevelResult {
+    readonly kind: 'bevel';
     readonly definition: number;
     /** How many edges the chamfer consumed. */
     readonly edges: number;
@@ -333,6 +360,7 @@ export interface BevelResult {
 
 /** A local point mapped into world space by one placement. */
 export interface WorldPointResult {
+    readonly kind: 'world-point';
     readonly object: number;
     readonly point: Vec3;
 }
@@ -346,6 +374,7 @@ export interface UvSample {
 
 /** Seams were added to a definition. */
 export interface SeamResult {
+    readonly kind: 'mark-seams';
     readonly definition: number;
     readonly seams: number;
     readonly preview: MeshPreview;
@@ -353,6 +382,7 @@ export interface SeamResult {
 
 /** Texture coordinates were written to a definition. */
 export interface UvWriteResult {
+    readonly kind: 'set-uvs';
     readonly definition: number;
     readonly corners: number;
     readonly preview: MeshPreview;
@@ -360,6 +390,7 @@ export interface UvWriteResult {
 
 /** What one unwrap produced, in the same terms the core reports. */
 export interface UnwrapResult {
+    readonly kind: 'unwrap';
     readonly definition: number;
     readonly islands: number;
     readonly faces: number;
@@ -377,6 +408,7 @@ export interface UnwrapResult {
 
 /** The stack after one modifier command. */
 export interface ModifierResult {
+    readonly kind: 'modifier-add' | 'modifier-update' | 'modifier-remove' | 'modifier-reorder' | 'modifier-apply';
     readonly definition: number;
     /** How many layers the stack holds now. */
     readonly modifiers?: number;
@@ -695,6 +727,7 @@ export type CommandResult =
 
 /** One stored clip after it was added. */
 export interface ClipResult {
+    readonly kind: 'clip-add';
     readonly name: string;
     /** Clips in the document now. */
     readonly clips: number;
@@ -702,6 +735,7 @@ export interface ClipResult {
 
 /** One stored clip after it was removed. */
 export interface ClipRemoveResult {
+    readonly kind: 'clip-remove';
     readonly removed: string;
     /** Clips in the document now. */
     readonly clips: number;
@@ -709,6 +743,7 @@ export interface ClipRemoveResult {
 
 /** One embedded texture after it was stored. */
 export interface TextureResult {
+    readonly kind: 'texture-add';
     /** Texture index inside the document. */
     readonly texture: number;
     readonly name: string;
@@ -721,6 +756,7 @@ export type TextureUsage = 'base' | 'normal' | 'metallic-roughness';
 
 /** Which texture a material slot points at now, or `null` for none. */
 export interface TextureAssignResult {
+    readonly kind: 'texture-assign';
     readonly slot: number;
     readonly texture: number | null;
     /** The map that changed, echoed so a batch can be read without its commands. */
@@ -729,6 +765,7 @@ export interface TextureAssignResult {
 
 /** The document skeleton after a change. */
 export interface SkeletonResult {
+    readonly kind: 'skeleton-set' | 'skeleton-clear';
     /** Joints in the skeleton now. */
     readonly joints: number;
     /** Author-facing records in numbered order; a clear answers none. */
@@ -737,6 +774,7 @@ export interface SkeletonResult {
 
 /** A selection answered with the faces it names, in ascending id order. */
 export interface SelectionResult {
+    readonly kind: 'select-faces' | 'group-faces' | 'ungroup-faces';
     readonly definition: number;
     readonly faces: readonly number[];
     /** Present when the command stored a named region. */
@@ -936,10 +974,67 @@ export interface ChangeSet {
     readonly clips: readonly ClipChange[];
 }
 
+/** Which result shape each command kind answers with. */
+export interface CommandResultMap {
+    'add-boxy': DefinitionResult;
+    'add-mesh': DefinitionResult;
+    'loft': DefinitionResult;
+    'sweep': DefinitionResult;
+    'bridge': DefinitionResult;
+    'mark-seams': SeamResult;
+    'unwrap': UnwrapResult;
+    'set-uvs': UvWriteResult;
+    'clear-uvs': DefinitionResult;
+    'set-weights': DefinitionResult;
+    'clear-weights': DefinitionResult;
+    'paint-weights': DefinitionResult;
+    'morph-add': DefinitionResult;
+    'morph-weight': DefinitionResult;
+    'morph-remove': DefinitionResult;
+    'modifier-add': ModifierResult;
+    'modifier-update': ModifierResult;
+    'modifier-remove': ModifierResult;
+    'modifier-reorder': ModifierResult;
+    'modifier-apply': ModifierResult;
+    'place': ObjectResult;
+    'transform-object': ObjectResult;
+    'show-object': ObjectResult;
+    'extrude': DefinitionResult;
+    'inset': DefinitionResult;
+    'mirror': DefinitionResult;
+    'weld': DefinitionResult;
+    'add-material': MaterialResult;
+    'skeleton-set': SkeletonResult;
+    'skeleton-clear': SkeletonResult;
+    'texture-add': TextureResult;
+    'texture-assign': TextureAssignResult;
+    'clip-add': ClipResult;
+    'clip-remove': ClipRemoveResult;
+    'assign-material': MaterialResult;
+    'override-material': MaterialOverrideResult;
+    'select-faces': SelectionResult;
+    'group-faces': SelectionResult;
+    'ungroup-faces': SelectionResult;
+    'bevel': BevelResult;
+    'world-point': WorldPointResult;
+    'move-vertices': DefinitionResult;
+    'smooth-vertices': DefinitionResult;
+    'delete-vertices': DefinitionResult;
+}
+
+/** The result shape one command kind answers with. */
+export type CommandResultOf<K extends Command['kind']> = K extends keyof CommandResultMap ? CommandResultMap[K] : CommandResult;
+
+/** Results of a command tuple, narrowed per command kind. */
+export type CommandResults<C extends readonly Command[]> = {
+    readonly [I in keyof C]: C[I] extends { readonly kind: infer K extends Command['kind'] } ? CommandResultOf<K> : never;
+};
+
 /** The outcome of one atomic batch. */
-export interface Commit {
+export interface Commit<C extends readonly Command[] = readonly Command[]> {
     readonly document: ModelDocument;
-    readonly results: readonly CommandResult[];
+    /** One result per command, in command order, typed by each command kind. */
+    readonly results: CommandResults<C>;
     /** What the batch changed relative to the document it was applied to. */
     readonly changed: ChangeSet;
 }
@@ -996,7 +1091,7 @@ export class ModelDocument {
      * results, in command order. Passing `base` makes the batch conditional on
      * the revision the caller read.
      */
-    edit(commands: readonly Command[], options: EditOptions = {}): Commit {
+    edit<const C extends readonly Command[]>(commands: C, options: EditOptions = {}): Commit<C> {
         if (options.signal?.aborted) {
             throw new Error('cancelled: the edit was aborted before it started');
         }
@@ -1004,8 +1099,11 @@ export class ModelDocument {
         // The binding reads exactly the arguments it was given, so a batch
         // without a base is sent as a two-argument call instead of `undefined`.
         const text = options.base === undefined ? native.docApply(this.text, batch) : native.docApply(this.text, batch, JSON.stringify({ base: options.base }));
-        const envelope = JSON.parse(text) as { document: unknown; results: CommandResult[]; changes: ChangeSet };
-        return { document: new ModelDocument(JSON.stringify(envelope.document)), results: envelope.results, changed: envelope.changes };
+        const envelope = JSON.parse(text) as { document: unknown; results: Record<string, unknown>[]; changes: ChangeSet };
+        // The core answers positional records; stamping each answer with the
+        // command kind it came from lets a caller narrow results without casts.
+        const results = envelope.results.map((result, index) => ({ ...result, kind: commands[index]!.kind })) as unknown as CommandResults<C>;
+        return { document: new ModelDocument(JSON.stringify(envelope.document)), results, changed: envelope.changes };
     }
 
     /**

@@ -11,15 +11,16 @@
  * only, so a re-opened project starts with an empty undo branch.
  */
 import { ModelDocument } from './document.js';
-import type { ChangeSet, CheckReport, CheckRequest, Command, CommandResult, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
+import type { ChangeSet, CheckReport, CheckRequest, Command, CommandResults, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
 import { modelInspect, modelInstances, modelPlace } from './model.js';
 import type { ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions } from './model.js';
 import { native } from './native.js';
 
 /** The outcome of one accepted batch, or of one undo or redo step. */
-export interface ProjectCommit {
+export interface ProjectCommit<C extends readonly Command[] = readonly Command[]> {
     readonly document: ModelDocument;
-    readonly results: readonly CommandResult[];
+    /** One result per command of the batch; undo and redo carry none. */
+    readonly results: CommandResults<C>;
     /** Revision the step produced. */
     readonly revision: number;
     /** The full invalidation set relative to the previous revision. */
@@ -131,19 +132,19 @@ export class Project {
      * it was written against. A refused batch leaves the project, its revision
      * and its history untouched, and an accepted batch clears the redo branch.
      */
-    edit(commands: readonly Command[], options: EditOptions = {}): ProjectCommit {
+    edit<const C extends readonly Command[]>(commands: C, options: EditOptions = {}): ProjectCommit<C> {
         this.ensureOpen();
         if (options.signal?.aborted) {
             throw new Error('cancelled: the edit was aborted before it started');
         }
         const base = options.base ?? this.document.revision;
         this.ensureBase(base);
-        const { document, results, changed } = this.document.edit(commands, { base });
-        this.document = document;
+        const commit = this.document.edit(commands, { base });
+        this.document = commit.document;
         this.history.length = this.cursor + 1;
-        this.history.push(document);
+        this.history.push(commit.document);
         this.cursor = this.history.length - 1;
-        return { document, results, revision: document.revision, changed };
+        return { document: commit.document, results: commit.results, revision: commit.document.revision, changed: commit.changed };
     }
 
     /**

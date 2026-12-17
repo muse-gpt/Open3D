@@ -464,8 +464,9 @@ export function buildBlockout(options: BlockoutOptions = {}) {
 
     const project = Project.create();
     const defs = project.edit(parts.map((part) => part.command));
+    const definitionIds = defs.changed.definitions.map((change) => change.id);
     project.edit(parts.map((part, index): Command => ({
-        kind: 'place', name: part.name, definition: defs.changed.definitions[index]!, transform: part.transform,
+        kind: 'place', name: part.name, definition: definitionIds[index]!, transform: part.transform,
     })));
     // Maps a part's local authoring space into world millimetres, so weight
     // painting and seam checks can use the bone chain positions directly.
