@@ -13,6 +13,18 @@ const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const mix = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
+/** Rotates a local vector by an `xyzw` quaternion. */
+function rotateByQuat(v: Vec3, q: Quaternion): Vec3 {
+    const [x, y, z, w] = q;
+    const length = Math.hypot(x, y, z, w) || 1;
+    const [qx, qy, qz, qw] = [x / length, y / length, z / length, w / length];
+    const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const qv: Vec3 = [qx, qy, qz];
+    const t = cross(qv, v).map((value) => value * 2) as unknown as Vec3;
+    const c = cross(qv, t);
+    return [v[0] + qw * t[0] + c[0], v[1] + qw * t[1] + c[1], v[2] + qw * t[2] + c[2]];
+}
+
 function alongY(a: Vec3, b: Vec3): { length: number; rotation: Quaternion } {
     const [dx, dy, dz] = sub(b, a);
     const length = Math.hypot(dx, dy, dz);
@@ -80,6 +92,10 @@ const CARRIED_BY: Record<string, string> = {
     'wing.ray1': 'wing-hand',
     'wing.ray2': 'wing-hand',
     'wing.ray3': 'wing-hand',
+    'wing.cuff': 'wing-upper',
+    'hair.back': 'head',
+    sleeve: 'upper-arm',
+    skirt: 'root',
 };
 
 /**
@@ -144,6 +160,26 @@ export function openJaw(vertices: readonly DocumentVertex[], options: BlockoutOp
     });
 }
 
+/**
+ * Shape-key offsets that lift the mouth corners into a smile.
+ *
+ * The jaw is a two-ring tube; the outermost corners of the upper ring are the
+ * mouth corners. Each one moves a little outward, up and forward, so a smile
+ * composed with the open-jaw key reads as a lifted mouth corner and a weight of
+ * nought restores the cage exactly.
+ */
+export function smileOffsets(vertices: readonly DocumentVertex[], options: BlockoutOptions = {}): VertexOffset[] {
+    const height = options.heightMm ?? DEFAULT_HEIGHT_MM;
+    const maxX = Math.max(...vertices.map((vertex) => Math.abs(vertex.position[0])));
+    const maxY = Math.max(...vertices.map((vertex) => vertex.position[1]));
+    return vertices
+        .filter((vertex) => Math.abs(Math.abs(vertex.position[0]) - maxX) < 1e-4 && Math.abs(vertex.position[1] - maxY) < 1e-4)
+        .map((vertex) => ({
+            vertex: vertex.id,
+            offset: [Math.sign(vertex.position[0]) * 0.0025 * height, 0.003 * height, 0.001 * height] as Vec3,
+        }));
+}
+
 /** C0/C1 study in mm: +Y up, +Z forward, +X character left. */
 export function buildBlockout(options: BlockoutOptions = {}) {
     const height = options.heightMm ?? DEFAULT_HEIGHT_MM;
@@ -162,14 +198,16 @@ export function buildBlockout(options: BlockoutOptions = {}) {
     const parts: Part[] = [];
     const connections: { part: string; joint: string; local: Vec3 }[] = [];
     const joint = (name: string, point: Vec3) => { joints[name] = point; };
-    /** A tube along a bone: two rings, the far one narrower by `taper`. */
+    /** A tube along a bone: three rings with a soft mid swell, the far one narrower by `taper`. */
     const segment = (name: string, from: string, to: string, width: number, depth = width, taper = 0.88) => {
         const base = joints[from]!;
         const { length, rotation } = alongY(base, joints[to]!);
         const pivot: Vec3 = [0, -length / 2, 0];
         const half = length / 2 + 1;
+        const swell = 1.03;
         const sections = [
             ring([0, -half, 0], width * height * 0.5, depth * height * 0.5),
+            ring([0, 0, 0], width * height * 0.5 * swell, depth * height * 0.5 * swell),
             ring([0, half, 0], width * height * 0.5 * taper, depth * height * 0.5 * taper),
         ];
         parts.push({
@@ -234,6 +272,28 @@ export function buildBlockout(options: BlockoutOptions = {}) {
             transform: { translation: centre, rotation },
         });
     };
+    /** A closed spheroid: three rings along `normal`, centred at `centre`. */
+    const orb = (name: string, centre: Vec3, radius: number, normal: Vec3) => {
+        const length = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+        const n: Vec3 = [normal[0] / length, normal[1] / length, normal[2] / length];
+        // Turn local +Y onto the outward normal.
+        const axis: Vec3 = [n[2], 0, -n[0]];
+        const axisLength = Math.hypot(axis[0], axis[1], axis[2]);
+        const half = Math.acos(Math.max(-1, Math.min(1, n[1]))) / 2;
+        const rotation: Quaternion = axisLength < 1e-8
+            ? (n[1] >= 0 ? [0, 0, 0, 1] : [1, 0, 0, 0])
+            : [axis[0] / axisLength * Math.sin(half), 0, axis[2] / axisLength * Math.sin(half), Math.cos(half)];
+        const sections = [
+            ring([0, -radius * 0.72, 0], radius * 0.69, radius * 0.69),
+            ring([0, 0, 0], radius, radius),
+            ring([0, radius * 0.72, 0], radius * 0.69, radius * 0.69),
+        ];
+        parts.push({
+            name,
+            command: { kind: 'loft', name, sections, closedProfile: true, capEnds: true },
+            transform: { translation: centre, rotation },
+        });
+    };
     const onChest = (v: Vec3) => add(chest, mm(v));
     const onPelvis = (v: Vec3) => add(pelvis, mm(v));
     const waistLow = onPelvis([0, .052, 0]);
@@ -274,13 +334,24 @@ export function buildBlockout(options: BlockoutOptions = {}) {
         const headCentre = c(0, .184, .015);
         const eye = c(.030, .184, .079);
         const outward = sub(eye, headCentre);
-        plate('eye.' + side, eye, .013 * height, .002 * height, outward);
+        orb('eye.' + side, eye, .013 * height, outward);
         const lid = add(add(eye, [0, .022 * height, 0]), [outward[0] * 0.05, outward[1] * 0.05, outward[2] * 0.05]);
-        plate('eyelid.' + side, lid, .015 * height, .002 * height, outward);
+        plate('eyelid.' + side, lid, .016 * height, .004 * height, outward);
         const s = (part: string, a: string, b: string, w: number, d?: number) => segment(part + '.' + side, a + '.' + side, b + '.' + side, w, d);
         j('shoulder', c(.093, .045, .004)); j('elbow', c(.154, -.103, -.008));
         j('wrist', c(.218, -.235, .018)); j('hand.tip', c(.245, -.284, .039));
         s('upper-arm', 'shoulder', 'elbow', .048); s('forearm', 'elbow', 'wrist', .036); s('hand', 'wrist', 'hand.tip', .033, .023);
+        // A wide bell sleeve hangs from the shoulder past the wrist; the weight
+        // pass blends it between the upper arm and the forearm at the elbow.
+        const shoulderPoint = joints['shoulder.' + side]!;
+        const elbowPoint = joints['elbow.' + side]!;
+        const wristPoint = joints['wrist.' + side]!;
+        swept(
+            'sleeve.' + side,
+            [shoulderPoint, mix(shoulderPoint, elbowPoint, 0.55), elbowPoint, mix(elbowPoint, wristPoint, 0.55), mix(elbowPoint, wristPoint, 0.85)],
+            .052 * height,
+            [1.0, 1.05, 1.0, 1.06, 1.16],
+        );
         j('hip', h(.052, -.029, .004)); j('knee', h(.064, -.275, .032)); j('ankle', h(.078, -.495, -.001));
         s('thigh', 'hip', 'knee', .073, .08); s('shin', 'knee', 'ankle', .048, .055);
         const foot = h(.078, -.521, .035);
@@ -292,6 +363,10 @@ export function buildBlockout(options: BlockoutOptions = {}) {
         j('wing.fold', c(.075 + .10 * reach, .013, -.119));
         j('wing.wrist', c(.075 + .132 * reach, .092, -.131));
         s('wing.upper', 'wing.root', 'wing.fold', .037); s('wing.fore', 'wing.fold', 'wing.wrist', .027);
+        // A short flared cuff covers the wing root where the membrane meets the back.
+        const wingRoot = joints['wing.root.' + side]!;
+        const wingFold = joints['wing.fold.' + side]!;
+        swept('wing.cuff.' + side, [wingRoot, mix(wingRoot, wingFold, 0.5), wingFold], .026 * height, [1.18, 0.95, 0.62]);
         for (const [index, x, y, z] of [[1, .315, -.134, -.16], [2, .25, -.085, -.175], [3, .187, -.075, -.198]] as const) {
             const tip = 'wing.tip' + index;
             j(tip, c(.075 + x * reach, y, z)); s('wing.ray' + index, 'wing.wrist', tip, .014);
@@ -340,6 +415,21 @@ export function buildBlockout(options: BlockoutOptions = {}) {
         segment('tail.link' + (i + 1), i === 0 ? 'tail.root' : 'tail.' + i, 'tail.' + (i + 1), .115 - .010 * i);
     });
 
+    // The long hair falls behind the shoulders and the skirt flares from the
+    // waist to mid-thigh, so the silhouette reads as a dressed figure.
+    loft('hair.back', [
+        ring(onChest([0, .252, .002]), .052 * height, .048 * height),
+        ring(onChest([0, .165, -.045]), .068 * height, .052 * height),
+        ring(onChest([0, .035, -.072]), .074 * height, .050 * height),
+        ring(onChest([0, -.095, -.078]), .058 * height, .040 * height),
+    ], onChest([0, .252, .002]));
+    loft('skirt', [
+        ring(onPelvis([0, .052, 0]), .078 * height, .055 * height),
+        ring(onPelvis([0, -.05, 0]), .104 * height, .076 * height),
+        ring(onPelvis([0, -.18, 0]), .136 * height, .105 * height),
+        ring(onPelvis([0, -.32, 0]), .152 * height, .118 * height),
+    ], onPelvis([0, .052, 0]));
+
     // A rig over the same joints: one bone per declared link. A pose can then be
     // checked against the blockout it would deform without touching the mesh.
     //
@@ -377,5 +467,15 @@ export function buildBlockout(options: BlockoutOptions = {}) {
     project.edit(parts.map((part, index): Command => ({
         kind: 'place', name: part.name, definition: defs.changed.definitions[index]!, transform: part.transform,
     })));
-    return { project, joints, connections, bones };
+    // Maps a part's local authoring space into world millimetres, so weight
+    // painting and seam checks can use the bone chain positions directly.
+    const transforms = new Map(parts.map((part) => [part.name, part.transform]));
+    const toWorld = (part: string, local: Vec3): Vec3 => {
+        const transform = transforms.get(part);
+        if (!transform) throw new RangeError(`no part named \`${part}\``);
+        const pivot = transform.pivot ?? [0, 0, 0];
+        const turned = rotateByQuat(sub(local, pivot), transform.rotation ?? [0, 0, 0, 1]);
+        return add(add(turned, pivot), transform.translation);
+    };
+    return { project, joints, connections, bones, toWorld };
 }

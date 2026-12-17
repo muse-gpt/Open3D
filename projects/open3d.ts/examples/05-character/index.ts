@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { build, deformSkin, poseSkeleton, Project, sampleClip, solveTwoBone, type DocumentSummary, type UnwrapResult, type Vec3 } from '@wae/open-3d';
-import { boneFor, buildBlockout, jawHinge, openJaw, type BlockoutOptions } from './character-blockout.model.ts';
+import { boneFor, buildBlockout, jawHinge, openJaw, smileOffsets, type BlockoutOptions } from './character-blockout.model.ts';
 
 const distance = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const close = (actual: number, expected: number, message: string, tolerance = 0.02) => {
@@ -10,11 +10,11 @@ const close = (actual: number, expected: number, message: string, tolerance = 0.
 };
 
 function sample(options: BlockoutOptions = {}) {
-    const { project, joints, bones } = buildBlockout(options);
+    const { project, joints, bones, toWorld } = buildBlockout(options);
     const summary = project.current().summary();
     const bytes = project.save();
     project.close();
-    return { summary, joints, bones, bytes };
+    return { summary, joints, bones, bytes, toWorld };
 }
 
 function bounds(summary: DocumentSummary, name: string) {
@@ -23,8 +23,10 @@ function bounds(summary: DocumentSummary, name: string) {
     return part.worldBounds;
 }
 
+/** Visible placements in the proportion study after the dress and cuff pass. */
+const PART_COUNT = 53;
 const base = sample();
-assert.equal(base.summary.counts.visibleObjects, 47);
+assert.equal(base.summary.counts.visibleObjects, PART_COUNT);
 const out = resolve(process.argv[2] ?? 'out');
 mkdirSync(out, { recursive: true });
 const path = resolve(out, 'character-blockout.json');
@@ -216,23 +218,153 @@ for (const [name, eye, target, verticalSize] of views.slice(0, 4)) {
     writeFileSync(file, image.png('bones'));
     wrote.push(file);
 }
-// The rig on the same revision: every part bound rigidly to its bone, then the
-// right arm raised for one posed figure. Weights live in the document and the
-// pose lives in the render call, so the rest pose is always one call away.
+// The rig on the same revision: joints, chains and blended weights. Limbs,
+// sleeves, the wing membrane, wing cuffs and the tail chain carry two-bone hat
+// weights along their chain, so a joint bends one continuous surface; the rest
+// of the parts stay rigid to their declared bone. The right arm is then raised
+// for one posed figure, and the same evaluation is used to prove the wing and
+// tail roots stay put.
 const boneIndex = new Map(base.bones.map((bone, index) => [bone.name, index]));
+type Influence = { readonly joint: number; readonly weight: number };
+type Weighted = { readonly vertex: number; readonly influences: readonly Influence[] };
+type Chain = { readonly bones: readonly string[]; readonly points: readonly Vec3[] };
+const chains = new Map<string, Chain>();
+const pairs = new Map<string, Chain>();
+const jointAt = (name: string): Vec3 => {
+    const point = base.joints[name];
+    assert.ok(point, `a joint named ${name}`);
+    return point;
+};
+const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const scale = (a: Vec3, t: number): Vec3 => [a[0] * t, a[1] * t, a[2] * t];
+const dot3 = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+for (const side of ['L', 'R'] as const) {
+    const limb: Chain = {
+        bones: [`upper-arm.${side}`, `forearm.${side}`, `hand.${side}`],
+        points: [jointAt(`shoulder.${side}`), jointAt(`elbow.${side}`), jointAt(`wrist.${side}`), jointAt(`hand.tip.${side}`)],
+    };
+    chains.set(`upper-arm.${side}`, limb);
+    chains.set(`forearm.${side}`, limb);
+    chains.set(`hand.${side}`, limb);
+    chains.set(`sleeve.${side}`, {
+        bones: [`upper-arm.${side}`, `forearm.${side}`],
+        points: [jointAt(`shoulder.${side}`), jointAt(`elbow.${side}`), jointAt(`wrist.${side}`)],
+    });
+    const leg: Chain = { bones: [`thigh.${side}`, `shin.${side}`], points: [jointAt(`hip.${side}`), jointAt(`knee.${side}`), jointAt(`ankle.${side}`)] };
+    chains.set(`thigh.${side}`, leg);
+    chains.set(`shin.${side}`, leg);
+    const wing: Chain = {
+        bones: [`wing-upper.${side}`, `wing-fore.${side}`, `wing-hand.${side}`],
+        points: [jointAt(`wing.root.${side}`), jointAt(`wing.fold.${side}`), jointAt(`wing.wrist.${side}`), jointAt(`wing.tip1.${side}`)],
+    };
+    for (const part of ['wing.upper', 'wing.fore', 'wing.membrane', 'wing.ray1', 'wing.ray2', 'wing.ray3']) {
+        chains.set(`${part}.${side}`, wing);
+    }
+    pairs.set(`wing.cuff.${side}`, { bones: ['spine', `wing-upper.${side}`], points: [jointAt(`wing.root.${side}`), jointAt(`wing.fold.${side}`)] });
+}
+const tailPoints: Vec3[] = [jointAt('pelvis'), jointAt('tail.root')];
+const tailBones: string[] = ['root'];
+for (let index = 1; index <= 11; index += 1) {
+    tailPoints.push(jointAt(`tail.${index}`));
+    tailBones.push(`tail-${index}`);
+}
+for (let index = 1; index <= 11; index += 1) {
+    chains.set(`tail.link${index}`, { bones: tailBones, points: tailPoints });
+}
+/** Parameter `s` of the closest point on a polyline, in segment-index space. */
+const projectOnChain = (point: Vec3, points: readonly Vec3[]): number => {
+    let best = { distance: Number.POSITIVE_INFINITY, s: 0 };
+    for (let index = 0; index + 1 < points.length; index += 1) {
+        const from = points[index]!;
+        const span = sub(points[index + 1]!, from);
+        const lengthSq = dot3(span, span);
+        const u = lengthSq <= 1e-12 ? 0 : Math.min(1, Math.max(0, dot3(sub(point, from), span) / lengthSq));
+        const closest = add(from, scale(span, u));
+        const gap = distance(point, closest);
+        if (gap < best.distance) best = { distance: gap, s: index + u };
+    }
+    return best.s;
+};
+/** Hat weights along a bone chain: full weight at a segment centre, half/half on a joint. */
+const chainWeights = (s: number, bones: readonly string[]): { bone: string; weight: number }[] => {
+    const count = bones.length;
+    if (s <= 0.5) return [{ bone: bones[0]!, weight: 1 }];
+    if (s >= count - 0.5) return [{ bone: bones[count - 1]!, weight: 1 }];
+    const lower = Math.floor(s - 0.5);
+    const fraction = s - 0.5 - lower;
+    const raw = [{ bone: bones[lower]!, weight: 1 - fraction }];
+    if (fraction > 1e-6) raw.push({ bone: bones[lower + 1]!, weight: fraction });
+    return raw.filter((entry) => entry.weight > 1e-5);
+};
+const pairWeights = (point: Vec3, chain: Chain): { bone: string; weight: number }[] => {
+    const from = chain.points[0]!;
+    const span = sub(chain.points[1]!, from);
+    const lengthSq = dot3(span, span);
+    const t = lengthSq <= 1e-12 ? 0 : Math.min(1, Math.max(0, dot3(sub(point, from), span) / lengthSq));
+    return [{ bone: chain.bones[0]!, weight: 1 - t }, { bone: chain.bones[1]!, weight: t }].filter((entry) => entry.weight > 1e-5);
+};
 let rigged = shape;
+const blendedByPart = new Map<string, readonly Weighted[]>();
+let multiBoneVertices = 0;
 for (const preview of previews.values()) {
-    const bone = boneIndex.get(boneFor(preview.name));
-    assert.ok(bone !== undefined, `a bone carries ${preview.name}`);
-    const weights = rigged.vertices(preview.definition).map((vertex) => ({ vertex: vertex.id, influences: [{ joint: bone, weight: 1 }] }));
+    const vertices = rigged.vertices(preview.definition);
+    const chain = chains.get(preview.name);
+    const pair = pairs.get(preview.name);
+    const weights: Weighted[] = vertices.map((vertex) => {
+        const point = base.toWorld(preview.name, vertex.position);
+        const raw = chain
+            ? chainWeights(projectOnChain(point, chain.points), chain.bones)
+            : pair
+                ? pairWeights(point, pair)
+                : [{ bone: boneFor(preview.name), weight: 1 }];
+        const influences = raw.map((entry) => {
+            const joint = boneIndex.get(entry.bone);
+            assert.ok(joint !== undefined, `${preview.name} names the declared bone ${entry.bone}`);
+            return { joint, weight: entry.weight };
+        });
+        assert.ok(influences.length >= 1 && influences.length <= 4, `${preview.name} vertex ${vertex.id} carries ${influences.length} influences`);
+        close(influences.reduce((total, entry) => total + entry.weight, 0), 1, `${preview.name} vertex ${vertex.id} weights sum to one`, 1e-5);
+        if (influences.length >= 2) multiBoneVertices += 1;
+        return { vertex: vertex.id, influences };
+    });
+    blendedByPart.set(preview.name, weights);
     rigged = rigged.edit([{ kind: 'set-weights', definition: preview.definition, weights }]).document;
 }
+const blends = (name: string) => blendedByPart.get(name)?.some((entry) => entry.influences.length >= 2) === true;
+assert.ok(multiBoneVertices > 100, `limbs, sleeves, membranes and tails blend across joints: ${multiBoneVertices}`);
+assert.ok(blends('wing.membrane.L') && blends('wing.membrane.R'), 'the wing membrane blends across its three bones');
+assert.ok(blends('sleeve.L') && blends('sleeve.R'), 'the sleeves blend across the elbow');
+assert.ok(blends('tail.link1') && blends('tail.link6') && blends('tail.link11'), 'tail links blend along the chain');
+assert.ok(blends('wing.cuff.L') && blends('wing.cuff.R'), 'the wing cuffs blend from chest to wing');
 // The same joints become the document's skeleton, so every weight names a bone
 // instead of a bare index and the export can carry a skin.
 rigged = rigged.edit([{ kind: 'skeleton-set', joints: base.bones }]).document;
 assert.equal(rigged.summary().counts.joints, base.bones.length, 'the document holds the whole rig');
 const raise = [{ joint: 'upper-arm.R', axis: [0, 0, 1] as Vec3, degrees: -35 }];
 const posedBones = poseSkeleton({ joints: base.bones, rotations: raise }).joints.map((joint) => ({ head: joint.head, tail: joint.tail }));
+// Per-vertex checks through the shared evaluation entry: a raised arm leaves
+// every wing and tail vertex bit-identical; a chest turn leaves the tail root
+// and both legs exact while the head follows; folding a wing moves the membrane.
+const evaluatedRest = rigged.evaluate();
+const evaluatedRaised = rigged.evaluate({ pose: { joints: base.bones, rotations: raise } });
+const objectView = (evaluation: typeof evaluatedRest, name: string) => evaluation.objects.find((object) => object.name === name)!;
+for (const name of ['wing.membrane.L', 'wing.membrane.R', 'wing.cuff.L', 'tail.link1', 'tail.link6', 'tail.link11']) {
+    assert.deepEqual(objectView(evaluatedRaised, name).vertices, objectView(evaluatedRest, name).vertices, `raising the arm leaves ${name} vertices untouched`);
+}
+assert.notDeepEqual(objectView(evaluatedRaised, 'hand.R').vertices, objectView(evaluatedRest, 'hand.R').vertices, 'the raised hand moves');
+const chestTurnPose = [{ joint: 'spine', axis: [0, 1, 0] as Vec3, degrees: 20 }];
+const evaluatedTurned = rigged.evaluate({ pose: { joints: base.bones, rotations: chestTurnPose } });
+for (const name of ['tail.link1', 'tail.link6', 'thigh.L', 'shin.R', 'skirt']) {
+    assert.deepEqual(objectView(evaluatedTurned, name).vertices, objectView(evaluatedRest, name).vertices, `turning the chest leaves ${name} vertices untouched`);
+}
+assert.notDeepEqual(objectView(evaluatedTurned, 'cranium').vertices, objectView(evaluatedRest, 'cranium').vertices, 'the head follows the chest');
+const foldedWing = rigged.evaluate({ pose: { joints: base.bones, rotations: [{ joint: 'wing-fore.L', axis: [0, 0, 1] as Vec3, degrees: 25 }] } });
+let foldTravel = 0;
+for (const [index, vertex] of objectView(foldedWing, 'wing.membrane.L').vertices!.entries()) {
+    foldTravel = Math.max(foldTravel, distance(vertex.position, objectView(evaluatedRest, 'wing.membrane.L').vertices![index]!.position));
+}
+assert.ok(foldTravel > 5 && foldTravel < 60 * 20, `folding the wing moves the membrane: ${foldTravel} mm`);
 const frontCamera = { eye: [0, eyeHeight, 5000] as Vec3, target: middle, projection: { kind: 'orthographic' as const, verticalSize: 2000 } };
 const raised = rigged.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['clay', 'bones'], bones: posedBones, pose: { joints: base.bones, rotations: raise } });
 const restFront = rigged.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['clay'] });
@@ -265,10 +397,33 @@ assert.ok(atHinge, 'the jaw has a vertex on the hinge');
 close(Math.hypot(atHinge.offset[0], atHinge.offset[1], atHinge.offset[2]), 0, 'the hinge line itself holds still', 1e-4);
 assert.equal(offsets.length, 16, 'a shape key that covers the jaw moves every vertex it has');
 const opened = rigged.edit([{ kind: 'morph-add', definition: jaw.definition, morph: { name: 'jaw-open', weight: 1, offsets } }]).document;
+// A second key on the same jaw lifts the two upper mouth corners, so a smile
+// composes with the open jaw and a weight of nought restores the cage.
+const smile = smileOffsets(rigged.vertices(jaw.definition));
+assert.equal(smile.length, 2, 'the two upper mouth corners take the smile key');
+const smiling = opened.edit([{ kind: 'morph-add', definition: jaw.definition, morph: { name: 'smile', weight: 0, offsets: smile } }]).document;
+const smiled = smiling.edit([{ kind: 'morph-weight', definition: jaw.definition, name: 'smile', weight: 1 }]).document;
+const smileOff = smiled.edit([{ kind: 'morph-weight', definition: jaw.definition, name: 'smile', weight: 0 }]).document;
+const jawNeutral = bounds(smiling.summary(), 'jaw');
+const jawSmiled = bounds(smiled.summary(), 'jaw');
+assert.ok(jawSmiled.max[0] > jawNeutral.max[0] + 2 && jawSmiled.min[0] < jawNeutral.min[0] - 2, 'the mouth corners widen');
+const cornerAt = (evaluation: ReturnType<typeof rigged.evaluate>, id: number) =>
+    evaluation.objects.find((object) => object.name === 'jaw')!.vertices!.find((vertex) => vertex.id === id)!.position;
+const smileBefore = smiling.evaluate();
+const smileAfter = smiled.evaluate();
+for (const [id, side] of [[8, 1] as const, [12, -1] as const]) {
+    const before = cornerAt(smileBefore, id);
+    const after = cornerAt(smileAfter, id);
+    close(after[1] - before[1], 0.003 * 1650, `mouth corner ${id} lifts`, 0.01);
+    close((after[0] - before[0]) * side, 0.0025 * 1650, `mouth corner ${id} widens`, 0.01);
+}
+close(jawSmiled.min[1], jawNeutral.min[1], 'the chin keeps its height while smiling', 1e-4);
+assert.deepEqual(bounds(smileOff.summary(), 'jaw'), jawNeutral, 'smile weight zero restores the open jaw exactly');
 const halfOpen = opened.edit([{ kind: 'morph-weight', definition: jaw.definition, name: 'jaw-open', weight: 0.4 }]).document;
 const closedAgain = halfOpen.edit([{ kind: 'morph-weight', definition: jaw.definition, name: 'jaw-open', weight: 0 }]).document;
 const restSummary = rigged.summary();
 assert.equal(opened.summary().previews.find((preview) => preview.definition === jaw.definition)?.morphs, 1, 'the preview reports the key');
+assert.equal(smiling.summary().previews.find((preview) => preview.definition === jaw.definition)?.morphs, 2, 'the jaw carries both keys');
 const jawRest = bounds(restSummary, 'jaw');
 const jawOpen = bounds(opened.summary(), 'jaw');
 const jawHalf = bounds(halfOpen.summary(), 'jaw');
@@ -303,6 +458,7 @@ const mouths: readonly (readonly [string, typeof opened])[] = [
     ['head-rest', rigged],
     ['head-jaw-half', halfOpen],
     ['head-jaw-open', opened],
+    ['head-smile', smiled],
 ];
 for (const [name, document] of mouths) {
     const image = document.render({ camera: headCamera, width: 1000, height: 1000, passes: ['clay', 'wire'] });
@@ -327,16 +483,22 @@ const withBlink = (base: typeof opened, weight: number) => {
     }
     return out;
 };
-const blinking = withBlink(opened, 1);
+const blinking = withBlink(smiling, 1);
 // The exported asset keeps the blink as a key at weight nought, so the head is
 // open in the file and a player can close it without a second definition.
-const sleeping = withBlink(opened, 0);
+const sleeping = withBlink(smiling, 0);
 const eyelidRest = bounds(base.summary, 'eyelid.L');
 const eyelidShut = bounds(blinking.summary(), 'eyelid.L');
 close(eyelidRest.min[1] - eyelidShut.min[1], blinkDropMm, 'the lid drops by the keyed distance', 1e-4);
 const eyeRest = bounds(base.summary, 'eye.L');
 assert.deepEqual(bounds(blinking.summary(), 'eye.L'), eyeRest, 'the eye stays still under a closed lid');
-assert.deepEqual(bounds(blinking.summary(), 'cranium'), bounds(opened.summary(), 'cranium'), 'a blink does not dent the head');
+assert.deepEqual(bounds(blinking.summary(), 'cranium'), bounds(smiling.summary(), 'cranium'), 'a blink does not dent the head');
+// The two lids are independent keys: closing only the left lid leaves the
+// right lid and both eyes exactly where they were.
+const leftOnly = sleeping.edit([{ kind: 'morph-weight', definition: previewOf('eyelid.L').definition, name: 'blink', weight: 1 }]).document;
+assert.deepEqual(bounds(leftOnly.summary(), 'eyelid.L'), bounds(blinking.summary(), 'eyelid.L'), 'the left lid closes alone');
+assert.deepEqual(bounds(leftOnly.summary(), 'eyelid.R'), bounds(sleeping.summary(), 'eyelid.R'), 'the right lid stays open');
+assert.deepEqual(bounds(leftOnly.summary(), 'eye.R'), bounds(base.summary, 'eye.R'), 'the right eye stays uncovered');
 for (const name of ['head-blink-rest', 'head-blink-shut'] as const) {
     const document = name === 'head-blink-rest' ? rigged : blinking;
     const image = document.render({ camera: headCamera, width: 1000, height: 1000, passes: ['clay', 'wire'] });
@@ -502,9 +664,10 @@ wrote.push(clipFigure);
 // world transform, and deformed world vertices for every visible placement.
 const evaluated = finalDoc.evaluate({ clip: { name: 'hop', frame: 12 }, fps: 24 });
 assert.equal(evaluated.joints.length, base.bones.length, 'the evaluation answers every joint');
-assert.equal(evaluated.objects.filter((object) => object.vertices !== undefined).length, 47, 'every visible placement has world vertices');
+assert.equal(evaluated.objects.filter((object) => object.vertices !== undefined).length, PART_COUNT, 'every visible placement has world vertices');
 assert.equal(evaluated.objects.find((object) => object.name === 'waist')?.offset?.[2], 0, 'a joint translation leaves the placement offset at zero');
-assert.equal(evaluated.morphs.length, 3, 'every shape key reports its effective weight');
+assert.equal(evaluated.morphs.length, 4, 'every shape key reports its effective weight');
+assert.equal(evaluated.morphs.find((entry) => entry.morph === 'smile')?.weight, 0, 'the smile key is stored closed');
 assert.equal(evaluated.revision, finalDoc.revision);
 // The four review views again, this time from the reopened final revision.
 for (const [name, eye, target, verticalSize] of views) {
@@ -534,13 +697,13 @@ const glbHeader = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + glbV
     materials: { pbrMetallicRoughness: { baseColorTexture?: { index: number } } }[];
     animations?: { name: string; channels: { target: { path: string; node: number } }[]; samplers: { input: number; interpolation: string }[] }[];
 };
-assert.equal(glbHeader.nodes.length, 47 + base.bones.length, 'one node per bone and per visible placement');
+assert.equal(glbHeader.nodes.length, PART_COUNT + base.bones.length, 'one node per bone and per visible placement');
 const keyedMeshes = glbHeader.meshes.filter((mesh) => mesh.primitives.some((primitive) => primitive.targets));
-assert.equal(keyedMeshes.length, 3, 'the jaw and both lids carry a key');
-assert.deepEqual(keyedMeshes.map((mesh) => mesh.weights), [[1], [0], [0]], 'each key is written at the weight the document holds');
+assert.equal(keyedMeshes.length, 3, 'the jaw and both lids carry keys');
+assert.deepEqual(keyedMeshes.map((mesh) => mesh.weights), [[1, 0], [0], [0]], 'each key is written at the weight the document holds');
 const skinnedNodes = glbHeader.nodes.filter((node) => node.skin !== undefined);
-assert.equal(skinnedNodes.length, 47, 'every placement is drawn through a skin');
-assert.equal(glbHeader.skins?.length, 47, 'each skinned placement carries its own inverse bind set');
+assert.equal(skinnedNodes.length, PART_COUNT, 'every placement is drawn through a skin');
+assert.equal(glbHeader.skins?.length, PART_COUNT, 'each skinned placement carries its own inverse bind set');
 assert.ok(glbHeader.skins?.every((skin) => skin.joints.length === base.bones.length), 'one joint node per bone');
 assert.ok(
     skinnedNodes.every((node) => node.translation === undefined && node.rotation === undefined && node.scale === undefined),
