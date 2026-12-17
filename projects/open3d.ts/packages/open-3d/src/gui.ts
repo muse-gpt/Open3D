@@ -269,6 +269,7 @@ export class WorkbenchSession {
     private savedText: string;
     private diskText: string | null;
     private savedPresets: ModelPreset[] = [];
+    private presetThumbnails = new Map<string, ReturnType<typeof renderAnswer>>();
 
     constructor(project: Project, options: WorkbenchSessionOptions = {}) {
         this.currentProject = project;
@@ -507,6 +508,7 @@ export class WorkbenchSession {
         this.projectPath = resolve(projectPath);
         this.savedText = project.current().text;
         this.diskText = diskText;
+        this.presetThumbnails.clear();
     }
 
     private dispatch(kind: string, request: Record<string, unknown>): unknown {
@@ -911,6 +913,56 @@ export class WorkbenchSession {
                     preset,
                     details: this.details(),
                 };
+            }
+            case 'preset.thumbnail': {
+                this.checkSession(request);
+                const name = typeof request.name === 'string' ? request.name.trim() : '';
+                if (name === '') throw new Error('invalid_input: preset.thumbnail needs a preset `name`');
+                const preset = this.savedPresets.find((entry) => entry.name === name) ?? lookupPreset(name);
+                if (!preset) throw new Error(`invalid_input: preset \`${name}\` is not registered`);
+                let frame = this.presetThumbnails.get(name);
+                if (!frame) {
+                    const clone = Project.open(this.project.current().text);
+                    try {
+                        try {
+                            applyPreset(clone, preset);
+                        }
+                        catch {
+                            // A preset that cannot apply in this scene still shows the current project.
+                        }
+                        const bounds = clone.current().summary().worldBounds;
+                        const spans = [0, 1, 2].map((axis) => bounds.max[axis]! - bounds.min[axis]!);
+                        const extent = Math.max(...spans);
+                        const hasExtent = extent > 1e-4;
+                        const center: [number, number, number] = hasExtent
+                            ? [
+                                  (bounds.min[0]! + bounds.max[0]!) / 2,
+                                  (bounds.min[1]! + bounds.max[1]!) / 2,
+                                  (bounds.min[2]! + bounds.max[2]!) / 2,
+                              ]
+                            : [0, 0, 0];
+                        const size = hasExtent ? extent : 400;
+                        const eye: [number, number, number] = [center[0] + size * 0.65, center[1] + size * 0.3, center[2] + size * 1.1];
+                        const camera = {
+                            eye,
+                            target: center,
+                            projection: { kind: 'orthographic' as const, verticalSize: size * 1.25 },
+                        };
+                        const image = clone.current().render({
+                            camera,
+                            width: 96,
+                            height: 80,
+                            passes: ['material'],
+                            shade: { background: [236, 237, 241] },
+                        });
+                        frame = renderAnswer(image);
+                        this.presetThumbnails.set(name, frame);
+                    }
+                    finally {
+                        clone.close();
+                    }
+                }
+                return { sessionId: this.sessionId, revision: this.project.revision, preset: name, frame };
             }
             case 'task.cancel':
                 return { cancelled: false };

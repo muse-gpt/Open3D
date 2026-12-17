@@ -233,7 +233,8 @@
                 <div class="edit preset-panel" data-testid="preset-panel">
                     <p class="hint" v-if="!presetCards.length">没有可用预设。</p>
                     <div class="preset-card" v-for="preset in presetCards" :key="preset.name">
-                        <span class="preset-thumb mono" :style="'background:' + preset.swatch">{{ preset.initial }}</span>
+                        <img v-if="preset.url" class="preset-thumb-img" :src="preset.url" alt="" />
+                        <span v-else class="preset-thumb mono" :style="'background:' + preset.swatch">{{ preset.initial }}</span>
                         <span class="preset-meta">
                             <span class="row-name">{{ preset.name }}</span>
                             <span class="hint">{{ preset.note }}</span>
@@ -635,6 +636,16 @@
     border-radius: 8px;
     color: #fff;
     font-weight: 600;
+}
+
+.preset-thumb-img {
+    flex: 0 0 48px;
+    width: 48px;
+    height: 40px;
+    object-fit: cover;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--bg);
 }
 
 .preset-meta {
@@ -1068,6 +1079,7 @@ export default class WorkbenchPage {
     presetCards = [];
     presetName = "";
     presetHint = "";
+    presetUrls = [];
     baselinePreset = null;
     selectedKind = "";
     selectedObject = null;
@@ -1218,6 +1230,7 @@ export default class WorkbenchPage {
         else if (kind === "model.replace") this.applyMutation(data.data || {}, "已更换部件");
         else if (kind === "preset.apply") this.applyMutation(data.data || {}, "已应用预设");
         else if (kind === "preset.save") this.applyPresetSaved(data.data || {});
+        else if (kind === "preset.thumbnail") this.applyPresetThumbnail(data.data || {});
     }
 
     applyPick(data) {
@@ -1275,6 +1288,7 @@ export default class WorkbenchPage {
         this.audioPositionFrame = 0;
         this.presetName = "";
         this.presetHint = "";
+        this.releasePresetThumbnails();
         this.baselinePreset = null;
         this.clipName = "";
         this.frame = 0;
@@ -1337,11 +1351,13 @@ export default class WorkbenchPage {
         });
         const presets = (this.details && this.details.presets) || [];
         const palette = ["#5b8fd8", "#8fb8f0", "#d8a15b", "#7fbf9a", "#b48ad8", "#e08a8a"];
+        const previousUrls = new Map(this.presetCards.map((card) => [card.name, card.url]));
         this.presetCards = presets.map((preset, index) => ({
             name: preset.name,
             note: preset.note || "",
             initial: String(preset.name || "?").slice(0, 1).toUpperCase(),
             swatch: palette[index % palette.length],
+            url: previousUrls.get(preset.name) || "",
         }));
         if (!this.baselinePreset && models.length) {
             this.baselinePreset = {
@@ -1434,6 +1450,47 @@ export default class WorkbenchPage {
         if (data.details) this.details = data.details;
         this.applyModelDetails();
         this.presetName = "";
+        if (data.name) this.post({ type: "preset.thumbnail", name: data.name });
+    }
+
+    requestPresetThumbnails() {
+        this.releasePresetThumbnails();
+        const presets = (this.details && this.details.presets) || [];
+        for (const preset of presets) this.post({ type: "preset.thumbnail", name: preset.name });
+    }
+
+    releasePresetThumbnail(name) {
+        const existing = this.presetCards.find((card) => card.name === name);
+        if (existing && existing.url && globalThis.URL && globalThis.URL.revokeObjectURL) {
+            globalThis.URL.revokeObjectURL(existing.url);
+            this.presetUrls = (this.presetUrls || []).filter((url) => url !== existing.url);
+        }
+    }
+
+    releasePresetThumbnails() {
+        if (globalThis.URL && globalThis.URL.revokeObjectURL) {
+            for (const url of this.presetUrls || []) {
+                if (url) globalThis.URL.revokeObjectURL(url);
+            }
+        }
+        this.presetUrls = [];
+    }
+
+    applyPresetThumbnail(data) {
+        if (data.sessionId !== this.sessionId) return;
+        const name = data.preset || "";
+        if (!name) return;
+        const frame = data.frame || {};
+        const images = frame.images || {};
+        const keys = Object.keys(images);
+        if (!keys.length) return;
+        const bytes = images[keys[0]];
+        if (!(bytes instanceof Uint8Array)) return;
+        if (!globalThis.URL || !globalThis.URL.createObjectURL) return;
+        const url = globalThis.URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+        this.releasePresetThumbnail(name);
+        this.presetUrls = [...(this.presetUrls || []), url];
+        this.presetCards = this.presetCards.map((card) => (card.name === name ? { ...card, url } : card));
     }
 
     applySession(data) {
@@ -1461,6 +1518,7 @@ export default class WorkbenchPage {
         }
         this.postCheck();
         this.requestAudioState();
+        this.requestPresetThumbnails();
         this.requestRender();
     }
 

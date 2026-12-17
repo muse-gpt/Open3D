@@ -578,6 +578,15 @@ test('the workbench reconfigures parts, swaps hair and applies presets as single
         const invalid = ask(session, { type: 'model.replace', baseRevision: appliedSaved.data.revision, path: 'hair', definition: 'missing/hair' });
         assert.equal(invalid.ok, false);
         assert.equal(invalid.error.code, 'invalid_input');
+        const thumb = ask(session, { type: 'preset.thumbnail', name: 'anime-hair-bob' });
+        assert.equal(thumb.ok, true, JSON.stringify(thumb));
+        assert.equal(thumb.data.preset, 'anime-hair-bob');
+        const thumbBytes = thumb.data.frame.images.material;
+        assert.ok(thumbBytes instanceof Uint8Array, 'the thumbnail is raw PNG bytes');
+        assert.equal(Buffer.from(thumbBytes).subarray(1, 4).toString('ascii'), 'PNG');
+        const missingThumb = ask(session, { type: 'preset.thumbnail', name: 'missing-preset' });
+        assert.equal(missingThumb.ok, false);
+        assert.equal(missingThumb.error.code, 'invalid_input');
     }
     finally {
         rmSync(dir, { recursive: true, force: true });
