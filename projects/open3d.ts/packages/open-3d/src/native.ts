@@ -82,8 +82,8 @@ export interface NativeBinding {
     docDiff(before: string, after: string): string;
     /** Gives restored content a newer revision; the request is `{ revision }`. */
     docStamp(document: string, request?: { revision: number }): string;
-    /** Counts, ids and bounds as JSON text. */
-    docSummary(document: string): string;
+    /** Counts, ids, previews and bounds as a typed object. */
+    docSummary(document: string): unknown;
     /** Measured topology; the request defaults to every definition at the evaluated stage. */
     docDiagnose(document: string, request?: unknown): unknown;
     /** Live vertices of one definition. */

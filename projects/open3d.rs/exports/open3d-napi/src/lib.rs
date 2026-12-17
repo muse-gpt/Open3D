@@ -170,8 +170,73 @@ fn doc_stamp(document: String, request: Option<StampDto>) -> Result<String> {
 
 /// Ids, names, counts, previews and world bounds of a document.
 #[function(js_name = "docSummary")]
-fn doc_summary(document: String) -> Result<String> {
-    doc::summary(&document).map_err(native_error)
+fn doc_summary(document: String) -> Result<DocumentSummaryDto> {
+    let result = doc::summary_typed(&document).map_err(native_error)?;
+    Ok(DocumentSummaryDto {
+        schema: result.schema,
+        revision: result.revision,
+        counts: DocumentCountsDto {
+            definitions: result.counts.definitions,
+            objects: result.counts.objects,
+            visible_objects: result.counts.visible_objects,
+            vertices: result.counts.vertices,
+            faces: result.counts.faces,
+            materials: result.counts.materials,
+            textures: result.counts.textures,
+            clips: result.counts.clips,
+            joints: result.counts.joints,
+        },
+        previews: result
+            .previews
+            .into_iter()
+            .map(|preview| MeshSummaryDto {
+                definition: preview.definition,
+                name: preview.name,
+                vertices: preview.vertices,
+                faces: preview.faces,
+                bounds: BoundsDto { min: preview.bounds.min, max: preview.bounds.max },
+                groups: preview.groups,
+                uv_corners: preview.uv_corners,
+                seams: preview.seams,
+                modifiers: preview.modifiers,
+                evaluated_faces: preview.evaluated_faces,
+                evaluated_vertices: preview.evaluated_vertices,
+                stack_ok: preview.stack_ok,
+                skinned: preview.skinned,
+                weighted_vertices: preview.weighted_vertices,
+                morphs: preview.morphs,
+            })
+            .collect(),
+        materials: result
+            .materials
+            .into_iter()
+            .map(|slot| MaterialSummaryDto {
+                name: slot.name,
+                color: slot.color,
+                texture: slot.texture,
+                normal_texture: slot.normal_texture,
+                metallic_roughness_texture: slot.metallic_roughness_texture,
+            })
+            .collect(),
+        clips: result.clips,
+        objects: result
+            .objects
+            .into_iter()
+            .map(|object| ObjectSummaryDto {
+                id: object.id,
+                name: object.name,
+                definition: object.definition,
+                visible: object.visible,
+                material_overrides: object
+                    .material_overrides
+                    .into_iter()
+                    .map(|entry| MaterialOverrideDto { slot: entry.slot, material: entry.material })
+                    .collect(),
+                world_bounds: Nullable(object.world_bounds.map(|bounds| BoundsDto { min: bounds.min, max: bounds.max })),
+            })
+            .collect(),
+        world_bounds: BoundsDto { min: result.world_bounds.min, max: result.world_bounds.max },
+    })
 }
 
 /// Measured topology of one definition, or of every definition.
@@ -384,6 +449,76 @@ fn doc_export_glb(document: String, request: Option<GlbOptionsDto>) -> Result<Gl
 /// Surfaces a domain failure with its stable code and structured facts.
 fn native_error(error: Error) -> wae_napi::Error {
     wae_napi::Error::new(core::failure(&error)).code(error.code().to_owned())
+}
+
+#[derive(Default)]
+#[object]
+struct DocumentCountsDto {
+    definitions: usize,
+    objects: usize,
+    visible_objects: usize,
+    vertices: usize,
+    faces: usize,
+    materials: usize,
+    textures: usize,
+    clips: usize,
+    joints: usize,
+}
+
+#[object]
+struct MeshSummaryDto {
+    definition: u32,
+    name: String,
+    vertices: usize,
+    faces: usize,
+    bounds: BoundsDto,
+    groups: Vec<String>,
+    uv_corners: usize,
+    seams: usize,
+    modifiers: usize,
+    evaluated_faces: usize,
+    evaluated_vertices: usize,
+    stack_ok: bool,
+    skinned: bool,
+    weighted_vertices: usize,
+    morphs: usize,
+}
+
+#[object]
+struct MaterialSummaryDto {
+    name: String,
+    color: String,
+    texture: Option<u16>,
+    normal_texture: Option<u16>,
+    metallic_roughness_texture: Option<u16>,
+}
+
+#[object]
+struct MaterialOverrideDto {
+    slot: u16,
+    material: u16,
+}
+
+#[object]
+struct ObjectSummaryDto {
+    id: u32,
+    name: String,
+    definition: u32,
+    visible: bool,
+    material_overrides: Vec<MaterialOverrideDto>,
+    world_bounds: Nullable<BoundsDto>,
+}
+
+#[object]
+struct DocumentSummaryDto {
+    schema: String,
+    revision: u32,
+    counts: DocumentCountsDto,
+    previews: Vec<MeshSummaryDto>,
+    materials: Vec<MaterialSummaryDto>,
+    clips: Vec<String>,
+    objects: Vec<ObjectSummaryDto>,
+    world_bounds: BoundsDto,
 }
 
 #[derive(Default)]
