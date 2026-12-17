@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inflateSync } from 'node:zlib';
 
-import { ModelDocument, Project, createDocument, defineModel, param } from '../dist/index.js';
+import { ModelDocument, Project, closeWorkbench, createDocument, defineModel, isWorkbenchOpen, param, workbenchContentDir } from '../dist/index.js';
 
 /** A document with one 100 mm crate placed at the origin. */
 function crate() {
@@ -1478,4 +1478,11 @@ test('assign-material fills a face selection and reports the faces', () => {
         () => withSlot.edit([{ kind: 'assign-material', definition: 0, point: [0, 0, 50], by: { kind: 'ids', ids: [0] }, slot: 1 }]),
         /either `point` or `by`/,
     );
+});
+
+test('the workbench adapter stays headless and refuses a missing UI directory', () => {
+    assert.equal(isWorkbenchOpen(), false, 'importing the SDK and creating projects opens no window');
+    assert.throws(() => workbenchContentDir('Z:/open3d-missing-ui-dir'), /gui_missing/);
+    assert.equal(isWorkbenchOpen(), false, 'a missing UI never opens a window');
+    closeWorkbench();
 });

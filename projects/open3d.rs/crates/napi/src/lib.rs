@@ -22,6 +22,7 @@
 #![deny(missing_docs)]
 
 pub mod doc;
+pub mod gui;
 pub mod rig;
 
 use wae::{CallContext, Env, JsValue, Result, function, register_module};
@@ -284,10 +285,45 @@ fn json_to_js(env: Env, value: &serde_json::Value) -> Result<JsValue> {
     }
 }
 
+/// Opens the desktop workbench window for one project document.
+///
+/// The argument is a JSON string `{ contentDir, title?, project, sessionId? }`.
+/// Answers `{ opened, reason?, title?, sessionId? }`; an already open window is
+/// refused with `gui_already_open` instead of being replaced.
+#[function(js_name = "openGui")]
+fn open_gui(ctx: CallContext) -> Result<JsValue> {
+    let options = ctx.arg(0)?.as_string()?;
+    let text = gui::open(&options)?;
+    ctx.env().string(&text)
+}
+
+/// Pumps one batch of window messages; `false` once the window is gone.
+#[function(js_name = "pumpEvents")]
+fn pump_events(ctx: CallContext) -> Result<JsValue> {
+    ctx.env().boolean(gui::pump())
+}
+
+/// Closes the workbench window and releases its session.
+#[function(js_name = "closeGui")]
+fn close_gui(ctx: CallContext) -> Result<JsValue> {
+    gui::close();
+    Ok(ctx.env().null()?)
+}
+
+/// Whether a workbench window is currently open.
+#[function(js_name = "isGuiOpen")]
+fn is_gui_open(ctx: CallContext) -> Result<JsValue> {
+    ctx.env().boolean(gui::is_alive())
+}
+
 register_module![
     version,
     build,
     contract_surface,
+    open_gui,
+    pump_events,
+    close_gui,
+    is_gui_open,
     doc_new,
     doc_apply,
     doc_diff,

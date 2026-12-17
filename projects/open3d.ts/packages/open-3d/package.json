@@ -6,6 +6,7 @@
     "type": "module",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
+    "bin": { "open-3d": "./dist/cli.js" },
     "exports": {
         ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" }
     },
