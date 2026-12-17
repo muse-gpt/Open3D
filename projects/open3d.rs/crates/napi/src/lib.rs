@@ -245,6 +245,29 @@ fn rig_sample(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
+/// Transforms a batch of points and directions by one rigid frame.
+///
+/// The argument is JSON `{ frame, points, vectors }`; the answer is
+/// `{ points, vectors }` in the same order. Directions ignore translation and
+/// the whole batch crosses the boundary once.
+#[function(js_name = "transformRigid")]
+fn transform_rigid(ctx: CallContext) -> Result<JsValue> {
+    let input = ctx.arg(0)?.as_string()?;
+    let text = doc::transform_rigid(&input).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
+/// Composes an outer rigid frame with a batch of inner frames.
+///
+/// The argument is JSON `{ outer, inners }`; the answer is `{ frames }`, where
+/// the inner frame applies first.
+#[function(js_name = "composeRigid")]
+fn compose_rigid(ctx: CallContext) -> Result<JsValue> {
+    let input = ctx.arg(0)?.as_string()?;
+    let text = doc::compose_rigid(&input).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
 /// Writes the visible scene as one binary glTF and answers `{ bytes, glb }`.
 #[function(js_name = "docExportGlb")]
 fn doc_export_glb(ctx: CallContext) -> Result<JsValue> {
@@ -359,6 +382,8 @@ register_module![
     doc_stamp,
     doc_summary,
     doc_diagnose,
+    transform_rigid,
+    compose_rigid,
     doc_vertices,
     doc_export_obj,
     doc_evaluate,

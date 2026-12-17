@@ -1,4 +1,5 @@
 import type { Command, Commit } from './document.js';
+import { native } from './native.js';
 import type { Project } from './project.js';
 
 /** A numeric parameter declaration for a reusable model module. */
@@ -109,45 +110,37 @@ export function defineModel<P extends ModelParams>(specification: ModelSpecifica
 type Rigid = { readonly translation: readonly [number, number, number]; readonly rotation: readonly [number, number, number, number] };
 const IDENTITY_RIGID: Rigid = { translation: [0, 0, 0], rotation: [0, 0, 0, 1] };
 
-function quatMultiply(a: readonly number[], b: readonly number[]): readonly [number, number, number, number] {
-    const [ax, ay, az, aw] = a;
-    const [bx, by, bz, bw] = b;
-    return [
-        aw! * bx! + ax! * bw! + ay! * bz! - az! * by!,
-        aw! * by! - ax! * bz! + ay! * bw! + az! * bx!,
-        aw! * bz! + ax! * by! - ay! * bx! + az! * bw!,
-        aw! * bw! - ax! * bx! - ay! * by! - az! * bz!,
-    ];
+/** Transforms one batch of points and directions in the native geometry crate. */
+function transformBatch(
+    rigid: Rigid,
+    points: readonly (readonly number[])[],
+    vectors: readonly (readonly number[])[],
+): { points: [number, number, number][]; vectors: [number, number, number][] } {
+    if (points.length === 0 && vectors.length === 0) return { points: [], vectors: [] };
+    const answer = JSON.parse(native.transformRigid(JSON.stringify({ frame: rigid, points, vectors }))) as {
+        points: [number, number, number][];
+        vectors: [number, number, number][];
+    };
+    return answer;
 }
 
-function rotateVector(q: readonly number[], v: readonly number[]): [number, number, number] {
-    const [qx, qy, qz, qw] = q;
-    const [x, y, z] = v;
-    const ix = qw! * x! + qy! * z! - qz! * y!;
-    const iy = qw! * y! + qz! * x! - qx! * z!;
-    const iz = qw! * z! + qx! * y! - qy! * x!;
-    const iw = -qx! * x! - qy! * y! - qz! * z!;
-    return [
-        ix * qw! + iw * -qx! + iy * -qz! - iz * -qy!,
-        iy * qw! + iw * -qy! + iz * -qx! - ix * -qz!,
-        iz * qw! + iw * -qz! + ix * -qy! - iy * -qx!,
-    ];
+/** Composes one outer rigid frame with a batch of inner frames, natively. */
+function composeBatch(outer: Rigid, inners: readonly Rigid[]): Rigid[] {
+    if (inners.length === 0) return [];
+    const answer = JSON.parse(native.composeRigid(JSON.stringify({ outer, inners }))) as { frames: Rigid[] };
+    return answer.frames;
 }
 
 function rigidPoint(rigid: Rigid, point: readonly number[]): [number, number, number] {
-    const turned = rotateVector(rigid.rotation, point);
-    return [turned[0] + rigid.translation[0], turned[1] + rigid.translation[1], turned[2] + rigid.translation[2]];
+    return transformBatch(rigid, [point], []).points[0]!;
 }
 
 function rigidVector(rigid: Rigid, vector: readonly number[]): [number, number, number] {
-    return rotateVector(rigid.rotation, vector);
+    return transformBatch(rigid, [], [vector]).vectors[0]!;
 }
 
 function rigidCompose(outer: Rigid, inner: Rigid): Rigid {
-    return {
-        translation: rigidPoint(outer, inner.translation),
-        rotation: quatMultiply(outer.rotation, inner.rotation),
-    };
+    return composeBatch(outer, [inner])[0]!;
 }
 
 function asRigid(options: {
@@ -172,14 +165,6 @@ function prefix(namespace: string, name: unknown): string | undefined {
     return typeof name === 'string' ? `${namespace}/${name}` : undefined;
 }
 
-function transformVec3(rigid: Rigid, value: readonly number[]): readonly number[] {
-    return rigidVector(rigid, value);
-}
-
-function transformPoint(rigid: Rigid, value: readonly number[]): readonly number[] {
-    return rigidPoint(rigid, value);
-}
-
 function composePlaceTrs(rigid: Rigid, trs: Record<string, unknown> | undefined): Record<string, unknown> {
     const source = trs ?? {};
     const translation = (source.translation as readonly number[] | undefined) ?? [0, 0, 0];
@@ -190,11 +175,11 @@ function composePlaceTrs(rigid: Rigid, trs: Record<string, unknown> | undefined)
         translation[1]! + pivot[1]!,
         translation[2]! + pivot[2]!,
     ];
-    const placed = rigidPoint(rigid, shifted);
+    const [placed] = composeBatch(rigid, [{ translation: shifted, rotation: rotation as Rigid['rotation'] }]);
     return {
         ...source,
-        translation: placed,
-        rotation: quatMultiply(rigid.rotation, rotation),
+        translation: placed!.translation,
+        rotation: placed!.rotation,
         pivot,
     };
 }
@@ -236,13 +221,23 @@ function rewrite(command: Command, namespace: string, rigid: Rigid, definitions:
             break;
         }
         case 'skeleton-set': {
-            next.joints = (source.joints as readonly Record<string, unknown>[]).map((joint) => ({
+            const joints = (source.joints as readonly Record<string, unknown>[]).map((joint) => ({
                 ...joint,
                 name: prefix(namespace, joint.name),
                 parent: typeof joint.parent === 'string' ? prefix(namespace, joint.parent) : joint.parent,
-                head: transformPoint(rigid, joint.head as readonly number[]),
-                tail: transformPoint(rigid, joint.tail as readonly number[]),
-                up: transformVec3(rigid, joint.up as readonly number[]),
+            }) as Record<string, unknown>);
+            const points: (readonly number[])[] = [];
+            const vectors: (readonly number[])[] = [];
+            for (const joint of joints) {
+                points.push(joint.head as readonly number[], joint.tail as readonly number[]);
+                vectors.push(joint.up as readonly number[]);
+            }
+            const transformed = transformBatch(rigid, points, vectors);
+            next.joints = joints.map((joint, index) => ({
+                ...joint,
+                head: transformed.points[index * 2],
+                tail: transformed.points[index * 2 + 1],
+                up: transformed.vectors[index],
             }));
             break;
         }
@@ -262,12 +257,16 @@ function rewrite(command: Command, namespace: string, rigid: Rigid, definitions:
                 }));
             }
             if (Array.isArray(clip.objects)) {
-                rewritten.objects = (clip.objects as readonly Record<string, unknown>[]).map((track) => ({
+                const tracks = clip.objects as readonly Record<string, unknown>[];
+                const keys = tracks.flatMap((track) => track.keys as readonly Record<string, unknown>[]);
+                const offsets = transformBatch(rigid, [], keys.map((key) => key.offset as readonly number[])).vectors;
+                let cursor = 0;
+                rewritten.objects = tracks.map((track) => ({
                     ...track,
                     object: prefix(namespace, track.object),
                     keys: (track.keys as readonly Record<string, unknown>[]).map((key) => ({
                         ...key,
-                        offset: transformVec3(rigid, key.offset as readonly number[]),
+                        offset: offsets[cursor++],
                     })),
                 }));
             }
@@ -404,7 +403,7 @@ function runModel<P extends ModelParams>(
                 point: rigidPoint(rigid, point),
                 ...(options.normal ? { normal: rigidVector(rigid, options.normal) } : {}),
                 ...(options.up ? { up: rigidVector(rigid, options.up) } : {}),
-                ...(options.rotation ? { rotation: quatMultiply(rigid.rotation, options.rotation) } : {}),
+                ...(options.rotation ? { rotation: composeBatch(rigid, [{ translation: [0, 0, 0], rotation: options.rotation as Rigid['rotation'] }])[0]!.rotation } : {}),
             };
         },
         place(child, options = {}) {
@@ -421,7 +420,7 @@ function runModel<P extends ModelParams>(
             point: rigidPoint(rigid, port.point),
             ...(port.normal ? { normal: rigidVector(rigid, port.normal) } : {}),
             ...(port.up ? { up: rigidVector(rigid, port.up) } : {}),
-            ...(port.rotation ? { rotation: quatMultiply(rigid.rotation, port.rotation) } : {}),
+            ...(port.rotation ? { rotation: composeBatch(rigid, [{ translation: [0, 0, 0], rotation: port.rotation as Rigid['rotation'] }])[0]!.rotation } : {}),
         };
     }
     return { ports, objects: outputObjects, definitions: outputDefinitions };

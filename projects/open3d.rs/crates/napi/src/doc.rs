@@ -1184,6 +1184,108 @@ fn decode_request<T: DeserializeOwned>(request: &str) -> Result<T, Error> {
     serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))
 }
 
+/// A rigid frame on the wire: millimetres and an `[x, y, z, w]` unit quaternion.
+#[derive(Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RigidFrame {
+    #[serde(default)]
+    pub translation: Vec3,
+    #[serde(default = "identity_rotation")]
+    pub rotation: [f32; 4],
+}
+
+fn identity_rotation() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+impl RigidFrame {
+    fn quat(self) -> Quat {
+        Quat { w: self.rotation[3], x: self.rotation[0], y: self.rotation[1], z: self.rotation[2] }
+    }
+
+    fn from_quat(translation: Vec3, quat: Quat) -> Self {
+        Self { translation, rotation: [quat.x, quat.y, quat.z, quat.w] }
+    }
+
+    fn finite(self) -> Result<Self, Error> {
+        if self.translation.iter().all(|value| value.is_finite()) && self.rotation.iter().all(|value| value.is_finite()) {
+            Ok(self)
+        }
+        else {
+            Err(Error::invalid_input("a rigid frame member is not a finite number"))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RigidTransformRequest {
+    frame: RigidFrame,
+    #[serde(default)]
+    points: Vec<Vec3>,
+    #[serde(default)]
+    vectors: Vec<Vec3>,
+}
+
+/// Transforms a batch of points and directions by one rigid frame.
+///
+/// Directions ignore translation. The whole batch crosses the boundary once, so
+/// a model that assembles hundreds of joints does not pay one call per point.
+pub fn transform_rigid(input: &str) -> Result<String, Error> {
+    let request: RigidTransformRequest =
+        serde_json::from_str(input).map_err(|error| Error::invalid_input(format!("transform request: {error}")))?;
+    let frame = request.frame.finite()?;
+    let quat = frame.quat();
+    let points: Vec<Vec3> = request
+        .points
+        .iter()
+        .map(|point| {
+            let turned = quat.rotate(*point);
+            [
+                turned[0] + frame.translation[0],
+                turned[1] + frame.translation[1],
+                turned[2] + frame.translation[2],
+            ]
+        })
+        .collect();
+    let vectors: Vec<Vec3> = request.vectors.iter().map(|vector| quat.rotate(*vector)).collect();
+    Ok(json!({ "points": points, "vectors": vectors }).to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ComposeRigidRequest {
+    outer: RigidFrame,
+    #[serde(default)]
+    inners: Vec<RigidFrame>,
+}
+
+/// Composes an outer rigid frame with a batch of inner frames.
+///
+/// The result applies the inner frame first, then the outer one: translation is
+/// `outer.rotation * inner.translation + outer.translation`, and the rotation is
+/// `outer.rotation * inner.rotation`.
+pub fn compose_rigid(input: &str) -> Result<String, Error> {
+    let request: ComposeRigidRequest =
+        serde_json::from_str(input).map_err(|error| Error::invalid_input(format!("compose request: {error}")))?;
+    let outer = request.outer.finite()?;
+    let outer_quat = outer.quat();
+    let mut frames = Vec::with_capacity(request.inners.len());
+    for inner in request.inners {
+        let inner = inner.finite()?;
+        let turned = outer_quat.rotate(inner.translation);
+        let translation = [
+            turned[0] + outer.translation[0],
+            turned[1] + outer.translation[1],
+            turned[2] + outer.translation[2],
+        ];
+        let rotation = outer_quat.mul(&inner.quat()).normalize().unwrap_or(Quat::IDENTITY);
+        let frame = RigidFrame::from_quat(translation, rotation);
+        frames.push(json!({ "translation": frame.translation, "rotation": frame.rotation }));
+    }
+    Ok(json!({ "frames": frames }).to_string())
+}
+
 /// A local transform: translation, pivot, rotation and scale.
 ///
 /// The pivot form is the one the authoring contract states:
@@ -2514,5 +2616,39 @@ mod tests {
         let out_of_range = bound.replace("\"joint\":0", "\"joint\":7");
         let error = render(&out_of_range, &posed).expect_err("joint 7 does not exist");
         assert!(error.message.contains("joint 7 of 1"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_rigid_batch_rotates_points_and_only_turns_directions() {
+        let request = json!({
+            "frame": { "translation": [10.0, 20.0, 30.0], "rotation": [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2] },
+            "points": [[1.0, 0.0, 0.0]],
+            "vectors": [[1.0, 0.0, 0.0]],
+        });
+        let answer: Value = serde_json::from_str(&transform_rigid(&request.to_string()).expect("a batch")).expect("json");
+        let point = answer["points"][0].as_array().expect("a point");
+        assert!((point[0].as_f64().unwrap() - 10.0).abs() < 1e-4);
+        assert!((point[1].as_f64().unwrap() - 21.0).abs() < 1e-4);
+        assert!((point[2].as_f64().unwrap() - 30.0).abs() < 1e-4);
+        let vector = answer["vectors"][0].as_array().expect("a vector");
+        assert!(vector[0].as_f64().unwrap().abs() < 1e-4, "a direction ignores translation");
+        assert!((vector[1].as_f64().unwrap() - 1.0).abs() < 1e-4);
+        let refused = transform_rigid(r#"{"frame":{"translation":[0,0,0],"rotation":[0,0,0,0]},"points":[[0,0,0]]}"#);
+        assert!(refused.is_ok(), "a zero quaternion normalises away instead of failing");
+    }
+
+    #[test]
+    fn composing_a_batch_applies_the_outer_frame_last() {
+        let request = json!({
+            "outer": { "translation": [100.0, 0.0, 0.0], "rotation": [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2] },
+            "inners": [{ "translation": [10.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] }],
+        });
+        let answer: Value = serde_json::from_str(&compose_rigid(&request.to_string()).expect("composed")).expect("json");
+        let frame = &answer["frames"][0];
+        let translation = frame["translation"].as_array().expect("translation");
+        assert!((translation[0].as_f64().unwrap() - 100.0).abs() < 1e-4);
+        assert!((translation[1].as_f64().unwrap() - 10.0).abs() < 1e-4);
+        let rotation = frame["rotation"].as_array().expect("rotation");
+        assert!((rotation[3].as_f64().unwrap() - f64::from(std::f32::consts::FRAC_1_SQRT_2)).abs() < 1e-4, "the outer turn survives");
     }
 }
