@@ -741,11 +741,11 @@ function preservationCommands(
         const oldMaterials = oldFaces.map((face) => face.material ?? 0);
         const uniqueMaterials = [...new Set(oldMaterials)];
         if (!replacement) {
-            const carriesBinding = oldWeights.length > 0;
-            const carriesMaterial = uniqueMaterials.some((material) => material !== 0);
-            if (carriesBinding || carriesMaterial) {
-                throw new RangeError(`${label}: part \`${name}\` carried skin or material data, but the rebuilt instance has no part with that name`);
+            if (oldWeights.length > 0) {
+                throw new RangeError(`${label}: part \`${name}\` carried skin weights, but the rebuilt instance has no part with that name`);
             }
+            // A swapped model builds its own face materials under new part
+            // names, so old per-face slots need no transfer.
             continue;
         }
         if (oldWeights.length > 0) {

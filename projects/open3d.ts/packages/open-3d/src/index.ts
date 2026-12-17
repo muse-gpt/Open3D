@@ -183,7 +183,7 @@ export type {
     ParamValues,
 } from './model.js';
 export { defineModel, modelInspect, modelInstances, modelPlace, param, reconfigureModel, replaceModel } from './model.js';
-export { AnimeFacePresetA, AnimeFacePresetB, AnimeHairBob, AnimeHairLong, AnimeHairPresetBob, AnimeHairPresetLong, AnimeSoftHead, DragonHorn, DragonWing } from './models/index.js';
+export { AnimeFacePresetA, AnimeFacePresetB, AnimeHairBob, AnimeHairLong, AnimeHairPresetBob, AnimeHairPresetLong, AnimeScenePresetStudio, AnimeScenePresetValley, AnimeSoftHead, AnimeStudioScene, AnimeValleyScene, DragonHorn, DragonWing } from './models/index.js';
 export type { ModelPreset, ModelPresetInput, ModelPresetOverride, ModelPresetPart, PresetApplyResult } from './preset.js';
 export { PRESET_SCHEMA, applyPreset, capturePreset, definePreset, listPresets, lookupPreset, parsePreset, serializePreset } from './preset.js';
 export type { WorkbenchOpenOptions, WorkbenchOpenResult, WorkbenchSessionOptions } from './gui.js';

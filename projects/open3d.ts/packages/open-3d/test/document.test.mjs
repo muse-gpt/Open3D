@@ -11,6 +11,8 @@ import {
     AnimeHairBob,
     AnimeHairLong,
     AnimeHairPresetBob,
+    AnimeScenePresetStudio,
+    AnimeScenePresetValley,
     AnimeSoftHead,
     ModelDocument,
     PRESET_SCHEMA,
@@ -2169,6 +2171,13 @@ test('presets store parts, params and overrides without copying meshes', () => {
     applyPreset(project, AnimeFacePresetB);
     applyPreset(project, parsed);
     assert.equal(project.inspectModel('head').params.faceWidth, 1, 'applying the saved preset restores its face parameters');
+    applyPreset(project, AnimeScenePresetValley);
+    assert.equal(project.inspectModel('env').definitionKey, 'scene/anime-valley', 'a scene preset places the background part');
+    assert.equal(project.inspectModel('head').definitionKey, 'heads/anime-soft', 'the background preset leaves the character alone');
+    assert.ok(project.current().summary().objects.some((object) => object.name === 'env/ground'));
+    applyPreset(project, AnimeScenePresetStudio);
+    assert.equal(project.inspectModel('env').definitionKey, 'scene/anime-studio', 'a scene swap replaces the background part');
+    assert.equal(project.inspectModel('hair').definitionKey, 'hair/anime-long');
     assert.throws(() => parsePreset('{"schema":"open-3d.preset/v9"}'), /schema/);
     const revision = project.revision;
     assert.throws(() => applyPreset(project, { ...parsed, parts: [{ ...parsed.parts[0], definition: 'missing/model' }] }), /not loaded/);

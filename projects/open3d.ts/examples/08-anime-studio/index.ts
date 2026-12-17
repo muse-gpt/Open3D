@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { AnimeHairBob, AnimeHairLong, AnimeSoftHead, build, Project, type RenderCamera, type RenderImage, type RenderOptions, type RenderPass, type Vec3 } from '@wae/open-3d';
+import { AnimeHairBob, AnimeHairLong, AnimeSoftHead, AnimeStudioScene, AnimeValleyScene, build, Project, type RenderCamera, type RenderImage, type RenderOptions, type RenderPass, type Vec3 } from '@wae/open-3d';
 
 /**
  * 08-anime-studio: one reusable anime character presented as a studio piece.
@@ -515,30 +515,10 @@ variant.close();
 // --- replaceable environments ---------------------------------------------
 function environment(name: 'studio' | 'valley', sourceText = doc.text) {
     const copy = Project.open(sourceText);
-    let scene = copy.current();
-    const add = (box: string, size: Vec3, atPoint: Vec3, color: string) => {
-        const added = scene.edit([{ kind: 'add-boxy', name: box, size }]);
-        const definition = (added.results[0] as { definition: number }).definition;
-        const placed = added.document.edit([{ kind: 'place', name: box, definition, transform: { translation: atPoint } }]).document;
-        const base = placed.summary().materials.length;
-        const withMaterial = placed.edit([{ kind: 'add-material', name: `${box}-color`, color }]).document;
-        scene = withMaterial.edit([{ kind: 'assign-material', definition, by: fullBounds, slot: base }]).document;
-    };
-    if (name === 'studio') {
-        add('studio.floor', [4200, 40, 4200], [0, -1440, 0], '#a6a9b0');
-        add('studio.backdrop', [4200, 2200, 30], [0, -300, -1500], '#c9ccd2');
-    }
-    else {
-        add('valley.ground', [4200, 40, 4200], [0, -1440, 0], '#4a6b3d');
-        add('valley.sky', [4200, 2200, 30], [0, -300, -1700], '#b9d6ef');
-        add('valley.waterfall', [220, 1500, 24], [260, -720, -1500], '#9fc7e8');
-        add('valley.rock.a', [420, 320, 360], [-780, -1280, -260], '#6b6f63');
-        add('valley.rock.b', [560, 220, 300], [820, -1340, -420], '#73776b');
-        add('valley.rock.c', [260, 140, 240], [-420, -1380, 460], '#62665a');
-        add('valley.bush.a', [220, 160, 180], [520, -1370, 320], '#5d8a4a');
-        add('valley.bush.b', [180, 130, 150], [-620, -1390, 220], '#527d41');
-    }
-    return { project: copy, document: scene };
+    const definition = name === 'studio' ? AnimeStudioScene : AnimeValleyScene;
+    if (copy.inspectModel('env')) copy.model.replace('env', definition, { preserve: true });
+    else copy.model.place(definition, { key: 'env' });
+    return { project: copy, document: copy.current() };
 }
 const sceneViews = [
     ['front', [0, -620, 2600]],

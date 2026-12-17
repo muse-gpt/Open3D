@@ -1,6 +1,7 @@
 import { definePreset } from '../preset.js';
 import { AnimeHairBob, AnimeHairLong } from './anime-hair.model.js';
 import AnimeSoftHead from './anime-head.model.js';
+import { AnimeStudioScene, AnimeValleyScene } from './anime-scene.model.js';
 
 const neutralHead = {
     faceWidth: 1,
@@ -58,4 +59,18 @@ export const AnimeHairPresetBob = definePreset({
     name: 'anime-hair-bob',
     note: 'short swept bob',
     parts: [{ path: 'hair', definition: AnimeHairBob.key, params: { hairLength: 0.7 } }],
+});
+
+/** Neutral studio background preset, stored as a replaceable scene part. */
+export const AnimeScenePresetStudio = definePreset({
+    name: 'anime-scene-studio',
+    note: 'neutral review studio background',
+    parts: [{ path: 'env', definition: AnimeStudioScene.key }],
+});
+
+/** Grass and rock valley background preset. */
+export const AnimeScenePresetValley = definePreset({
+    name: 'anime-scene-valley',
+    note: 'grass and rock valley background',
+    parts: [{ path: 'env', definition: AnimeValleyScene.key }],
 });
