@@ -155,6 +155,14 @@ export interface DocumentVertex {
     readonly position: Vec3;
 }
 
+/** One elliptical profile row: height, X/Z radii and Z centre offset, in millimetres. */
+export interface ProfileRow {
+    readonly y: number;
+    readonly rx: number;
+    readonly rz: number;
+    readonly zc: number;
+}
+
 /** One bone segment in local millimetres attached to a skeleton joint. */
 export interface BoneSegment {
     readonly joint: number;
@@ -212,6 +220,24 @@ export type Command =
           readonly up?: Vec3;
           readonly capStart?: boolean;
           readonly capEnd?: boolean;
+      }
+    | {
+          readonly kind: 'add-profile-grid';
+          readonly name: string;
+          /** Profile keys ordered by increasing height. */
+          readonly profile: readonly ProfileRow[];
+          /** Sampled row count; omit to use the keys themselves. */
+          readonly rows?: number;
+          /** Column angles in radians, measured from +Z toward +X. */
+          readonly angles: readonly number[];
+          /** Wrap the last column back to the first; defaults to true. */
+          readonly closedU?: boolean;
+          /** Cap both ends with pole centres; defaults to false. */
+          readonly caps?: boolean;
+          /** Pole offset along Y in millimetres; defaults to zero. */
+          readonly capOffset?: number;
+          /** Orient closed surfaces outward by signed volume; defaults to false. */
+          readonly orient?: boolean;
       }
     | {
           readonly kind: 'add-ellipsoid';
@@ -436,6 +462,7 @@ export type DefinitionResultKind =
     | 'loft'
     | 'sweep'
     | 'add-tube'
+    | 'add-profile-grid'
     | 'add-ellipsoid'
     | 'add-strand'
     | 'bridge'
@@ -1237,6 +1264,7 @@ export interface CommandResultMap {
     'loft': DefinitionResult;
     'sweep': DefinitionResult;
     'add-tube': DefinitionResult;
+    'add-profile-grid': DefinitionResult;
     'add-ellipsoid': DefinitionResult;
     'add-strand': DefinitionResult;
     'add-bezier-tube': BezierTubeResult;

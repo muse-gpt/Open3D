@@ -5,7 +5,9 @@
 //! same one the Node surface forwards, so a green run here means the emitted
 //! addon performs the same edit, not a parallel implementation of it.
 
-use open3d::command::{BoneSegment, Command, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, Symmetry};
+use open3d::command::{
+    BoneSegment, Command, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, ProfileRow, Symmetry,
+};
 use open3d::doc::{Trs, apply, apply_commands, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary, vertices};
 use serde_json::Value;
 
@@ -890,6 +892,51 @@ fn auto_weights_bind_a_mesh_by_inverse_distance_with_diagnostics() {
     )
     .expect_err("a segment outside the skeleton is refused");
     assert!(error.message.contains("joint 9"), "{}", error.message);
+}
+
+#[test]
+fn a_profile_grid_command_samples_keys_and_caps_ends() {
+    let document = new_document().expect("an empty document");
+    let angles: Vec<f32> = (0..8).map(|index| std::f32::consts::TAU * index as f32 / 8.0).collect();
+    let profile = vec![
+        ProfileRow { y: -50.0, rx: 10.0, rz: 12.0, zc: 0.0 },
+        ProfileRow { y: 0.0, rx: 20.0, rz: 22.0, zc: -1.0 },
+        ProfileRow { y: 50.0, rx: 8.0, rz: 9.0, zc: -2.0 },
+    ];
+    let result = apply_commands(
+        &document,
+        &[Command::AddProfileGrid {
+            name: "shell".into(),
+            profile: profile.clone(),
+            rows: Some(5),
+            angles: angles.clone(),
+            closed_u: Some(true),
+            caps: Some(true),
+            cap_offset: Some(4.0),
+            orient: Some(true),
+        }],
+        None,
+    )
+    .expect("a profile grid");
+    assert_eq!(result.results[0]["preview"]["vertices"].as_u64(), Some(5 * 8 + 2));
+    assert_eq!(result.results[0]["preview"]["faces"].as_u64(), Some(4 * 8 + 2 * 8));
+
+    let error = apply_commands(
+        &document,
+        &[Command::AddProfileGrid {
+            name: "bad".into(),
+            profile,
+            rows: None,
+            angles,
+            closed_u: Some(false),
+            caps: Some(true),
+            cap_offset: None,
+            orient: None,
+        }],
+        None,
+    )
+    .expect_err("caps need a closed ring");
+    assert!(error.message.contains("closed"), "{}", error.message);
 }
 
 #[test]

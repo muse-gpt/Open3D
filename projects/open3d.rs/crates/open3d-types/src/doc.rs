@@ -1514,6 +1514,19 @@ fn run(document: &mut MeshDocument, command: &Command) -> Result<Value, Error> {
             let id = document.add_definition(name, mesh)?;
             Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
         }
+        Command::AddProfileGrid { name, profile, rows, angles, closed_u, caps, cap_offset, orient } => {
+            let options = media_mesh::surface::ProfileGridOptions {
+                rows: rows.unwrap_or(0),
+                angles: angles.clone(),
+                closed_u: closed_u.unwrap_or(true),
+                caps: caps.unwrap_or(false),
+                cap_offset: cap_offset.unwrap_or(0.0),
+                orient: orient.unwrap_or(false),
+            };
+            let mesh = media_mesh::surface::profile_grid(profile, &options)?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
         Command::AddEllipsoid { name, center, radii, rows, columns } => {
             let mesh = media_mesh::surface::ellipsoid(*center, *radii, rows.unwrap_or(10), columns.unwrap_or(16))?;
             let id = document.add_definition(name, mesh)?;

@@ -1670,6 +1670,26 @@ test('auto-weights binds a mesh by inverse distance with diagnostics', () => {
     );
 });
 
+test('a profile grid command samples keys and caps ends', () => {
+    const base = createDocument();
+    const angles = Array.from({ length: 8 }, (_, index) => (Math.PI * 2 * index) / 8);
+    const profile = [
+        { y: -50, rx: 10, rz: 12, zc: 0 },
+        { y: 0, rx: 20, rz: 22, zc: -1 },
+        { y: 50, rx: 8, rz: 9, zc: -2 },
+    ];
+    const made = base.edit([
+        { kind: 'add-profile-grid', name: 'shell', profile, rows: 5, angles, closedU: true, caps: true, capOffset: 4, orient: true },
+    ]);
+    assert.equal(made.results[0].kind, 'add-profile-grid');
+    assert.equal(made.results[0].preview.vertices, 5 * 8 + 2);
+    assert.equal(made.results[0].preview.faces, 4 * 8 + 2 * 8);
+    assert.throws(
+        () => base.edit([{ kind: 'add-profile-grid', name: 'bad', profile, angles, closedU: false, caps: true }]),
+        /closed/,
+    );
+});
+
 test('the workbench adapter stays headless and refuses a missing UI directory', () => {
     assert.equal(isWorkbenchOpen(), false, 'importing the SDK and creating projects opens no window');
     assert.throws(() => workbenchContentDir('Z:/open3d-missing-ui-dir'), /gui_missing/);

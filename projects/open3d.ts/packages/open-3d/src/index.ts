@@ -75,6 +75,7 @@ export type {
     PickRequest,
     PickResult,
     PresenceChange,
+    ProfileRow,
     RestCheck,
     StrainCheck,
     TextureChange,
