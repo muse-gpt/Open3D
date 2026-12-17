@@ -2421,6 +2421,36 @@ mod tests {
 
         let error = pick(&placed, &json!({ "camera": camera, "width": 64, "height": 64, "x": 64, "y": 0 }).to_string()).expect_err("outside");
         assert!(error.message.contains("outside"), "{}", error.message);
+
+        // Non-uniform scale widens the plate past its unscaled silhouette; a
+        // pixel outside the unscaled half-width still hits it once scaled.
+        let scaled = apply(
+            &empty,
+            r#"[{"kind":"add-boxy","name":"plate","size":[100,100,40]},
+                {"kind":"place","name":"plate","definition":0,"transform":{"translation":[0,0,60],"scale":[2,0.5,1]}},
+                {"kind":"add-boxy","name":"back","size":[300,300,10]},
+                {"kind":"place","name":"back","definition":1,"transform":{"translation":[0,0,-40]}}]"#,
+            None,
+        )
+        .expect("scaled plate");
+        let wide = probe(&scaled, json!({ "camera": camera, "width": 64, "height": 64, "x": 50, "y": 32 }));
+        assert_eq!(wide["hit"]["name"], "plate", "the scaled silhouette is hit where the unscaled one would miss");
+        let wrong_axis = probe(&scaled, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 14 }));
+        assert_eq!(wrong_axis["hit"]["name"], "back", "the squashed vertical axis no longer reaches y = 55");
+
+        // Clicking a moving placement follows the evaluated clip frame.
+        let animated = apply(
+            &placed,
+            r#"[{"kind":"clip-add","clip":{"name":"hop","length":4,"tracks":[],"objects":[{"object":"near","keys":[{"at":0,"offset":[0,0,0]},{"at":4,"offset":[0,160,0]}]}]}}]"#,
+            None,
+        )
+        .expect("a hop clip");
+        let start = probe(&animated, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 32, "clip": { "name": "hop", "frame": 0 } }));
+        assert_eq!(start["hit"]["name"], "near", "frame zero still hits the plate");
+        let moved_clip = probe(&animated, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 32, "clip": { "name": "hop", "frame": 2 } }));
+        assert_eq!(moved_clip["hit"]["name"], "far", "the animated plate leaves the centre pixel");
+        let lifted_clip = probe(&animated, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 14, "clip": { "name": "hop", "frame": 2 } }));
+        assert_eq!(lifted_clip["hit"]["name"], "near", "the clip position is where the plate is now hit");
     }
 
     #[test]

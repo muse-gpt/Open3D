@@ -145,6 +145,35 @@ test('commit, undo and redo report invalidation and stay on one project', () => 
     assert.equal(session.project.revision, 5, 'a stale undo changes nothing');
 });
 
+test('morph weights from the workbench inspector reach the details and the picture', () => {
+    const project = Project.create();
+    const offsets = Array.from({ length: 8 }, (_, vertex) => ({ vertex, offset: [0, 0, 18] }));
+    project.edit([
+        { kind: 'add-boxy', name: 'head', size: [60, 60, 60] },
+        { kind: 'place', name: 'head', definition: 0 },
+        { kind: 'morph-add', definition: 0, morph: { name: 'smile', weight: 0, offsets } },
+    ]);
+    const session = new WorkbenchSession(project, { sessionId: 'morph' });
+    const info = ask(session, { type: 'session.open' });
+    assert.deepEqual(info.data.details.definitions[0].morphs, [{ name: 'smile', weight: 0 }]);
+    const camera = { eye: [200, 120, 420], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 200 } };
+    const before = ask(session, { type: 'view.render', baseRevision: 1, camera, width: 160, height: 160, passes: ['clay'] });
+    const changed = ask(session, {
+        type: 'edit.commit',
+        baseRevision: 1,
+        commands: [{ kind: 'morph-weight', definition: 0, name: 'smile', weight: 1 }],
+    });
+    assert.equal(changed.ok, true);
+    assert.deepEqual(changed.data.changed.definitions, [{ id: 0, kind: 'changed', reasons: ['morphs'], name: 'head' }]);
+    assert.deepEqual(changed.data.details.definitions[0].morphs, [{ name: 'smile', weight: 1 }]);
+    assert.equal(changed.data.dirty, true);
+    const after = ask(session, { type: 'view.render', baseRevision: 2, camera, width: 160, height: 160, passes: ['clay'] });
+    assert.notEqual(after.data.frame.images.clay, before.data.frame.images.clay, 'the morph weight reaches the rest picture');
+    const undone = ask(session, { type: 'edit.undo', baseRevision: 2 });
+    assert.equal(undone.ok, true);
+    assert.deepEqual(undone.data.details.definitions[0].morphs, [{ name: 'smile', weight: 0 }]);
+});
+
 test('a workbench session exposes joints and clips so poses can be checked and drawn', () => {
     const project = Project.create();
     project.edit([

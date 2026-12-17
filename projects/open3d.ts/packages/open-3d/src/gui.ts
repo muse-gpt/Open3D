@@ -208,16 +208,25 @@ export class WorkbenchSession {
     }
 
     /** Definition-level authoring data the summary omits, such as modifier layers and clip lengths. */
-    private details(): { definitions: { id: number; modifiers: unknown[] }[]; clips: { name: string; length: number }[] } {
+    private details(): {
+        definitions: { id: number; modifiers: unknown[]; morphs: { name: string; weight: number }[] }[];
+        clips: { name: string; length: number }[];
+    } {
         try {
             const document = JSON.parse(this.project.current().text) as {
-                definitions?: { id: number; modifiers?: unknown[] }[];
+                definitions?: { id: number; modifiers?: unknown[]; morphs?: { name?: unknown; weight?: unknown }[] }[];
                 clips?: { name?: unknown; length?: unknown }[];
             };
             return {
                 definitions: (document.definitions ?? []).map((definition) => ({
                     id: definition.id,
                     modifiers: Array.isArray(definition.modifiers) ? definition.modifiers : [],
+                    morphs: (definition.morphs ?? [])
+                        .filter((morph) => typeof morph.name === 'string')
+                        .map((morph) => ({
+                            name: morph.name as string,
+                            weight: typeof morph.weight === 'number' ? morph.weight : 0,
+                        })),
                 })),
                 clips: (document.clips ?? [])
                     .filter((clip) => typeof clip.name === 'string')

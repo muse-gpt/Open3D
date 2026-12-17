@@ -184,6 +184,14 @@
                             <input type="number" min="0.5" max="60" step="0.5" :value="bevelWidth" data-testid="bevel-width" @input="onBevelInput" />
                         </label>
                         <button class="btn primary" type="button" :disabled="busy" data-action="apply-bevel" @click="applyBevel">{{ hasBevel ? '更新倒角' : '添加顶面倒角' }}</button>
+                        <div class="morphs" v-if="selectedMorphs.length">
+                            <p class="hint">形态键（默认权重）</p>
+                            <div class="morph-row" v-for="morph in selectedMorphs" :key="morph.name">
+                                <span class="mono morph-name">{{ morph.name }}</span>
+                                <input type="range" min="0" max="1" step="0.05" :value="morph.weight" :data-morph="morph.name" :data-testid="'morph-' + morph.name" @change="onMorphInput" />
+                                <span class="mono morph-value">{{ morph.weight.toFixed(2) }}</span>
+                            </div>
+                        </div>
                     </div>
                     <p class="hint" v-if="lastChange" data-testid="last-change">{{ lastChange }}</p>
                 </div>
@@ -472,6 +480,35 @@
 .frame-count {
     min-width: 4.2rem;
     text-align: center;
+    color: var(--muted);
+}
+
+.morphs {
+    margin-top: 8px;
+}
+
+.morph-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 0;
+}
+
+.morph-name {
+    flex: 0 0 5.5rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.morph-row input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.morph-value {
+    flex: 0 0 2.4rem;
+    text-align: right;
     color: var(--muted);
 }
 
@@ -890,6 +927,7 @@ export default class WorkbenchPage {
     existingBevel = null;
     bevelWidth = 4;
     modifierHint = "";
+    selectedMorphs = [];
     overrideMaterial = 0;
     lastChange = "";
     saveInfo = "";
@@ -1378,6 +1416,7 @@ export default class WorkbenchPage {
             if (!object) return;
             this.selectedKind = "object";
             this.selectedObject = object;
+            this.selectedMorphs = [];
             this.selectedObjectVisible = object.visible !== false;
             const override = (object.materialOverrides || []).find((entry) => entry.slot === 0);
             this.overrideMaterial = override ? override.material : 0;
@@ -1407,6 +1446,9 @@ export default class WorkbenchPage {
             this.hasBevel = bevelIndex >= 0;
             this.bevelIndex = bevelIndex >= 0 ? bevelIndex : 0;
             this.existingBevel = bevelIndex >= 0 ? modifiers[bevelIndex] : null;
+            this.selectedMorphs = detail && Array.isArray(detail.morphs)
+                ? detail.morphs.map((morph) => ({ name: morph.name, weight: typeof morph.weight === "number" ? morph.weight : 0 }))
+                : [];
             if (this.existingBevel && typeof this.existingBevel.width === "number") this.bevelWidth = this.existingBevel.width;
             this.modifierHint = modifiers.length
                 ? `已有 ${modifiers.length} 层修改器${this.existingBevel ? ` · 倒角 ${this.existingBevel.width} mm` : ""}`
@@ -1467,6 +1509,18 @@ export default class WorkbenchPage {
 
     onBevelInput(event) {
         this.bevelWidth = Number(event && event.target ? event.target.value : 4) || 4;
+    }
+
+    onMorphInput(event) {
+        if (this.selectedKind !== "definition" || !this.selectedKey.startsWith("definition:")) return;
+        const target = event && event.target ? event.target : null;
+        const name = target && target.dataset ? target.dataset.morph : "";
+        if (!name) return;
+        const definition = Number(this.selectedKey.slice(11));
+        const weight = Math.max(0, Math.min(1, Number(target.value) || 0));
+        this.submitCommands([
+            { kind: "morph-weight", definition, name, weight },
+        ]);
     }
 
     applyBevel() {
