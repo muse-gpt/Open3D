@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { AnimeHairBob, AnimeHairLong, AnimeSoftHead, AnimeStudioScene, AnimeValleyScene, build, Project, type RenderCamera, type RenderImage, type RenderOptions, type RenderPass, type Vec3 } from '@wae/open-3d';
+import { AnimeHairBob, AnimeHairLong, AnimeScenePresetValley, AnimeSoftHead, AnimeStudioScene, AnimeValleyScene, applyPreset, build, Project, type RenderCamera, type RenderImage, type RenderOptions, type RenderPass, type Vec3 } from '@wae/open-3d';
 
 /**
  * 08-anime-studio: one reusable anime character presented as a studio piece.
@@ -609,6 +609,197 @@ artifacts.push({ file: 'anime-studio-p0c.json', kind: 'project', branch: 'p0c', 
 p0cReopened.close();
 p0c.close();
 
+// --- voiced demo variant: separate audio tracks and locked timing --------
+assert.equal(doc.audioState(), null, 'the original idle document stays silent');
+const wavBase64 = (buffer: Buffer) => buffer.toString('base64');
+function fixtureWav(sampleRate: number, frameCount: number, sampleAt: (frame: number) => number): Buffer {
+    const data = Buffer.alloc(44 + frameCount * 4);
+    data.write('RIFF', 0);
+    data.writeUInt32LE(36 + frameCount * 4, 4);
+    data.write('WAVE', 8);
+    data.write('fmt ', 12);
+    data.writeUInt32LE(16, 16);
+    data.writeUInt16LE(1, 20);
+    data.writeUInt16LE(2, 22);
+    data.writeUInt32LE(sampleRate, 24);
+    data.writeUInt32LE(sampleRate * 4, 28);
+    data.writeUInt16LE(4, 32);
+    data.writeUInt16LE(16, 34);
+    data.write('data', 36);
+    data.writeUInt32LE(frameCount * 4, 40);
+    for (let frame = 0; frame < frameCount; frame += 1) {
+        const clamped = Math.max(-1, Math.min(1, sampleAt(frame)));
+        const encoded = Math.round(clamped * 32767);
+        data.writeInt16LE(encoded, 44 + frame * 4);
+        data.writeInt16LE(encoded, 44 + frame * 4 + 2);
+    }
+    return data;
+}
+const wavRate = 48_000;
+const wavFrames = wavRate * 8;
+const ambienceWav = fixtureWav(wavRate, wavFrames, (frame) => Math.sin((Math.PI * 2 * 110 * frame) / wavRate) * 0.08);
+const clothWav = fixtureWav(wavRate, 24_000, (frame) => (frame < 5760 ? Math.cos((Math.PI * 2 * 880 * frame) / wavRate) * 0.4 : 0));
+const breathWav = fixtureWav(wavRate, 48_000, (frame) => {
+    const envelope = Math.sin(Math.PI * (frame / 48_000));
+    return envelope * Math.sin((Math.PI * 2 * 220 * frame) / wavRate) * 0.15;
+});
+const turnClip = (anchor: number) => ({
+    name: 'turn',
+    length: 192,
+    loopMode: 'repeat' as const,
+    tracks: [
+        {
+            joint: 'chest',
+            keys: [
+                { at: 0, axis: [0, 1, 0] as Vec3, degrees: 0 },
+                { at: anchor - 4, axis: [0, 1, 0] as Vec3, degrees: 0 },
+                { at: anchor, axis: [0, 1, 0] as Vec3, degrees: 0 },
+                { at: anchor + 12, axis: [0, 1, 0] as Vec3, degrees: 12, ease: 'in-out-sine' as const },
+                { at: anchor + 24, axis: [0, 1, 0] as Vec3, degrees: 0, ease: 'in-out-sine' as const },
+                { at: 192, axis: [0, 1, 0] as Vec3, degrees: 0 },
+            ],
+        },
+        {
+            joint: 'head',
+            keys: [
+                { at: 0, axis: [0, 1, 0] as Vec3, degrees: 0 },
+                { at: anchor - 4, axis: [0, 1, 0] as Vec3, degrees: 0 },
+                { at: anchor, axis: [0, 1, 0] as Vec3, degrees: 0 },
+                { at: anchor + 12, axis: [0, 1, 0] as Vec3, degrees: 6, ease: 'in-out-sine' as const },
+                { at: anchor + 24, axis: [0, 1, 0] as Vec3, degrees: 0, ease: 'in-out-sine' as const },
+                { at: 192, axis: [0, 1, 0] as Vec3, degrees: 0 },
+            ],
+        },
+    ],
+});
+const voiced = Project.open(doc.text);
+voiced.edit([
+    { kind: 'configure-audio', numerator: 24, denominator: 1, sampleRate: wavRate, durationFrames: 192 },
+    { kind: 'audio-asset-add', id: 'ambience', data: wavBase64(ambienceWav) },
+    { kind: 'audio-asset-add', id: 'cloth', data: wavBase64(clothWav) },
+    { kind: 'audio-asset-add', id: 'breath', data: wavBase64(breathWav) },
+    { kind: 'audio-track-add', id: 'ambience', name: '环境底声', trackKind: 'ambience', gain: 0.35 },
+    { kind: 'audio-clip-add', track: 'ambience', id: 'bed', asset: 'ambience', startFrame: 0, sourceIn: 0, sourceOut: wavFrames, locked: true },
+    { kind: 'audio-track-add', id: 'sfx', name: '衣料拟音', trackKind: 'sfx', gain: 0.6 },
+    { kind: 'audio-clip-add', track: 'sfx', id: 'cloth-turn', asset: 'cloth', startFrame: 48, sourceIn: 0, sourceOut: 24_000, fadeIn: 240 },
+    { kind: 'audio-track-add', id: 'breath', name: '呼吸声', trackKind: 'sfx', gain: 0.4 },
+    { kind: 'audio-clip-add', track: 'breath', id: 'inhale-a', asset: 'breath', startFrame: 30, sourceIn: 0, sourceOut: 48_000 },
+    { kind: 'audio-clip-add', track: 'breath', id: 'inhale-b', asset: 'breath', startFrame: 126, sourceIn: 0, sourceOut: 48_000, locked: true },
+    { kind: 'clip-add', clip: turnClip(48) },
+]);
+let voicedDoc = voiced.current();
+const voicedState = voicedDoc.audioState();
+assert.ok(voicedState, 'the voiced variant carries a timeline');
+assert.equal(voicedState.durationFrames, 192);
+assert.equal(voicedState.totalSamples, 384_000, '24 fps and 48 kHz give eight seconds of samples');
+assert.equal(voicedState.tracks.length, 3);
+const voicedClip = (state: NonNullable<typeof voicedState>, trackId: string, clipId: string) => {
+    const clip = state.tracks.find((track) => track.id === trackId)?.clips.find((entry) => entry.id === clipId);
+    assert.ok(clip, `clip ${trackId}/${clipId}`);
+    return clip;
+};
+assert.equal(voicedClip(voicedState, 'sfx', 'cloth-turn').startFrame, 48, 'the cloth sound starts on the turn anchor');
+assert.equal(voicedClip(voicedState, 'ambience', 'bed').startFrame, 0);
+// Muting the breath track leaves the turn action untouched.
+const turnRest = voicedDoc.evaluate({ clip: { name: 'turn', frame: 0 } });
+const turnPeak = voicedDoc.evaluate({ clip: { name: 'turn', frame: 60 } });
+let turnTravel = 0;
+const restTurnHead = turnRest.objects.find((entry) => entry.name === 'head/face')?.vertices ?? [];
+const peakTurnHead = turnPeak.objects.find((entry) => entry.name === 'head/face')?.vertices ?? [];
+assert.ok(restTurnHead.length > 0 && restTurnHead.length === peakTurnHead.length, 'the turn clip evaluates the head');
+restTurnHead.forEach((vertex, index) => {
+    const other = peakTurnHead[index]!;
+    turnTravel = Math.max(turnTravel, Math.hypot(vertex.position[0] - other.position[0], vertex.position[1] - other.position[1], vertex.position[2] - other.position[2]));
+});
+assert.ok(turnTravel > 0.5, `the turn action rotates the head at its anchor: ${turnTravel} mm`);
+const mutedVoice = voiced.edit([{ kind: 'audio-track-update', id: 'breath', muted: true }]);
+const mutedState = mutedVoice.document.audioState();
+assert.ok(mutedState, 'the muted revision keeps its audio timeline');
+assert.equal(mutedState.tracks.find((track) => track.id === 'breath')?.muted, true);
+const turnAfterMute = mutedVoice.document.evaluate({ clip: { name: 'turn', frame: 60 } });
+const mutedHead = turnAfterMute.objects.find((entry) => entry.name === 'head/face')?.vertices ?? [];
+assert.deepEqual(
+    turnAfterMute.objects.find((entry) => entry.name === 'head/face')?.vertices,
+    turnPeak.objects.find((entry) => entry.name === 'head/face')?.vertices,
+    'muting a track never changes the action',
+);
+assert.equal(mutedHead.length, restTurnHead.length);
+voiced.edit([{ kind: 'audio-track-update', id: 'breath', muted: false }]);
+voicedDoc = voiced.current();
+// Switching the scene part leaves the audio timeline and all sounds intact.
+const audioBeforeScene = JSON.stringify(voicedDoc.audioState());
+applyPreset(voiced, AnimeScenePresetValley);
+voicedDoc = voiced.current();
+assert.equal(JSON.stringify(voicedDoc.audioState()), audioBeforeScene, 'switching the scene keeps every track and clip');
+const envAfterScene = voiced.inspectModel('env');
+assert.ok(envAfterScene, 'the scene preset places the env part');
+assert.equal(envAfterScene.definitionKey, 'scene/anime-valley');
+const voicedPeak = (startFrame: number, endFrame: number) => {
+    const mixed = voicedDoc.mixAudio({ startFrame, endFrame });
+    let peak = 0;
+    for (const value of mixed.samples) peak = Math.max(peak, Math.abs(value));
+    return peak;
+};
+const beforeClothPeak = voicedPeak(40, 41);
+const atClothPeak = voicedPeak(48, 49);
+assert.ok(atClothPeak > beforeClothPeak * 1.5, `the cloth onset is audible on the turn anchor: ${beforeClothPeak} -> ${atClothPeak}`);
+const voicedOptions: RenderOptions = {
+    camera: p0cSceneCamera,
+    width: 1280,
+    height: 720,
+    passes: ['material', 'toon'],
+    shade: { background: [190, 215, 235] },
+    clip: { name: 'idle', frame: 36 },
+};
+const voicedImage = voicedDoc.render(voicedOptions);
+for (const pass of ['material', 'toon'] as const) saveImage(`voiced-valley-${pass}.png`, voicedImage, pass, 'voiced', voicedOptions);
+const voicedWav = Buffer.from(voicedDoc.exportAudioWav());
+assert.equal(voicedWav.length, 44 + 384_000 * 4, 'the exported WAV carries eight seconds of stereo PCM16');
+const wavSample = (sample: number, channel = 0) => voicedWav.readInt16LE(44 + sample * 4 + channel * 2);
+const wavPeak = (start: number, count: number) => {
+    let peak = 0;
+    for (let sample = start; sample < start + count; sample += 1) peak = Math.max(peak, Math.abs(wavSample(sample)));
+    return peak;
+};
+const onsetPeak = wavPeak(96_000, 600);
+assert.ok(onsetPeak > 5000, `the cloth onset lands on sample 96000: ${onsetPeak}`);
+assert.ok(wavPeak(192_000, 600) > 50, 'the ambience bed continues across the midpoint');
+// Inserting six frames at frame 48 moves the unlocked cloth clip to 54
+// (108000 samples) while locked clips stay put and are reported.
+const shifted = Project.open(voicedDoc.text);
+const inserted = shifted.edit([{ kind: 'audio-insert-frames', atFrame: 48, frames: 6 }]);
+const insertResult = inserted.results[0];
+if (insertResult.kind !== 'audio-insert-frames') throw new Error('expected audio-insert-frames result');
+assert.equal(insertResult.durationFrames, 198);
+assert.equal(insertResult.totalSamples, 396_000);
+assert.deepEqual(insertResult.lockedClips, ['breath/inhale-b']);
+assert.equal(insertResult.moved, 1);
+const shiftedState = inserted.document.audioState();
+assert.ok(shiftedState);
+assert.equal(voicedClip(shiftedState, 'sfx', 'cloth-turn').startFrame, 54);
+assert.equal(voicedClip(shiftedState, 'ambience', 'bed').startFrame, 0);
+assert.equal(voicedClip(shiftedState, 'breath', 'inhale-b').startFrame, 126);
+const sampleAt = (frame: number) => Math.round((frame / 24) * 48_000);
+assert.equal(sampleAt(48), 96_000);
+assert.equal(sampleAt(54), 108_000);
+assert.equal(sampleAt(66), 132_000);
+// Retiming both the sound placement and the action anchor keeps them aligned.
+const retimed = Project.open(voicedDoc.text);
+retimed.edit([{ kind: 'audio-clip-move', track: 'sfx', clip: 'cloth-turn', startFrame: 54 }]);
+retimed.edit([{ kind: 'clip-remove', name: 'turn' }, { kind: 'clip-add', clip: turnClip(54) }]);
+const retimedState = retimed.current().audioState();
+assert.ok(retimedState);
+assert.equal(voicedClip(retimedState, 'sfx', 'cloth-turn').startFrame, 54);
+const retimedPeak = retimed.current().evaluate({ clip: { name: 'turn', frame: 66 } });
+assert.ok(retimedPeak.objects.some((entry) => entry.name === 'head/face'), 'the retimed turn clip still evaluates');
+retimed.close();
+shifted.close();
+writeFileSync(resolve(out, 'anime-studio-voiced.json'), voicedDoc.text);
+writeFileSync(resolve(out, 'anime-studio-voiced.wav'), voicedWav);
+artifacts.push({ file: 'anime-studio-voiced.json', kind: 'project', branch: 'voiced', revision: voiced.revision });
+artifacts.push({ file: 'anime-studio-voiced.wav', kind: 'export', branch: 'voiced', revision: voiced.revision, options: { format: 'wav', sampleRate: wavRate, frames: 192 } });
+voiced.close();
+
 // --- save and reopen -------------------------------------------------------
 const finalText = doc.text;
 const savedPath = resolve(out, 'anime-studio.json');
@@ -636,7 +827,7 @@ writeFileSync(resolve(out, 'report.json'), JSON.stringify({
     objects: reopened.current().summary().counts.objects,
     renders: renderCount,
     artifacts,
-    files: ['anime-studio.json', 'anime-studio.glb', 'anime-studio.obj', 'anime-studio-p0c.json'],
+    files: ['anime-studio.json', 'anime-studio.glb', 'anime-studio.obj', 'anime-studio-p0c.json', 'anime-studio-voiced.json', 'anime-studio-voiced.wav'],
 }, null, 2));
 console.log(JSON.stringify({
     objects: reopened.current().summary().counts.objects,
