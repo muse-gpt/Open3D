@@ -1520,6 +1520,66 @@ test('placed model records persist through save and reopen', () => {
     assert.equal(reopened.current().models().length, 2);
 });
 
+test('a root model instance rebuilds with new parameters while keeping its path', () => {
+    const Box = defineModel({
+        key: 'test/box',
+        params: { width: param.length({ default: 10, min: 1, max: 100 }) },
+        build(m, p) {
+            m.edit([
+                { kind: 'add-boxy', name: 'body', size: [p.width, 10, 10] },
+                { kind: 'place', name: 'body', definition: 0 },
+            ]);
+            return { ports: { tip: { point: [p.width / 2, 0, 0] } } };
+        },
+    });
+    const project = Project.create();
+    const placed = project.placeModel(Box, { key: 'crate', params: { width: 20 } });
+    const first = project.reconfigureModel(placed, Box, { width: 40 });
+    assert.equal(first.path, 'crate');
+    assert.equal(first.key, 'crate');
+    assert.deepEqual(first.params, { width: 40 });
+    assert.deepEqual(first.ports.tip.point, [20, 0, 0]);
+    assert.notDeepEqual(first.objects, placed.objects, 'new placements replace the old ones');
+    const summary = project.current().summary();
+    assert.equal(summary.counts.objects, 1);
+    assert.equal(summary.counts.definitions, 1);
+    assert.equal(summary.previews[0].bounds.max[0], 20);
+    assert.equal(project.models().length, 1);
+    assert.deepEqual(project.current().models()[0].params, [{ name: 'width', number: 40 }]);
+    // Invalid parameters fail before touching the document or the registry.
+    const revision = project.revision;
+    assert.throws(() => project.model.reconfigure('crate', Box, { width: 999 }), /above 100/);
+    assert.equal(project.revision, revision);
+    assert.deepEqual(project.inspectModel('crate').params, { width: 40 });
+    // A clip driving the old placement refuses the rebuild and changes nothing.
+    project.edit([{ kind: 'clip-add', clip: { name: 'slide', length: 6, objects: [{ object: 'crate/body', keys: [{ at: 0, offset: [0, 0, 0] }] }] } }]);
+    const drivenRevision = project.revision;
+    assert.throws(() => project.reconfigureModel('crate', Box, { width: 30 }), /driven by clip `slide`/);
+    assert.equal(project.revision, drivenRevision);
+    assert.equal(project.inspectModel('crate').params.width, 40);
+    project.edit([{ kind: 'clip-remove', name: 'slide' }]);
+    const rebuilt = project.reconfigureModel('crate', Box, { width: 30 });
+    assert.equal(rebuilt.objects.length, 1);
+    assert.equal(project.current().summary().previews[0].bounds.max[0], 15);
+    // Reopening keeps the latest parameters.
+    const reopened = Project.open(project.current().text);
+    assert.deepEqual(reopened.inspectModel('crate').params, { width: 30 });
+    // Nested instances are reconfigured through their root.
+    const Character = defineModel({
+        key: 'test/character',
+        build(m) {
+            m.edit([
+                { kind: 'add-boxy', name: 'body', size: [10, 10, 10] },
+                { kind: 'place', name: 'body', definition: 0 },
+            ]);
+            m.place(Box, { key: 'arm', params: { width: 20 }, local: { translation: [10, 0, 0] } });
+        },
+    });
+    const nested = Project.create();
+    nested.placeModel(Character, { key: 'hero' });
+    assert.throws(() => nested.reconfigureModel('hero/arm', Box, { width: 30 }), /nested/);
+});
+
 test('placements and definitions can be removed once nothing references them', () => {
     const document = crate().edit([{ kind: 'clip-add', clip: { name: 'hop', length: 6, objects: [{ object: 'crate-a', keys: [{ at: 0, offset: [0, 10, 0] }] }] } }]).document;
     assert.throws(() => document.edit([{ kind: 'remove-object', object: 0 }]), /driven by clip `hop`/);

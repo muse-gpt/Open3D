@@ -12,8 +12,8 @@
  */
 import { ModelDocument } from './document.js';
 import type { ChangeSet, CheckReport, CheckRequest, Command, CommandResults, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
-import { modelInspect, modelInstances, modelPlace } from './model.js';
-import type { ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions } from './model.js';
+import { modelInspect, modelInstances, modelPlace, reconfigureModel } from './model.js';
+import type { ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions, ParamValues } from './model.js';
 import { native } from './native.js';
 
 /** The outcome of one accepted batch, or of one undo or redo step. */
@@ -112,14 +112,30 @@ export class Project {
         return modelInstances(this);
     }
 
+    /** Rebuilds a root model instance with new parameter values. */
+    reconfigureModel<P extends ModelParams>(
+        instance: ModelInstanceRef | string,
+        definition: ModelDef<P>,
+        params?: Partial<ParamValues<P>>,
+    ): ModelInstanceRef {
+        return reconfigureModel(this, instance, definition, params);
+    }
+
     /** Namespace-shaped view of the module authoring actions. */
     get model(): {
         place<P extends ModelParams>(definition: ModelDef<P>, options?: ModelPlaceOptions<P>): ModelInstanceRef;
+        reconfigure<P extends ModelParams>(
+            instance: ModelInstanceRef | string,
+            definition: ModelDef<P>,
+            params?: Partial<ParamValues<P>>,
+        ): ModelInstanceRef;
         inspect(path: string): ModelInstanceRef | undefined;
         list(): readonly ModelInstanceRef[];
     } {
         return {
             place: <P extends ModelParams>(definition: ModelDef<P>, options: ModelPlaceOptions<P> = {}) => modelPlace(this, definition, options),
+            reconfigure: <P extends ModelParams>(instance: ModelInstanceRef | string, definition: ModelDef<P>, params?: Partial<ParamValues<P>>) =>
+                reconfigureModel(this, instance, definition, params),
             inspect: (path: string) => modelInspect(this, path),
             list: () => modelInstances(this),
         };
