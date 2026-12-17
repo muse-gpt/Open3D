@@ -1,7 +1,6 @@
 /* @ts-self-types="./open3d_wasm.d.ts" */
 
 /**
- * Build provenance of this WebAssembly module.
  * @returns {any}
  */
 export function build() {
@@ -13,14 +12,11 @@ export function build() {
 }
 
 /**
- * Composes an outer rigid frame with a batch of inner frames.
- * @param {string} request
+ * @param {any} __wae_arg0
  * @returns {any}
  */
-export function composeRigid(request) {
-    const ptr0 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.composeRigid(ptr0, len0);
+export function composeRigid(__wae_arg0) {
+    const ret = wasm.composeRigid(__wae_arg0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -28,7 +24,6 @@ export function composeRigid(request) {
 }
 
 /**
- * The frozen basis a host must agree with before sending authoring work.
  * @returns {any}
  */
 export function contractSurface() {
@@ -40,28 +35,13 @@ export function contractSurface() {
 }
 
 /**
- * Applies a batch of modelling commands atomically.
- * @param {string} document
- * @param {string} commands
- * @param {string | null} [request]
+ * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
+ * @param {any} __wae_arg2
  * @returns {any}
  */
-export function docApply(document, commands, request) {
-    let ptr0, len0, ptr1, len1, ptr2, len2;
-    try {
-        ptr0 = passStringToWasm0(document, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(commands, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-        ptr2 = isLikeNone(request) ? 0 : passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len2 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.docApply(ptr0, len0, ptr1, len1, ptr2, len2);
+export function docApply(__wae_arg0, __wae_arg1, __wae_arg2) {
+    const ret = wasm.docApply(__wae_arg0, __wae_arg1, __wae_arg2);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -69,24 +49,12 @@ export function docApply(document, commands, request) {
 }
 
 /**
- * Checks the document at rest and at one instant.
- * @param {string} document
- * @param {string | null} [request]
+ * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
  * @returns {any}
  */
-export function docCheck(document, request) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(document, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = isLikeNone(request) ? 0 : passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.docCheck(ptr0, len0, ptr1, len1);
+export function docCheck(__wae_arg0, __wae_arg1) {
+    const ret = wasm.docCheck(__wae_arg0, __wae_arg1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -94,24 +62,12 @@ export function docCheck(document, request) {
 }
 
 /**
- * Measured topology and deformation health of a document.
- * @param {string} document
- * @param {string | null} [request]
+ * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
  * @returns {any}
  */
-export function docDiagnose(document, request) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(document, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = isLikeNone(request) ? 0 : passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.docDiagnose(ptr0, len0, ptr1, len1);
+export function docDiagnose(__wae_arg0, __wae_arg1) {
+    const ret = wasm.docDiagnose(__wae_arg0, __wae_arg1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -119,24 +75,12 @@ export function docDiagnose(document, request) {
 }
 
 /**
- * Reports what changed between two document revisions.
- * @param {string} before
- * @param {string} after
+ * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
  * @returns {any}
  */
-export function docDiff(before, after) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(before, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(after, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.docDiff(ptr0, len0, ptr1, len1);
+export function docDiff(__wae_arg0, __wae_arg1) {
+    const ret = wasm.docDiff(__wae_arg0, __wae_arg1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -144,24 +88,12 @@ export function docDiff(before, after) {
 }
 
 /**
- * Evaluates joints, morphs and deformed vertices at one instant.
- * @param {string} document
- * @param {string | null} [request]
+ * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
  * @returns {any}
  */
-export function docEvaluate(document, request) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(document, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = isLikeNone(request) ? 0 : passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.docEvaluate(ptr0, len0, ptr1, len1);
+export function docEvaluate(__wae_arg0, __wae_arg1) {
+    const ret = wasm.docEvaluate(__wae_arg0, __wae_arg1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -169,119 +101,36 @@ export function docEvaluate(document, request) {
 }
 
 /**
- * Writes the visible scene as one binary glTF.
- * @param {string} document
- * @param {string | null} [request]
- * @returns {string}
+ * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
+ * @returns {any}
  */
-export function docExportGlb(document, request) {
-    let deferred4_0;
-    let deferred4_1;
-    try {
-        let ptr0, len0, ptr1, len1;
-        try {
-            ptr0 = passStringToWasm0(document, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = isLikeNone(request) ? 0 : passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len1 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.docExportGlb(ptr0, len0, ptr1, len1);
-        var ptr3 = ret[0];
-        var len3 = ret[1];
-        if (ret[3]) {
-            ptr3 = 0; len3 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred4_0 = ptr3;
-        deferred4_1 = len3;
-        return getStringFromWasm0(ptr3, len3);
-    } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+export function docExportGlb(__wae_arg0, __wae_arg1) {
+    const ret = wasm.docExportGlb(__wae_arg0, __wae_arg1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
     }
+    return takeFromExternrefTable0(ret[0]);
 }
 
 /**
- * OBJ text of one definition or of the merged visible placements.
- * @param {string} document
- * @param {string | null} [request]
- * @returns {string}
+ * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
+ * @returns {any}
  */
-export function docExportObj(document, request) {
-    let deferred4_0;
-    let deferred4_1;
-    try {
-        let ptr0, len0, ptr1, len1;
-        try {
-            ptr0 = passStringToWasm0(document, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = isLikeNone(request) ? 0 : passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len1 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.docExportObj(ptr0, len0, ptr1, len1);
-        var ptr3 = ret[0];
-        var len3 = ret[1];
-        if (ret[3]) {
-            ptr3 = 0; len3 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred4_0 = ptr3;
-        deferred4_1 = len3;
-        return getStringFromWasm0(ptr3, len3);
-    } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+export function docExportObj(__wae_arg0, __wae_arg1) {
+    const ret = wasm.docExportObj(__wae_arg0, __wae_arg1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
     }
+    return takeFromExternrefTable0(ret[0]);
 }
 
 /**
- * Canonical JSON text of a new, empty modelling document.
- * @returns {string}
+ * @returns {any}
  */
 export function docNew() {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-        const ret = wasm.docNew();
-        var ptr1 = ret[0];
-        var len1 = ret[1];
-        if (ret[3]) {
-            ptr1 = 0; len1 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred2_0 = ptr1;
-        deferred2_1 = len1;
-        return getStringFromWasm0(ptr1, len1);
-    } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-}
-
-/**
- * Picks the frontmost surface at one pixel.
- * @param {string} document
- * @param {string} request
- * @returns {any}
- */
-export function docPick(document, request) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(document, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.docPick(ptr0, len0, ptr1, len1);
+    const ret = wasm.docNew();
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -289,24 +138,12 @@ export function docPick(document, request) {
 }
 
 /**
- * Renders the document into the requested PNG passes.
- * @param {string} document
- * @param {string} request
+ * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
  * @returns {any}
  */
-export function docRender(document, request) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(document, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.docRender(ptr0, len0, ptr1, len1);
+export function docPick(__wae_arg0, __wae_arg1) {
+    const ret = wasm.docPick(__wae_arg0, __wae_arg1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -314,24 +151,12 @@ export function docRender(document, request) {
 }
 
 /**
- * Stamps restored content with a newer revision.
- * @param {string} document
- * @param {string | null} [request]
+ * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
  * @returns {any}
  */
-export function docStamp(document, request) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(document, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = isLikeNone(request) ? 0 : passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.docStamp(ptr0, len0, ptr1, len1);
+export function docRender(__wae_arg0, __wae_arg1) {
+    const ret = wasm.docRender(__wae_arg0, __wae_arg1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -339,14 +164,12 @@ export function docStamp(document, request) {
 }
 
 /**
- * Ids, names, counts, previews and world bounds of a document.
- * @param {string} document
+ * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
  * @returns {any}
  */
-export function docSummary(document) {
-    const ptr0 = passStringToWasm0(document, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.docSummary(ptr0, len0);
+export function docStamp(__wae_arg0, __wae_arg1) {
+    const ret = wasm.docStamp(__wae_arg0, __wae_arg1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -354,24 +177,11 @@ export function docSummary(document) {
 }
 
 /**
- * Live vertices of one definition.
- * @param {string} document
- * @param {string} request
+ * @param {any} __wae_arg0
  * @returns {any}
  */
-export function docVertices(document, request) {
-    let ptr0, len0, ptr1, len1;
-    try {
-        ptr0 = passStringToWasm0(document, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        len1 = WASM_VECTOR_LEN;
-    } catch (e) {
-        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-        throw e;
-    }
-    const ret = wasm.docVertices(ptr0, len0, ptr1, len1);
+export function docSummary(__wae_arg0) {
+    const ret = wasm.docSummary(__wae_arg0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -379,14 +189,12 @@ export function docVertices(document, request) {
 }
 
 /**
- * Deforms local positions under a declared pose.
- * @param {string} request
+ * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
  * @returns {any}
  */
-export function skeletalAnimationDeform(request) {
-    const ptr0 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.skeletalAnimationDeform(ptr0, len0);
+export function docVertices(__wae_arg0, __wae_arg1) {
+    const ret = wasm.docVertices(__wae_arg0, __wae_arg1);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -394,14 +202,11 @@ export function skeletalAnimationDeform(request) {
 }
 
 /**
- * Solves a two-bone chain.
- * @param {string} request
+ * @param {any} __wae_arg0
  * @returns {any}
  */
-export function skeletalAnimationInverseKinematics(request) {
-    const ptr0 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.skeletalAnimationInverseKinematics(ptr0, len0);
+export function skeletalAnimationDeform(__wae_arg0) {
+    const ret = wasm.skeletalAnimationDeform(__wae_arg0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -409,14 +214,11 @@ export function skeletalAnimationInverseKinematics(request) {
 }
 
 /**
- * Poses a declared skeleton.
- * @param {string} request
+ * @param {any} __wae_arg0
  * @returns {any}
  */
-export function skeletalAnimationPose(request) {
-    const ptr0 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.skeletalAnimationPose(ptr0, len0);
+export function skeletalAnimationInverseKinematics(__wae_arg0) {
+    const ret = wasm.skeletalAnimationInverseKinematics(__wae_arg0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -424,14 +226,11 @@ export function skeletalAnimationPose(request) {
 }
 
 /**
- * Samples a keyed clip.
- * @param {string} request
+ * @param {any} __wae_arg0
  * @returns {any}
  */
-export function skeletalAnimationSample(request) {
-    const ptr0 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.skeletalAnimationSample(ptr0, len0);
+export function skeletalAnimationPose(__wae_arg0) {
+    const ret = wasm.skeletalAnimationPose(__wae_arg0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -439,14 +238,11 @@ export function skeletalAnimationSample(request) {
 }
 
 /**
- * Transforms a batch of points and directions by one rigid frame.
- * @param {string} request
+ * @param {any} __wae_arg0
  * @returns {any}
  */
-export function transformRigid(request) {
-    const ptr0 = passStringToWasm0(request, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.transformRigid(ptr0, len0);
+export function skeletalAnimationSample(__wae_arg0) {
+    const ret = wasm.skeletalAnimationSample(__wae_arg0);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }
@@ -454,20 +250,26 @@ export function transformRigid(request) {
 }
 
 /**
- * Library version shared with the desktop addon.
- * @returns {string}
+ * @param {any} __wae_arg0
+ * @returns {any}
+ */
+export function transformRigid(__wae_arg0) {
+    const ret = wasm.transformRigid(__wae_arg0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * @returns {any}
  */
 export function version() {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-        const ret = wasm.version();
-        deferred1_0 = ret[0];
-        deferred1_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    const ret = wasm.version();
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
     }
+    return takeFromExternrefTable0(ret[0]);
 }
 function __wbg_get_imports() {
     const import0 = {
@@ -507,6 +309,14 @@ function __wbg_get_imports() {
             const ret = typeof(obj) === 'number' ? obj : undefined;
             getDataViewMemory0().setFloat64((arg0 >>> 0) + 8 * 1, isLikeNone(ret) ? 0 : ret, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, !isLikeNone(ret), true);
+        },
+        __wbg___wbindgen_string_get_7ce8eee7fd327545: function(arg0, arg1) {
+            const obj = arg1;
+            const ret = typeof(obj) === 'string' ? obj : undefined;
+            var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            var len1 = WASM_VECTOR_LEN;
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
+            getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
         },
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));

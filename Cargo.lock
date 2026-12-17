@@ -560,7 +560,6 @@ dependencies = [
  "open3d-binding",
  "serde_json",
  "wae-wasm",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -693,7 +692,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "wae"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=7617356cedcca45f8c84d2a65aa18971079e0b45#7617356cedcca45f8c84d2a65aa18971079e0b45"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=4e281e704f0f4cb0b0095eda2087a14a3a199dcf#4e281e704f0f4cb0b0095eda2087a14a3a199dcf"
 dependencies = [
  "wae-audit",
  "wae-harness",
@@ -702,13 +701,14 @@ dependencies = [
  "wae-napi",
  "wae-plugins",
  "wae-shell",
+ "wae-webview-assets",
  "webview",
 ]
 
 [[package]]
 name = "wae-audit"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=7617356cedcca45f8c84d2a65aa18971079e0b45#7617356cedcca45f8c84d2a65aa18971079e0b45"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=4e281e704f0f4cb0b0095eda2087a14a3a199dcf#4e281e704f0f4cb0b0095eda2087a14a3a199dcf"
 dependencies = [
  "serde",
  "serde_json",
@@ -718,7 +718,7 @@ dependencies = [
 [[package]]
 name = "wae-harness"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=7617356cedcca45f8c84d2a65aa18971079e0b45#7617356cedcca45f8c84d2a65aa18971079e0b45"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=4e281e704f0f4cb0b0095eda2087a14a3a199dcf#4e281e704f0f4cb0b0095eda2087a14a3a199dcf"
 dependencies = [
  "serde",
  "serde_json",
@@ -729,7 +729,7 @@ dependencies = [
 [[package]]
 name = "wae-installer"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=7617356cedcca45f8c84d2a65aa18971079e0b45#7617356cedcca45f8c84d2a65aa18971079e0b45"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=4e281e704f0f4cb0b0095eda2087a14a3a199dcf#4e281e704f0f4cb0b0095eda2087a14a3a199dcf"
 dependencies = [
  "libloading",
  "serde",
@@ -739,7 +739,7 @@ dependencies = [
 [[package]]
 name = "wae-macros"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=7617356cedcca45f8c84d2a65aa18971079e0b45#7617356cedcca45f8c84d2a65aa18971079e0b45"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=4e281e704f0f4cb0b0095eda2087a14a3a199dcf#4e281e704f0f4cb0b0095eda2087a14a3a199dcf"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -749,7 +749,7 @@ dependencies = [
 [[package]]
 name = "wae-napi"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=7617356cedcca45f8c84d2a65aa18971079e0b45#7617356cedcca45f8c84d2a65aa18971079e0b45"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=4e281e704f0f4cb0b0095eda2087a14a3a199dcf#4e281e704f0f4cb0b0095eda2087a14a3a199dcf"
 dependencies = [
  "libloading",
  "serde",
@@ -759,7 +759,7 @@ dependencies = [
 [[package]]
 name = "wae-plugins"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=7617356cedcca45f8c84d2a65aa18971079e0b45#7617356cedcca45f8c84d2a65aa18971079e0b45"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=4e281e704f0f4cb0b0095eda2087a14a3a199dcf#4e281e704f0f4cb0b0095eda2087a14a3a199dcf"
 dependencies = [
  "serde",
  "serde_json",
@@ -769,7 +769,7 @@ dependencies = [
 [[package]]
 name = "wae-shell"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=7617356cedcca45f8c84d2a65aa18971079e0b45#7617356cedcca45f8c84d2a65aa18971079e0b45"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=4e281e704f0f4cb0b0095eda2087a14a3a199dcf#4e281e704f0f4cb0b0095eda2087a14a3a199dcf"
 dependencies = [
  "webview",
  "windows 0.61.3",
@@ -778,13 +778,18 @@ dependencies = [
 [[package]]
 name = "wae-wasm"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=7617356cedcca45f8c84d2a65aa18971079e0b45#7617356cedcca45f8c84d2a65aa18971079e0b45"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=4e281e704f0f4cb0b0095eda2087a14a3a199dcf#4e281e704f0f4cb0b0095eda2087a14a3a199dcf"
 dependencies = [
  "js-sys",
  "serde_json",
  "wae-macros",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "wae-webview-assets"
+version = "0.0.8"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=4e281e704f0f4cb0b0095eda2087a14a3a199dcf#4e281e704f0f4cb0b0095eda2087a14a3a199dcf"
 
 [[package]]
 name = "wasm-bindgen"
