@@ -444,6 +444,13 @@ pub enum Command {
         /// Base colour string.
         color: String,
     },
+    /// Updates one existing material slot's base colour.
+    MaterialUpdate {
+        /// Slot index.
+        slot: u16,
+        /// New base colour string.
+        color: String,
+    },
     /// Replaces the document skeleton.
     SkeletonSet {
         /// Joint records, parents by name, in numbering order.
@@ -1477,6 +1484,8 @@ pub enum CommandResult {
     Weld(DefinitionResult),
     /// A material slot was added.
     AddMaterial(MaterialResult),
+    /// A material slot's colour was updated.
+    MaterialUpdate(MaterialResult),
     /// The skeleton was declared.
     SkeletonSet(SkeletonSetResult),
     /// The skeleton was cleared.

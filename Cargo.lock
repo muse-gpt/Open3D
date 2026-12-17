@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "atlas-cloud"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "boost-crypto",
  "boost-net",
@@ -66,7 +66,7 @@ dependencies = [
 [[package]]
 name = "boost-collection"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "boost-collection-macro",
 ]
@@ -74,7 +74,7 @@ dependencies = [
 [[package]]
 name = "boost-collection-macro"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -84,12 +84,12 @@ dependencies = [
 [[package]]
 name = "boost-console"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 
 [[package]]
 name = "boost-crypto"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "boost-random",
  "data-encoding",
@@ -102,7 +102,7 @@ dependencies = [
 [[package]]
 name = "boost-harness"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "boost-console",
  "boost-harness-macro",
@@ -114,7 +114,7 @@ dependencies = [
 [[package]]
 name = "boost-harness-macro"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -124,7 +124,7 @@ dependencies = [
 [[package]]
 name = "boost-math"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "boost-collection",
 ]
@@ -132,7 +132,7 @@ dependencies = [
 [[package]]
 name = "boost-net"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "boost-crypto",
  "boost-random",
@@ -146,7 +146,7 @@ dependencies = [
 [[package]]
 name = "boost-random"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "boost-math",
 ]
@@ -154,7 +154,7 @@ dependencies = [
 [[package]]
 name = "boost-source"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "serde",
 ]
@@ -239,12 +239,12 @@ dependencies = [
 [[package]]
 name = "data-binary-asn1"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 
 [[package]]
 name = "data-binary-core"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "boost-harness",
 ]
@@ -252,7 +252,7 @@ dependencies = [
 [[package]]
 name = "data-binary-glb"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "thiserror",
 ]
@@ -260,7 +260,7 @@ dependencies = [
 [[package]]
 name = "data-binary-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "thiserror",
 ]
@@ -268,12 +268,12 @@ dependencies = [
 [[package]]
 name = "data-binary-mp4"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 
 [[package]]
 name = "data-binary-png"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "data-checksum",
  "data-compression",
@@ -283,7 +283,7 @@ dependencies = [
 [[package]]
 name = "data-binary-wav"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "thiserror",
 ]
@@ -291,12 +291,12 @@ dependencies = [
 [[package]]
 name = "data-checksum"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 
 [[package]]
 name = "data-compression"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "data-binary-core",
  "data-checksum",
@@ -305,12 +305,12 @@ dependencies = [
 [[package]]
 name = "data-encoding"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 
 [[package]]
 name = "data-text-gltf"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "serde",
  "serde_json",
@@ -320,7 +320,7 @@ dependencies = [
 [[package]]
 name = "data-text-obj"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "thiserror",
 ]
@@ -433,7 +433,7 @@ dependencies = [
 [[package]]
 name = "geometry"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "geometry-motion",
  "geometry-types",
@@ -442,7 +442,7 @@ dependencies = [
 [[package]]
 name = "geometry-motion"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "geometry-types",
  "serde",
@@ -451,7 +451,7 @@ dependencies = [
 [[package]]
 name = "geometry-types"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "serde",
 ]
@@ -659,7 +659,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "media-audio"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "data-binary-wav",
  "media-codec",
@@ -674,7 +674,7 @@ dependencies = [
 [[package]]
 name = "media-codec"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "data-binary-jpeg",
  "data-binary-mp4",
@@ -690,12 +690,12 @@ dependencies = [
 [[package]]
 name = "media-digital-signal-processing"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 
 [[package]]
 name = "media-image"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "data-checksum",
  "data-compression",
@@ -706,7 +706,7 @@ dependencies = [
 [[package]]
 name = "media-mesh"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "data-binary-glb",
  "data-text-gltf",
@@ -722,7 +722,7 @@ dependencies = [
 [[package]]
 name = "media-motion"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "geometry",
  "media-types",
@@ -732,7 +732,7 @@ dependencies = [
 [[package]]
 name = "media-skeletal-animation"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "geometry",
  "media-motion",
@@ -743,7 +743,7 @@ dependencies = [
 [[package]]
 name = "media-synthesis"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "media-digital-signal-processing",
  "media-types",
@@ -754,12 +754,12 @@ dependencies = [
 [[package]]
 name = "media-types"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 
 [[package]]
 name = "media-viewport"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "data-binary-png",
  "geometry",
@@ -773,7 +773,7 @@ dependencies = [
 [[package]]
 name = "media-voice"
 version = "0.1.0"
-source = "git+https://github.com/oovm/boost.rs.git?rev=e6ee2602c7220afc12a11010b2b39159a14eaeea#e6ee2602c7220afc12a11010b2b39159a14eaeea"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8656665870d35671de2ac73625883c383ed1dfda#8656665870d35671de2ac73625883c383ed1dfda"
 dependencies = [
  "atlas-cloud",
  "boost-collection",

@@ -1196,6 +1196,11 @@ fn run(document: &mut MeshDocument, command: &Command) -> Result<CommandResult, 
             let slot = document.add_material(name, color)?;
             Ok(CommandResult::AddMaterial(MaterialResult { slot, name: name.clone(), color: color.clone() }))
         }
+        Command::MaterialUpdate { slot, color } => {
+            document.update_material(*slot, color)?;
+            let name = document.materials().get(*slot as usize).map_or_else(String::new, |material| material.name.clone());
+            Ok(CommandResult::MaterialUpdate(MaterialResult { slot: *slot, name, color: color.clone() }))
+        }
         Command::SkeletonSet { joints } => {
             document.set_skeleton(joints)?;
             let joints = document.skeleton().map_or(0, media_skeletal_animation::Skeleton::len);
@@ -2034,6 +2039,30 @@ mod tests {
             "revision": applied.revision,
         });
         assert_eq!(summary_typed(&envelope.to_string()).expect("an envelope carries a document").revision, 2);
+    }
+
+    #[test]
+    fn a_material_slot_can_be_recoloured_in_place() {
+        let document = boxed();
+        let added = run(&document, &[Command::AddMaterial { name: "brass".into(), color: "#cc9933".into() }]);
+        let slot = match &added.results[0] {
+            CommandResult::AddMaterial(result) => result.slot,
+            other => panic!("unexpected result {other:?}"),
+        };
+        let updated = run(&added.document, &[Command::MaterialUpdate { slot, color: "#336699".into() }]);
+        match &updated.results[0] {
+            CommandResult::MaterialUpdate(result) => {
+                assert_eq!(result.slot, slot);
+                assert_eq!(result.name, "brass");
+                assert_eq!(result.color, "#336699");
+            }
+            other => panic!("unexpected result {other:?}"),
+        }
+        let summary = summary_typed(&updated.document).expect("summary");
+        assert_eq!(summary.counts.materials, 2, "updating keeps the existing slot");
+        assert!(summary.materials.iter().any(|material| material.name == "brass" && material.color == "#336699"));
+        let refused = apply_commands(&updated.document, &[Command::MaterialUpdate { slot: 9, color: "#112233".into() }], None);
+        assert!(refused.is_err(), "an unknown slot is refused");
     }
 
     #[test]
