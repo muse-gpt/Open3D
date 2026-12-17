@@ -581,6 +581,10 @@ test('the workbench reconfigures parts, swaps hair and applies presets as single
         assert.equal(stored.schema, 'open-3d.preset/v0');
         assert.deepEqual(stored.parts.map((part) => part.path), ['head', 'hair']);
         assert.ok(saved.data.details.presets.some((entry) => entry.name === 'custom-face'));
+        const reopenedSession = new WorkbenchSession(Project.open(project.current().text), { sessionId: 'models-reopened', projectPath: join(dir, 'char.json') });
+        const reopenedInfo = ask(reopenedSession, { type: 'session.open' });
+        assert.equal(reopenedInfo.ok, true);
+        assert.ok(reopenedInfo.data.details.presets.some((entry) => entry.name === 'custom-face'), 'saved presets reload beside the project');
         const appliedSaved = ask(session, { type: 'preset.apply', baseRevision: saved.data.revision, name: 'custom-face' });
         assert.equal(appliedSaved.ok, true, JSON.stringify(appliedSaved));
         const invalid = ask(session, { type: 'model.replace', baseRevision: appliedSaved.data.revision, path: 'hair', definition: 'missing/hair' });

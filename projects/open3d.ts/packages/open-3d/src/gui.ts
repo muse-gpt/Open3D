@@ -7,9 +7,9 @@
  * The native layer only moves messages; project state, undo history, save and
  * export all run through the public `Project` and `ModelDocument` APIs here.
  */
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ModelDocument } from './document.js';
 import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass } from './document.js';
@@ -300,6 +300,33 @@ export class WorkbenchSession {
         if (this.projectPath !== undefined && existsSync(this.projectPath)) {
             this.diskText = readFileSync(this.projectPath, 'utf8');
         }
+        this.loadAdjacentPresets();
+    }
+
+    /** Reloads `<project>.<name>.preset.json` files saved beside the project. */
+    private loadAdjacentPresets(): void {
+        if (this.projectPath === undefined) return;
+        const directory = dirname(this.projectPath);
+        const base = basename(this.projectPath.replace(/\.[^.\\/]+$/, ''));
+        const prefix = `${base}.`;
+        let entries: string[];
+        try {
+            entries = readdirSync(directory);
+        }
+        catch {
+            return;
+        }
+        for (const entry of entries) {
+            if (!entry.startsWith(prefix) || !entry.endsWith('.preset.json')) continue;
+            try {
+                const preset = parsePreset(readFileSync(join(directory, entry), 'utf8'));
+                this.savedPresets = this.savedPresets.filter((item) => item.name !== preset.name);
+                this.savedPresets.push(preset);
+            }
+            catch {
+                // A malformed or foreign preset file never blocks opening the project.
+            }
+        }
     }
 
     /** The single live Project behind the window; opening another file replaces it. */
@@ -555,6 +582,8 @@ export class WorkbenchSession {
         this.savedText = project.current().text;
         this.diskText = diskText;
         this.presetThumbnails.clear();
+        this.savedPresets = [];
+        this.loadAdjacentPresets();
     }
 
     private dispatch(kind: string, request: Record<string, unknown>): unknown {
