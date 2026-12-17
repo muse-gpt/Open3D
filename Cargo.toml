@@ -19,12 +19,12 @@ wae = { git = "https://github.com/doki-land/wae-framework.git", rev = "7617356ce
 # Three-dimensional math, the mesh domain, the neutral viewport and the shared
 # error contract live in the neutral media tree; this product keeps the
 # authoring surface.
-geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "20cd01a7f9858123583ad313590a23c4e6fe77a3" }
-media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "20cd01a7f9858123583ad313590a23c4e6fe77a3" }
-media-mesh = { git = "https://github.com/oovm/boost.rs.git", rev = "20cd01a7f9858123583ad313590a23c4e6fe77a3" }
-media-viewport = { git = "https://github.com/oovm/boost.rs.git", rev = "20cd01a7f9858123583ad313590a23c4e6fe77a3" }
-media-rig = { git = "https://github.com/oovm/boost.rs.git", rev = "20cd01a7f9858123583ad313590a23c4e6fe77a3" }
-media-gltf = { git = "https://github.com/oovm/boost.rs.git", rev = "20cd01a7f9858123583ad313590a23c4e6fe77a3" }
+geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "25461bda02f20f184eaf630a94b55287de93eb23" }
+media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "25461bda02f20f184eaf630a94b55287de93eb23" }
+media-mesh = { git = "https://github.com/oovm/boost.rs.git", rev = "25461bda02f20f184eaf630a94b55287de93eb23" }
+media-viewport = { git = "https://github.com/oovm/boost.rs.git", rev = "25461bda02f20f184eaf630a94b55287de93eb23" }
+media-rig = { git = "https://github.com/oovm/boost.rs.git", rev = "25461bda02f20f184eaf630a94b55287de93eb23" }
+media-gltf = { git = "https://github.com/oovm/boost.rs.git", rev = "25461bda02f20f184eaf630a94b55287de93eb23" }
 
 [profile.release]
 lto = true
