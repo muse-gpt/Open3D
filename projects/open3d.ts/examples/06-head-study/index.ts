@@ -98,23 +98,27 @@ const views = [
     ['front', { eye: [0, 6, 1500], target: [0, -78, 0], projection: { kind: 'orthographic', verticalSize: 590 } }],
     ['side', { eye: [1500, 6, 0], target: [0, -78, 0], projection: { kind: 'orthographic', verticalSize: 590 } }],
     ['three-quarter', { eye: [1020, 90, 1120], target: [0, -78, 0], projection: { kind: 'orthographic', verticalSize: 590 } }],
+    ['back', { eye: [0, 6, -1500], target: [0, -78, 0], projection: { kind: 'orthographic', verticalSize: 590 } }],
 ] as const;
+const renders: { file: string; revision: number; pass: string; camera: unknown }[] = [];
 for (const [name, camera] of views) {
     const image = document.render({ camera, width: 900, height: 1000, passes: ['clay', 'wire', 'material'] });
     assert.ok(image.coveredPixels > 0, `${name} is in frame`);
     for (const pass of image.passes()) {
-        const file = resolve(out, `head-${name}-${pass}.png`);
-        writeFileSync(file, image.png(pass));
-        wrote.push(file);
+        const file = `head-${name}-${pass}.png`;
+        writeFileSync(resolve(out, file), image.png(pass));
+        wrote.push(resolve(out, file));
+        renders.push({ file, revision: image.revision, pass, camera });
     }
 }
 const portraitCamera = { eye: [0, 4, 1500], target: [0, -26, 0] as const, projection: { kind: 'orthographic' as const, verticalSize: 360 } };
 for (const [name, source] of Object.entries(expressions)) {
     const image = source.render({ camera: portraitCamera, width: 720, height: 720, passes: ['clay', 'material'] });
     for (const pass of ['clay', 'material']) {
-        const file = resolve(out, `head-${name}-${pass}.png`);
-        writeFileSync(file, image.png(pass));
-        wrote.push(file);
+        const file = `head-${name}-${pass}.png`;
+        writeFileSync(resolve(out, file), image.png(pass));
+        wrote.push(resolve(out, file));
+        renders.push({ file, revision: image.revision, pass, camera: portraitCamera });
     }
 }
 const saved = document.text;
@@ -124,5 +128,13 @@ const glbPath = resolve(out, 'head-study.glb');
 writeFileSync(glbPath, glb);
 const objPath = resolve(out, 'head-study.obj');
 writeFileSync(objPath, document.exportObj({ name: 'head-study' }));
+writeFileSync(resolve(out, 'report.json'), JSON.stringify({
+    example: '06-head-study',
+    revision: document.revision,
+    objects: summary.objects.length,
+    previews: summary.previews.length,
+    renders,
+    files: ['head-study.json', 'head-study.glb', 'head-study.obj'],
+}, null, 2));
 project.close();
 console.log(JSON.stringify({ objects: summary.objects.length, previews: summary.previews.length, glbBytes: glb.length, wrote }, null, 2));
