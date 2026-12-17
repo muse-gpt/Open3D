@@ -1573,7 +1573,12 @@ mod tests {
     #[test]
     fn a_texture_arrives_through_the_protocol_and_reaches_the_glb() {
         let document = boxed();
-        let placed = apply(&document, r#"[{"kind":"place","name":"crate","definition":0}]"#, None).expect("place");
+        let placed = apply(
+            &document,
+            r#"[{"kind":"place","name":"crate","definition":0},{"kind":"unwrap","definition":0,"resolution":64}]"#,
+            None,
+        )
+        .expect("place");
         let png = media_mesh::base64::encode(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 5, 6]);
         let command = json!([{ "kind": "texture-add", "name": "checker", "data": png }]).to_string();
         let textured = apply(&placed, &command, None).expect("a texture");
@@ -1601,7 +1606,12 @@ mod tests {
     #[test]
     fn a_map_is_assigned_by_usage_and_written_where_gltf_keeps_it() {
         let document = boxed();
-        let placed = apply(&document, r#"[{"kind":"place","name":"crate","definition":0}]"#, None).expect("place");
+        let placed = apply(
+            &document,
+            r#"[{"kind":"place","name":"crate","definition":0},{"kind":"unwrap","definition":0,"resolution":64}]"#,
+            None,
+        )
+        .expect("place");
         let png = |tag: u8| media_mesh::base64::encode(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', tag]);
         let added = json!([
             { "kind": "texture-add", "name": "clay", "data": png(1) },
@@ -1921,7 +1931,7 @@ mod tests {
             "window": { "start": 12, "len": 4, "loopMode": "once" },
             "tracks": [],
             "translations": [{ "joint": "root", "keys": [{ "at": 0, "offset": [0, 0, 0] }, { "at": 4, "offset": [0, 100, 0] }] }],
-            "objects": [{ "object": "crate", "keys": [{ "at": 0, "offset": [0, 0, 0] }, { "at": 4, "offset": [0, 25, 0] }] }],
+            "objects": [{ "object": "prop", "keys": [{ "at": 0, "offset": [0, 0, 0] }, { "at": 4, "offset": [0, 25, 0] }] }],
             "morphs": [{ "definition": 0, "morph": "puff", "keys": [{ "at": 0, "weight": 0 }, { "at": 4, "weight": 1 }] }]
         });
         let commands = json!([
@@ -1929,13 +1939,15 @@ mod tests {
             { "kind": "skeleton-set", "joints": [{ "name": "root", "head": [0, 0, 0], "tail": [0, 50, 0], "up": [0, 0, 1] }] },
             { "kind": "set-weights", "definition": 0, "weights": bound },
             { "kind": "morph-add", "definition": 0, "morph": { "name": "puff", "weight": 0.0, "offsets": [{ "vertex": 0, "offset": [0, 10, 0] }] } },
+            { "kind": "add-boxy", "name": "prop", "size": [20, 20, 20] },
+            { "kind": "place", "name": "prop", "definition": 1, "transform": { "translation": [300, 0, 0] } },
             { "kind": "clip-add", "clip": clip.clone() }
         ])
         .to_string();
         let stored = apply(&document, &commands, None).expect("a stored clip");
         let answer: Value = serde_json::from_str(&stored).expect("json");
-        assert_eq!(answer["results"][4]["name"], "nod");
-        assert_eq!(answer["results"][4]["clips"].as_u64(), Some(1));
+        assert_eq!(answer["results"][6]["name"], "nod");
+        assert_eq!(answer["results"][6]["clips"].as_u64(), Some(1));
         let summary_json: Value = serde_json::from_str(&summary(&stored).expect("summary")).expect("json");
         assert_eq!(summary_json["counts"]["clips"].as_u64(), Some(1));
         assert_eq!(summary_json["clips"], json!(["nod"]), "the summary names the clips");
@@ -2011,8 +2023,10 @@ mod tests {
         )
         .expect("a clip that moves the crate");
         let by_hop = json!({ "camera": camera, "width": 32, "height": 32, "passes": ["clay"], "clip": { "name": "hop", "frame": 1 } }).to_string();
-        let error = render(&with_hop, &by_hop).expect_err("a clip that moves a placement");
-        assert!(error.message.contains("does not apply"), "{}", error.message);
+        let hopped: Value = serde_json::from_str(&render(&with_hop, &by_hop).expect("a clip that moves a placement renders")).expect("json");
+        let still = render(&stored, &json!({ "camera": camera, "width": 32, "height": 32, "passes": ["clay"] }).to_string()).expect("rest");
+        let still: Value = serde_json::from_str(&still).expect("json");
+        assert_ne!(hopped["images"]["clay"], still["images"]["clay"], "a placement channel reaches the picture");
     }
 
     #[test]
