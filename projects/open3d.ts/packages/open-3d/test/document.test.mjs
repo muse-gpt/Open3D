@@ -1577,7 +1577,7 @@ test('a root model instance rebuilds with new parameters while keeping its path'
     // Reopening keeps the latest parameters.
     const reopened = Project.open(project.current().text);
     assert.deepEqual(reopened.inspectModel('crate').params, { width: 25 });
-    // Nested instances are reconfigured through their root.
+    // Nested instances rebuild their root with the child override applied.
     const Character = defineModel({
         key: 'test/character',
         build(m) {
@@ -1585,12 +1585,41 @@ test('a root model instance rebuilds with new parameters while keeping its path'
                 { kind: 'add-boxy', name: 'body', size: [10, 10, 10] },
                 { kind: 'place', name: 'body', definition: 0 },
             ]);
-            m.place(Box, { key: 'arm', params: { width: 20 }, local: { translation: [10, 0, 0] } });
+            const arm = m.place(Box, { key: 'arm', params: { width: 20 }, local: { translation: [10, 0, 0] } });
+            return { ports: { armTip: arm.ports.tip } };
         },
     });
     const nested = Project.create();
     nested.placeModel(Character, { key: 'hero' });
-    assert.throws(() => nested.reconfigureModel('hero/arm', Box, { width: 30 }), /nested/);
+    assert.deepEqual(nested.inspectModel('hero').ports.armTip.point, [20, 0, 0]);
+    const armRebuilt = nested.model.reconfigure('hero/arm', { params: { width: 30 } });
+    assert.equal(armRebuilt.path, 'hero/arm');
+    assert.equal(armRebuilt.params.width, 30);
+    assert.deepEqual(nested.inspectModel('hero').ports.armTip.point, [25, 0, 0], 'the parent port follows the nested rebuild');
+    assert.equal(nested.current().summary().objects.find((object) => object.name === 'hero/arm/body').worldBounds.max[0], 25, 'the nested geometry keeps its parent placement');
+    nested.undo();
+    assert.equal(nested.inspectModel('hero/arm').params.width, 20, 'one undo restores the nested parameters');
+    assert.deepEqual(nested.inspectModel('hero').ports.armTip.point, [20, 0, 0]);
+    const Arm2 = defineModel({
+        key: 'test/arm2',
+        params: { width: param.length({ default: 10, min: 1, max: 100 }) },
+        build(m, p) {
+            m.edit([
+                { kind: 'add-boxy', name: 'body', size: [p.width, 8, 8] },
+                { kind: 'place', name: 'body', definition: 0 },
+            ]);
+            return { ports: { tip: { point: [p.width / 2, 0, 0] } } };
+        },
+    });
+    const swappedNested = nested.replaceModel('hero/arm', Arm2, { params: { width: 14 } });
+    assert.equal(swappedNested.definitionKey, 'test/arm2');
+    assert.equal(nested.inspectModel('hero').definitionKey, 'test/character', 'the root keeps its definition');
+    assert.equal(nested.inspectModel('hero/arm').params.width, 14);
+    nested.undo();
+    assert.equal(nested.inspectModel('hero/arm').definitionKey, 'test/box');
+    const nestedRevision = nested.revision;
+    assert.throws(() => nested.replaceModel('hero/ghost', Arm2), /does not exist/);
+    assert.equal(nested.revision, nestedRevision);
 });
 
 test('a transaction groups several edits into one undo step and rolls back on failure', () => {

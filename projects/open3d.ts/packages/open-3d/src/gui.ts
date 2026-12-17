@@ -364,7 +364,6 @@ export class WorkbenchSession {
     }[] {
         return this.project
             .model.list()
-            .filter((entry) => !entry.path.includes('/'))
             .map((entry) => {
                 const definition = lookupModelDefinition(entry.definitionKey);
                 const slot = definition?.slot ?? null;
