@@ -1520,6 +1520,22 @@ test('placed model records persist through save and reopen', () => {
     assert.equal(reopened.current().models().length, 2);
 });
 
+test('placements and definitions can be removed once nothing references them', () => {
+    const document = crate().edit([{ kind: 'clip-add', clip: { name: 'hop', length: 6, objects: [{ object: 'crate-a', keys: [{ at: 0, offset: [0, 10, 0] }] }] } }]).document;
+    assert.throws(() => document.edit([{ kind: 'remove-object', object: 0 }]), /driven by clip `hop`/);
+    assert.throws(() => document.edit([{ kind: 'remove-definition', definition: 0 }]), /still used by object `crate-a`/);
+    const cleared = document.edit([{ kind: 'clip-remove', name: 'hop' }]).document;
+    const withoutObject = cleared.edit([{ kind: 'remove-object', object: 0 }]);
+    assert.deepEqual(withoutObject.results[0], { kind: 'remove-object', object: 0, name: 'crate-a' });
+    assert.equal(withoutObject.document.summary().counts.objects, 0);
+    assert.throws(() => withoutObject.document.edit([{ kind: 'remove-object', object: 0 }]), /does not exist/);
+    const withoutDefinition = withoutObject.document.edit([{ kind: 'remove-definition', definition: 0 }]);
+    assert.deepEqual(withoutDefinition.results[0], { kind: 'remove-definition', definition: 0, name: 'crate' });
+    assert.equal(withoutDefinition.document.summary().counts.definitions, 0);
+    assert.equal(withoutDefinition.changed.definitions[0].kind, 'removed');
+    assert.throws(() => withoutDefinition.document.edit([{ kind: 'remove-definition', definition: 0 }]), /does not exist/);
+});
+
 test('colour parameters and face parameters reshape the head module', () => {
     const Tint = defineModel({
         key: 'test/tint',

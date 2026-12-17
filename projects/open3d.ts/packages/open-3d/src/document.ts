@@ -502,6 +502,8 @@ export type Command =
     | { readonly kind: 'audio-insert-frames'; readonly atFrame: number; readonly frames: number }
     | { readonly kind: 'record-model'; readonly record: ModelRecord }
     | { readonly kind: 'forget-model'; readonly path: string }
+    | { readonly kind: 'remove-object'; readonly object: number }
+    | { readonly kind: 'remove-definition'; readonly definition: number }
     | {
           readonly kind: 'assign-material';
           readonly definition: number;
@@ -1145,6 +1147,8 @@ export type CommandResult =
     | AudioInsertFramesResult
     | RecordModelResult
     | ForgetModelResult
+    | RemoveObjectResult
+    | RemoveDefinitionResult
     | ShapeFieldResult
     | MorphFieldResult
     | MorphRotateResult
@@ -1360,6 +1364,20 @@ export interface ForgetModelResult {
     readonly path: string;
     readonly removed: boolean;
     readonly models: number;
+}
+
+/** A placement was removed. */
+export interface RemoveObjectResult {
+    readonly kind: 'remove-object';
+    readonly object: number;
+    readonly name: string;
+}
+
+/** A definition was removed. */
+export interface RemoveDefinitionResult {
+    readonly kind: 'remove-definition';
+    readonly definition: number;
+    readonly name: string;
 }
 
 /** One embedded texture after it was stored. */
@@ -1660,6 +1678,8 @@ export interface CommandResultMap {
     'audio-insert-frames': AudioInsertFramesResult;
     'record-model': RecordModelResult;
     'forget-model': ForgetModelResult;
+    'remove-object': RemoveObjectResult;
+    'remove-definition': RemoveDefinitionResult;
     'assign-material': MaterialResult;
     'override-material': MaterialOverrideResult;
     'select-faces': SelectionResult;

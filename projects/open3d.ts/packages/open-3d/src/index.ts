@@ -107,6 +107,8 @@ export type {
     Projection,
     Quaternion,
     RecordModelResult,
+    RemoveDefinitionResult,
+    RemoveObjectResult,
     RenderCamera,
     RenderOptions,
     RenderPass,
