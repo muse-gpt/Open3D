@@ -1599,6 +1599,32 @@ test('rotation morphs and axis-angle quaternions run natively', () => {
     assert.throws(() => quaternionFromAxisAngle([0, 0, 0], 90), /non-zero/);
 });
 
+test('procedural commands generate tubes, strands, ellipsoids and bezier tubes', () => {
+    const base = createDocument();
+    const { results } = base.edit([
+        { kind: 'add-tube', name: 'horn', points: [[0, 0, 0], [0, 20, 0]], radii: [2, 1] },
+        { kind: 'add-ellipsoid', name: 'eye', center: [0, 0, 0], radii: [4, 5, 6] },
+        { kind: 'add-strand', name: 'lock', p0: [0, 0, 0], p1: [0, 10, 0], p2: [10, 10, 0], p3: [10, 0, 0], steps: 6, width: 2, thickness: 1 },
+        { kind: 'add-bezier-tube', name: 'horn2', p0: [0, 0, 0], p1: [0, 5, 0], p2: [5, 5, 0], p3: [5, 0, 0], steps: 4, radii: [1, 1, 1, 1, 1] },
+    ]);
+    assert.equal(results[0].kind, 'add-tube');
+    assert.equal(results[0].preview.vertices, 18, 'two octagon rings and two cap centres');
+    assert.equal(results[1].preview.vertices, 146, 'nine latitude rings of sixteen and two poles');
+    assert.equal(results[2].preview.vertices, 58);
+    assert.equal(results[2].preview.faces, 64, 'six bands of eight and two caps');
+    assert.equal(results[3].kind, 'add-bezier-tube');
+    assert.equal(results[3].samples.length, 5);
+    assert.ok(Math.abs(results[3].samples[2][0] - 2.5) < 1e-4 && Math.abs(results[3].samples[2][1] - 3.75) < 1e-4, `midpoint: ${results[3].samples[2]}`);
+    assert.throws(() => base.edit([{ kind: 'add-ellipsoid', name: 'bad', center: [0, 0, 0], radii: [1, 0, 1] }]), /radii/);
+    assert.throws(() => base.edit([{ kind: 'add-tube', name: 'bad', points: [[0, 0, 0], [0, 10, 0]], radii: [1] }]), /half widths/);
+    assert.throws(
+        () => base.edit([
+            { kind: 'add-strand', name: 'bad', p0: [0, 0, 0], p1: [0, 1, 0], p2: [1, 1, 0], p3: [1, 0, 0], steps: 0, width: 1, thickness: 1 },
+        ]),
+        /steps/,
+    );
+});
+
 test('the workbench adapter stays headless and refuses a missing UI directory', () => {
     assert.equal(isWorkbenchOpen(), false, 'importing the SDK and creating projects opens no window');
     assert.throws(() => workbenchContentDir('Z:/open3d-missing-ui-dir'), /gui_missing/);

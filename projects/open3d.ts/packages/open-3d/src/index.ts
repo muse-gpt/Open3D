@@ -18,6 +18,7 @@ export { native } from './native.js';
 export type {
     AnchorCheck,
     AnchorSpec,
+    BezierTubeResult,
     BevelResult,
     Bounds,
     ChangeSet,

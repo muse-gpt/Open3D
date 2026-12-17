@@ -273,6 +273,50 @@ enum CommandDto {
         twist: Option<Vec<f32>>,
         cap_ends: Option<bool>,
     },
+    AddTube {
+        name: String,
+        points: Vec<[f32; 3]>,
+        radii: Vec<f32>,
+        sides: Option<u32>,
+        aspect: Option<f32>,
+        up: Option<[f32; 3]>,
+        cap_start: Option<bool>,
+        cap_end: Option<bool>,
+    },
+    AddEllipsoid {
+        name: String,
+        center: [f32; 3],
+        radii: [f32; 3],
+        rows: Option<u32>,
+        columns: Option<u32>,
+    },
+    AddStrand {
+        name: String,
+        p0: [f32; 3],
+        p1: [f32; 3],
+        p2: [f32; 3],
+        p3: [f32; 3],
+        steps: u32,
+        width: f32,
+        thickness: f32,
+        taper_start: Option<f32>,
+        taper_end: Option<f32>,
+        up: Option<[f32; 3]>,
+    },
+    AddBezierTube {
+        name: String,
+        p0: [f32; 3],
+        p1: [f32; 3],
+        p2: [f32; 3],
+        p3: [f32; 3],
+        steps: u32,
+        radii: Vec<f32>,
+        sides: Option<u32>,
+        aspect: Option<f32>,
+        up: Option<[f32; 3]>,
+        cap_start: Option<bool>,
+        cap_end: Option<bool>,
+    },
     Bridge { definition: u32, a: Vec<u32>, b: Vec<u32> },
     MarkSeams { definition: u32, edges: Option<Vec<[u32; 2]>>, edges_of: Option<FaceSelectionDto> },
     Unwrap { definition: u32, padding: Option<f32>, resolution: Option<u32> },
@@ -488,6 +532,18 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             twist: twist.unwrap_or_default(),
             cap_ends: cap_ends.unwrap_or(true),
         },
+        CommandDto::AddTube { name, points, radii, sides, aspect, up, cap_start, cap_end } => {
+            CoreCommand::AddTube { name, points, radii, sides, aspect, up, cap_start, cap_end }
+        }
+        CommandDto::AddEllipsoid { name, center, radii, rows, columns } => {
+            CoreCommand::AddEllipsoid { name, center, radii, rows, columns }
+        }
+        CommandDto::AddStrand { name, p0, p1, p2, p3, steps, width, thickness, taper_start, taper_end, up } => {
+            CoreCommand::AddStrand { name, p0, p1, p2, p3, steps, width, thickness, taper_start, taper_end, up }
+        }
+        CommandDto::AddBezierTube { name, p0, p1, p2, p3, steps, radii, sides, aspect, up, cap_start, cap_end } => {
+            CoreCommand::AddBezierTube { name, p0, p1, p2, p3, steps, radii, sides, aspect, up, cap_start, cap_end }
+        }
         CommandDto::Bridge { definition, a, b } => CoreCommand::Bridge { definition, a, b },
         CommandDto::MarkSeams { definition, edges, edges_of } => {
             CoreCommand::MarkSeams { definition, edges, edges_of: edges_of.map(face_selection_into_core) }
