@@ -22,7 +22,7 @@ const PROBE = `
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { Project, isWorkbenchOpen, native, workbenchContentDir } from '@wae/open-3d';
+import { Project, WorkbenchSession, isWorkbenchOpen, native, workbenchContentDir } from '@wae/open-3d';
 
 const guiDir = workbenchContentDir();
 assert.ok(existsSync(join(guiDir, 'index.html')), 'the installed package ships its staged workbench UI');
@@ -124,6 +124,29 @@ const inputAccessor = animatedJson.accessors[inputIndex];
 assert.equal(inputAccessor.min.length, 1, 'time bounds are single-component scalars');
 assert.equal(animatedJson.bufferViews[inputAccessor.bufferView].target, undefined, 'animation input has no buffer target');
 console.log(\`installed probe: revision \${revision}, \${image.coveredPixels} pixels, \${glb.length} glb bytes, rig clip ok\`);
+
+// The workbench session protocol from the installed package: open, edit one
+// batch, undo it, and never touch a window.
+const wsProject = Project.create();
+wsProject.edit([{ kind: 'add-boxy', name: 'crate', size: [10, 10, 10] }]);
+const ws = new WorkbenchSession(wsProject, { sessionId: 'probe' });
+const wsInfo = ws.handle({ id: 1, sessionId: 'probe', type: 'session.open' });
+assert.equal(wsInfo.ok, true, 'session.open answers from the installed package');
+assert.equal(wsInfo.data.capabilities.readOnly, false, 'the session advertises editing');
+const wsEdit = ws.handle({
+    id: 2,
+    sessionId: 'probe',
+    type: 'edit.commit',
+    baseRevision: 1,
+    commands: [{ kind: 'add-boxy', name: 'lid', size: [4, 4, 4] }],
+});
+assert.equal(wsEdit.ok, true, 'edit.commit applies through the installed package');
+assert.equal(wsEdit.data.revision, 2);
+assert.equal(wsEdit.data.summary.counts.definitions, 2);
+const wsUndo = ws.handle({ id: 3, sessionId: 'probe', type: 'edit.undo', baseRevision: 2 });
+assert.equal(wsUndo.ok, true);
+assert.equal(wsUndo.data.revision, 3);
+assert.equal(wsUndo.data.summary.counts.definitions, 1, 'undo restores one definition under a newer revision');
 `;
 
 function run(command, args, cwd) {

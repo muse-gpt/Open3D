@@ -47,6 +47,9 @@ jobs:
       - name: strict typecheck and run all five examples
         if: runner.os == 'Windows'
         run: pnpm run check:examples
+      - name: headless workbench parity check
+        if: runner.os == 'Windows'
+        run: pnpm run check:workbench
       - name: install the packed packages into an empty project
         if: runner.os == 'Windows'
         run: pnpm run test:install
