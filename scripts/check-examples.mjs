@@ -1,5 +1,5 @@
 /**
- * Strict-typechecks the five examples and runs every one of them end to end.
+ * Strict-typechecks the examples and runs every one of them end to end.
  *
  * Running under Node's type stripping proves execution only; this gate also
  * runs the TypeScript compiler in strict mode against the built package
@@ -27,6 +27,7 @@ const EXAMPLES = [
     { directory: '03-expression', name: '03-expression', saved: 'expression.json', objects: 6 },
     { directory: '04-wing-tail', name: '04-wing-tail', saved: 'wing-tail.json', objects: 17 },
     { directory: '05-character', name: '05-character', saved: 'character-blockout.json', objects: 53 },
+    { directory: '08-anime-studio', name: '08-anime-studio', saved: 'anime-studio.json', objects: 50 },
 ];
 
 function run(command, args, cwd) {
@@ -43,7 +44,7 @@ function run(command, args, cwd) {
     return answer.stdout;
 }
 
-/** One strict compiler pass over all five entry points against the built package. */
+/** One strict compiler pass over all entries against the built package. */
 function typecheck() {
     const tsc = join(sdk, 'node_modules/typescript/bin/tsc');
     const types = join(sdk, 'node_modules/@types');

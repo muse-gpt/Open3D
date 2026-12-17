@@ -50,6 +50,12 @@ importers:
         specifier: link:../../packages/open-3d
         version: link:../../packages/open-3d
 
+  projects/open3d.ts/examples/08-anime-studio:
+    dependencies:
+      '@wae/open-3d':
+        specifier: link:../../packages/open-3d
+        version: link:../../packages/open-3d
+
   projects/open3d.ts/packages/open-3d:
     devDependencies:
       '@types/node':
