@@ -30,6 +30,7 @@
                     <option value="clay">灰模</option>
                     <option value="wire">线框</option>
                     <option value="material">材质</option>
+                    <option value="toon">卡通</option>
                     <option value="normals">法线</option>
                 </select>
             </div>

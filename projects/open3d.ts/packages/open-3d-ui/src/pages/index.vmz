@@ -870,6 +870,7 @@ const PASS_CHOICES = [
     { id: "clay", label: "灰模" },
     { id: "wire", label: "线框" },
     { id: "material", label: "材质" },
+    { id: "toon", label: "卡通" },
     { id: "normals", label: "法线" },
     { id: "depth", label: "深度" },
     { id: "objectId", label: "对象 ID" },

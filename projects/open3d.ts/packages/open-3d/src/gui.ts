@@ -281,7 +281,7 @@ export class WorkbenchSession {
             build: native.build(),
             capabilities: {
                 readOnly,
-                passes: ['clay', 'wire', 'normals', 'depth', 'objectId', 'material', 'bones', 'weights'],
+                passes: ['clay', 'wire', 'normals', 'depth', 'objectId', 'material', 'toon', 'bones', 'weights'],
                 formats: readOnly ? [] : ['obj', 'glb'],
                 editing: readOnly
                     ? []

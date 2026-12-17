@@ -388,14 +388,14 @@ const viewCamera = (name: string, eye: Vec3): RenderCamera => ({
 });
 for (const [name, eye] of characterViews) {
     const camera = viewCamera(name, eye);
-    const options: RenderOptions = { camera, width: 900, height: 1100, passes: ['clay', 'wire', 'material'], shade: { background: [242, 242, 244] } };
+    const options: RenderOptions = { camera, width: 900, height: 1100, passes: ['clay', 'wire', 'material', 'toon'], shade: { background: [242, 242, 244] } };
     const image = doc.render(options);
     assert.ok(image.coveredPixels > 0, `${name} is in frame`);
     for (const pass of image.passes()) saveImage(`character-${name}-${pass}.png`, image, pass, 'character', options);
 }
 const portrait: RenderCamera = { eye: [0, -10, 1200], target: [0, -10, 0], projection: { kind: 'orthographic', verticalSize: 380 } };
-const portraitOptions: RenderOptions = { camera: portrait, width: 720, height: 720, passes: ['clay', 'material'], shade: { background: [242, 242, 244] } };
-for (const pass of ['clay', 'material'] as const) {
+const portraitOptions: RenderOptions = { camera: portrait, width: 720, height: 720, passes: ['clay', 'material', 'toon'], shade: { background: [242, 242, 244] } };
+for (const pass of ['clay', 'material', 'toon'] as const) {
     saveImage(`face-rest-${pass}.png`, doc.render(portraitOptions), pass, 'face-rest', portraitOptions);
 }
 // A blink is a morph weight here, not a pose: the same eyelid keys the clip
@@ -403,7 +403,7 @@ for (const pass of ['clay', 'material'] as const) {
 const lids = ['head/eyelid.L', 'head/eyelid.R', 'head/lash.L', 'head/lash.R'].map((name) => previewOf(name).definition);
 const blinked = doc.edit(lids.map((definition) => ({ kind: 'morph-weight' as const, definition, name: 'blink', weight: 1 }))).document;
 assert.ok(blinked.check().ok, 'the blinked revision is healthy');
-for (const pass of ['clay', 'material'] as const) {
+for (const pass of ['clay', 'material', 'toon'] as const) {
     saveImage(`face-blink-${pass}.png`, blinked.render(portraitOptions), pass, 'face-blink', portraitOptions);
 }
 const smiled = doc
@@ -411,7 +411,7 @@ const smiled = doc
         { kind: 'morph-weight', definition: previewOf('head/face').definition, name: 'smile', weight: 0.8 },
         ...lids.map((definition) => ({ kind: 'morph-weight' as const, definition, name: 'blink', weight: 0 })),
     ]).document;
-for (const pass of ['clay', 'material'] as const) {
+for (const pass of ['clay', 'material', 'toon'] as const) {
     saveImage(`face-smile-${pass}.png`, smiled.render(portraitOptions), pass, 'face-smile', portraitOptions);
 }
 // The blink still must change pixels without moving the face bounds.
@@ -466,8 +466,8 @@ restHead.forEach((vertex, index) => {
 const variant = sample({ faceWidth: 0.94, chinLength: 0.92, eyeSize: 1.06, hairLength: 0.8 });
 const variantDoc = variant.current();
 const variantCamera: RenderCamera = { eye: [1450, -420, 1550], target: [0, -640, 0], projection: { kind: 'orthographic', verticalSize: 1760 } };
-const variantOptions: RenderOptions = { camera: variantCamera, width: 720, height: 900, passes: ['clay', 'material'], shade: { background: [242, 242, 244] } };
-for (const pass of ['clay', 'material'] as const) {
+const variantOptions: RenderOptions = { camera: variantCamera, width: 720, height: 900, passes: ['clay', 'material', 'toon'], shade: { background: [242, 242, 244] } };
+for (const pass of ['clay', 'material', 'toon'] as const) {
     saveImage(`preset-b-${pass}.png`, variantDoc.render(variantOptions), pass, 'preset-b', variantOptions);
 }
 const widthOf = (source: typeof doc) => {
@@ -515,10 +515,12 @@ for (const sceneName of ['studio', 'valley'] as const) {
     const background: [number, number, number] = sceneName === 'studio' ? [210, 212, 216] : [190, 215, 235];
     for (const [view, eye] of sceneViews) {
         const camera: RenderCamera = { eye, target: [0, -640, 0], projection: { kind: 'orthographic', verticalSize: 1900 } };
-        const options: RenderOptions = { camera, width: 1280, height: 720, passes: ['material'], shade: { background } };
+        const options: RenderOptions = { camera, width: 1280, height: 720, passes: ['material', 'toon'], shade: { background } };
         const image = scene.document.render(options);
         assert.ok(image.coveredPixels > 0, `${sceneName} ${view} is in frame`);
-        saveImage(`scene-${sceneName}-${view}-material.png`, image, 'material', `scene-${sceneName}`, options);
+        for (const pass of ['material', 'toon'] as const) {
+            saveImage(`scene-${sceneName}-${view}-${pass}.png`, image, pass, `scene-${sceneName}`, options);
+        }
     }
     // The environment is replaced, not the character: the same head bounds hold.
     const sceneFace = scene.document.summary().objects.find((object) => object.name === 'head/face')?.worldBounds;
