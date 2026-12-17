@@ -1,0 +1,406 @@
+//! Typed authoring commands: the Rust spelling every host projects onto.
+//!
+//! Commands carry native Rust types and snake_case fields; JavaScript spellings
+//! (`kind` tags, camelCase members, optional-field omission) belong to the WAE
+//! objects at the export boundary. The JSON text adapter that reads stored
+//! batches and test fixtures decodes into this same enum so one execution path
+//! serves every caller.
+
+use geometry::Vec3;
+use media_mesh::{Axis, FaceSelection, Modifier, Morph, TextureUsage, WeightedVertex};
+use media_skeletal_animation::JointRecord;
+
+use crate::clip::ClipDeclaration;
+use crate::doc::Trs;
+
+/// One corner UV sample in a `set-uvs` command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UvSample {
+    /// Face the corner belongs to.
+    pub face: u32,
+    /// Corner index inside the face loop, from zero.
+    pub corner: u32,
+    /// Atlas coordinates in `0..=1`.
+    pub uv: [f32; 2],
+}
+
+/// One explicit vertex move in a `move-vertices` command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VertexMove {
+    /// Live vertex id.
+    pub vertex: u32,
+    /// Delta in local millimetres.
+    pub delta: Vec3,
+}
+
+/// One authoring command in native Rust types.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Adds a rectangular box definition.
+    AddBoxy {
+        /// Definition name.
+        name: String,
+        /// Full extent on each axis, in millimetres.
+        size: Vec3,
+    },
+    /// Adds a definition from indexed positions and face loops.
+    AddMesh {
+        /// Definition name.
+        name: String,
+        /// Local positions in millimetres.
+        positions: Vec<Vec3>,
+        /// Face loops as indexes into `positions`.
+        faces: Vec<Vec<u32>>,
+    },
+    /// Adds a lofted definition from ordered section rings.
+    Loft {
+        /// Definition name.
+        name: String,
+        /// Ordered rings with equal corner counts and winding.
+        sections: Vec<Vec<Vec3>>,
+        /// A closed profile becomes a tube; an open one stays a sheet.
+        closed_profile: bool,
+        /// Caps both ends of a closed profile.
+        cap_ends: bool,
+    },
+    /// Adds a swept definition along a path.
+    Sweep {
+        /// Definition name.
+        name: String,
+        /// Path the profile travels along, in millimetres.
+        path: Vec<Vec3>,
+        /// Closed outline in profile space: x across, y up.
+        profile: Vec<[f32; 2]>,
+        /// Roll reference vector.
+        up: Vec3,
+        /// One scale per path point; empty means all one.
+        scales: Vec<f32>,
+        /// One twist per path point in degrees; empty means all zero.
+        twist: Vec<f32>,
+        /// Caps both ends of the swept tube.
+        cap_ends: bool,
+    },
+    /// Bridges two ordered vertex rings.
+    Bridge {
+        /// Target definition.
+        definition: u32,
+        /// First ordered ring by vertex id.
+        a: Vec<u32>,
+        /// Second ordered ring by vertex id.
+        b: Vec<u32>,
+    },
+    /// Marks edges as UV seams.
+    MarkSeams {
+        /// Target definition.
+        definition: u32,
+        /// Explicit endpoint pairs.
+        edges: Option<Vec<[u32; 2]>>,
+        /// Boundary edges of a face region.
+        edges_of: Option<FaceSelection>,
+    },
+    /// Computes a UV atlas.
+    Unwrap {
+        /// Target definition.
+        definition: u32,
+        /// Atlas padding in pixels at `resolution`.
+        padding: Option<f32>,
+        /// Resolution the padding and overlap check are measured at.
+        resolution: Option<u32>,
+    },
+    /// Writes explicit corner UVs.
+    SetUvs {
+        /// Target definition.
+        definition: u32,
+        /// Corner samples to write.
+        samples: Vec<UvSample>,
+    },
+    /// Clears all corner UVs.
+    ClearUvs {
+        /// Target definition.
+        definition: u32,
+    },
+    /// Replaces a definition's skin binding.
+    SetWeights {
+        /// Target definition.
+        definition: u32,
+        /// One record per live vertex.
+        weights: Vec<WeightedVertex>,
+    },
+    /// Clears a definition's skin binding.
+    ClearWeights {
+        /// Target definition.
+        definition: u32,
+    },
+    /// Paints one weight brush stroke.
+    PaintWeights {
+        /// Target definition.
+        definition: u32,
+        /// Joint whose weight the stroke writes.
+        joint: u32,
+        /// Brush centre in local millimetres.
+        point: Vec3,
+        /// Reach of the stroke in millimetres.
+        radius: f32,
+        /// Target weight at the centre in `0..=1`.
+        weight: f32,
+    },
+    /// Appends a shape key.
+    MorphAdd {
+        /// Target definition.
+        definition: u32,
+        /// Shape key to append.
+        morph: Morph,
+    },
+    /// Sets a shape key's weight.
+    MorphWeight {
+        /// Target definition.
+        definition: u32,
+        /// Shape key name.
+        name: String,
+        /// New weight.
+        weight: f32,
+    },
+    /// Removes a shape key.
+    MorphRemove {
+        /// Target definition.
+        definition: u32,
+        /// Shape key name.
+        name: String,
+    },
+    /// Appends a modifier layer.
+    ModifierAdd {
+        /// Target definition.
+        definition: u32,
+        /// Layer to append.
+        modifier: Modifier,
+    },
+    /// Removes a modifier layer.
+    ModifierRemove {
+        /// Target definition.
+        definition: u32,
+        /// Layer index.
+        index: usize,
+    },
+    /// Replaces a modifier layer in place.
+    ModifierUpdate {
+        /// Target definition.
+        definition: u32,
+        /// Layer index.
+        index: usize,
+        /// Replacement layer.
+        modifier: Modifier,
+    },
+    /// Moves a modifier layer in the stack.
+    ModifierReorder {
+        /// Target definition.
+        definition: u32,
+        /// Source index.
+        from: usize,
+        /// Destination index.
+        to: usize,
+    },
+    /// Bakes a modifier layer into the control cage.
+    ModifierApply {
+        /// Target definition.
+        definition: u32,
+        /// Layer index.
+        index: usize,
+    },
+    /// Places a definition as a new object.
+    Place {
+        /// Placement name.
+        name: String,
+        /// Source definition.
+        definition: u32,
+        /// Local transform.
+        transform: Trs,
+    },
+    /// Replaces a placement's local transform.
+    TransformObject {
+        /// Placement id.
+        object: u32,
+        /// New local transform.
+        transform: Trs,
+    },
+    /// Shows or hides a placement.
+    ShowObject {
+        /// Placement id.
+        object: u32,
+        /// Whether the placement is visible.
+        visible: bool,
+    },
+    /// Extrudes the face containing a point.
+    Extrude {
+        /// Target definition.
+        definition: u32,
+        /// Point inside the face, in local millimetres.
+        point: Vec3,
+        /// Extrusion distance in millimetres.
+        distance: f32,
+        /// Face lookup tolerance in millimetres.
+        tolerance: Option<f32>,
+    },
+    /// Insets the face containing a point.
+    Inset {
+        /// Target definition.
+        definition: u32,
+        /// Point inside the face, in local millimetres.
+        point: Vec3,
+        /// Inset amount in millimetres.
+        amount: f32,
+        /// Face lookup tolerance in millimetres.
+        tolerance: Option<f32>,
+    },
+    /// Mirrors a definition across an axis.
+    Mirror {
+        /// Target definition.
+        definition: u32,
+        /// Mirror axis.
+        axis: Axis,
+        /// Weld tolerance in millimetres.
+        tolerance: Option<f32>,
+    },
+    /// Welds near-coincident vertices.
+    Weld {
+        /// Target definition.
+        definition: u32,
+        /// Weld tolerance in millimetres.
+        tolerance: f32,
+    },
+    /// Adds a material slot.
+    AddMaterial {
+        /// Slot name.
+        name: String,
+        /// Base colour string.
+        color: String,
+    },
+    /// Replaces the document skeleton.
+    SkeletonSet {
+        /// Joint records, parents by name, in numbering order.
+        joints: Vec<JointRecord>,
+    },
+    /// Clears the document skeleton when nothing refers to it.
+    SkeletonClear,
+    /// Embeds a texture.
+    TextureAdd {
+        /// Texture name.
+        name: String,
+        /// Media type; only `image/png` is accepted.
+        media_type: Option<String>,
+        /// File bytes as standard base64.
+        data: String,
+    },
+    /// Assigns a texture slot to a material map.
+    TextureAssign {
+        /// Material slot.
+        slot: u16,
+        /// Texture index, or `None` to clear.
+        texture: Option<u16>,
+        /// Which map to fill.
+        usage: TextureUsage,
+    },
+    /// Adds a clip to the document.
+    ClipAdd {
+        /// Clip declaration.
+        clip: ClipDeclaration,
+    },
+    /// Removes a clip by name.
+    ClipRemove {
+        /// Clip name.
+        name: String,
+    },
+    /// Assigns one or more faces to a material slot.
+    AssignMaterial {
+        /// Target definition.
+        definition: u32,
+        /// Point inside the face to assign.
+        point: Option<Vec3>,
+        /// Face selection instead of a point.
+        by: Option<FaceSelection>,
+        /// Material slot.
+        slot: u16,
+        /// Face lookup tolerance in millimetres.
+        tolerance: Option<f32>,
+    },
+    /// Sets or clears a placement's material override.
+    OverrideMaterial {
+        /// Placement id.
+        object: u32,
+        /// Source material slot.
+        slot: u16,
+        /// Replacement slot, or `None` to clear.
+        material: Option<u16>,
+    },
+    /// Queries the faces a selection names.
+    SelectFaces {
+        /// Target definition.
+        definition: u32,
+        /// Face selection.
+        by: FaceSelection,
+    },
+    /// Stores a face region under a name.
+    GroupFaces {
+        /// Target definition.
+        definition: u32,
+        /// Group name.
+        name: String,
+        /// Region to store.
+        by: FaceSelection,
+    },
+    /// Removes a named face group.
+    UngroupFaces {
+        /// Target definition.
+        definition: u32,
+        /// Group name.
+        name: String,
+    },
+    /// Bevels one or more edges.
+    Bevel {
+        /// Target definition.
+        definition: u32,
+        /// Bevel width in millimetres.
+        width: f32,
+        /// Segment count; this build accepts one.
+        segments: u32,
+        /// Explicit endpoint pairs, in author order.
+        edges: Option<Vec<[u32; 2]>>,
+        /// Boundary edges of a face region.
+        edges_of: Option<FaceSelection>,
+    },
+    /// Converts a local point of a placement into world space.
+    WorldPoint {
+        /// Placement id.
+        object: u32,
+        /// Point in local millimetres.
+        point: Vec3,
+    },
+    /// Moves a batch of vertices.
+    MoveVertices {
+        /// Target definition.
+        definition: u32,
+        /// Live vertex ids moving by `delta`.
+        vertices: Vec<u32>,
+        /// Shared delta in local millimetres.
+        delta: Option<Vec3>,
+        /// Per-vertex deltas.
+        moves: Option<Vec<VertexMove>>,
+    },
+    /// Laplacian smooths selected vertices.
+    SmoothVertices {
+        /// Target definition.
+        definition: u32,
+        /// Live vertex ids to smooth.
+        vertices: Vec<u32>,
+        /// Iteration count, defaulting to one.
+        iterations: Option<u32>,
+        /// Blend strength in `0..=1`, defaulting to 0.5.
+        strength: Option<f32>,
+    },
+    /// Deletes vertices together with the faces using them.
+    DeleteVertices {
+        /// Target definition.
+        definition: u32,
+        /// Live vertex ids to remove.
+        vertices: Vec<u32>,
+    },
+}

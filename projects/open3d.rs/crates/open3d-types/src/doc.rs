@@ -18,6 +18,7 @@ use media_mesh::{
     ObjOptions, UnwrapOptions, VertexId, WeightedVertex, to_obj_with,
 };
 use crate::clip::ClipDeclaration;
+use crate::command::{Command, UvSample as CommandUvSample, VertexMove as CommandVertexMove};
 use media_skeletal_animation::JointRecord;
 use media_types::Error;
 use serde::de::DeserializeOwned;
@@ -64,9 +65,8 @@ pub struct ApplyResult {
 /// placements they affect, deletions, topology deltas and document-level data.
 ///
 /// `document` stays canonical text so a host never has to parse and re-stringify
-/// the whole model to keep its own copy in sync; `commands` travel as already
-/// decoded JSON values rather than a second embedded text document.
-pub fn apply_typed(document: &str, commands: &[CommandValue], base: Option<u32>) -> Result<ApplyResult, Error> {
+/// the whole model to keep its own copy in sync.
+pub fn apply_commands(document: &str, commands: &[Command], base: Option<u32>) -> Result<ApplyResult, Error> {
     let mut document = decode_document(document)?;
     let before = document.clone();
     document.begin_edit(base)?;
@@ -80,6 +80,18 @@ pub fn apply_typed(document: &str, commands: &[CommandValue], base: Option<u32>)
     let revision = document.revision;
     let text = document.to_json()?;
     Ok(ApplyResult { document: text, results, revision, changes })
+}
+
+/// Decodes a batch of textual wire commands and runs them through [`apply_commands`].
+///
+/// This adapter keeps the persisted protocol's command spelling at the input
+/// edge; core execution only sees typed [`Command`] values.
+pub fn apply_typed(document: &str, commands: &[CommandValue], base: Option<u32>) -> Result<ApplyResult, Error> {
+    let mut decoded = Vec::with_capacity(commands.len());
+    for command in commands {
+        decoded.push(decode_command(command)?);
+    }
+    apply_commands(document, &decoded, base)
 }
 
 /// Runs a batch of commands given as JSON text and returns the same envelope as JSON text.
@@ -1223,9 +1235,12 @@ fn base64(bytes: &[u8]) -> String {
     text
 }
 
-/// One command of a batch. Keys are checked against [`members`] before decode,
-/// so a misspelt member is an error instead of a silently defaulted value.
-fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
+/// Decodes one textual wire command into the typed [`Command`] model.
+///
+/// Keys are checked against [`members`] before decode, so a misspelt member is
+/// an error instead of a silently defaulted value; this is the only place the
+/// persisted command spelling is read.
+fn decode_command(command: &Value) -> Result<Command, Error> {
     let kind = command
         .get("kind")
         .and_then(Value::as_str)
@@ -1237,69 +1252,294 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             return Err(Error::invalid_input(format!("`{kind}` has no `{key}` member")));
         }
     }
-    match kind {
+    Ok(match kind {
         "add-boxy" => {
-            let command: AddBoxy = decode(command)?;
-            let id = document.add_definition(&command.name, Mesh::boxy(command.size))?;
-            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+            let wire: AddBoxy = decode(command)?;
+            Command::AddBoxy { name: wire.name, size: wire.size }
         }
         "add-mesh" => {
-            let command: AddMesh = decode(command)?;
-            let mesh = Mesh::from_indexed(&command.positions, &command.faces)?;
-            let id = document.add_definition(&command.name, mesh)?;
-            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+            let wire: AddMesh = decode(command)?;
+            Command::AddMesh { name: wire.name, positions: wire.positions, faces: wire.faces }
         }
         "loft" => {
-            let command: Loft = decode(command)?;
-            let mesh = Mesh::loft(&command.sections, command.closed_profile, command.cap_ends)?;
-            let id = document.add_definition(&command.name, mesh)?;
-            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+            let wire: Loft = decode(command)?;
+            Command::Loft {
+                name: wire.name,
+                sections: wire.sections,
+                closed_profile: wire.closed_profile,
+                cap_ends: wire.cap_ends,
+            }
         }
         "sweep" => {
-            let command: Sweep = decode(command)?;
-            let mesh = Mesh::sweep(&command.path, &command.profile, command.up, &command.scales, &command.twist, command.cap_ends)?;
-            let id = document.add_definition(&command.name, mesh)?;
-            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+            let wire: Sweep = decode(command)?;
+            Command::Sweep {
+                name: wire.name,
+                path: wire.path,
+                profile: wire.profile,
+                up: wire.up,
+                scales: wire.scales,
+                twist: wire.twist,
+                cap_ends: wire.cap_ends,
+            }
         }
         "bridge" => {
-            let command: Bridge = decode(command)?;
-            let id = DefinitionId(command.definition);
+            let wire: Bridge = decode(command)?;
+            Command::Bridge { definition: wire.definition, a: wire.a, b: wire.b }
+        }
+        "mark-seams" => {
+            let wire: MarkSeams = decode(command)?;
+            Command::MarkSeams { definition: wire.definition, edges: wire.edges, edges_of: wire.edges_of }
+        }
+        "unwrap" => {
+            let wire: Unwrap = decode(command)?;
+            Command::Unwrap { definition: wire.definition, padding: wire.padding, resolution: wire.resolution }
+        }
+        "set-uvs" => {
+            let wire: SetUvs = decode(command)?;
+            Command::SetUvs {
+                definition: wire.definition,
+                samples: wire
+                    .samples
+                    .into_iter()
+                    .map(|sample| CommandUvSample { face: sample.face, corner: sample.corner, uv: sample.uv })
+                    .collect(),
+            }
+        }
+        "clear-uvs" => {
+            let wire: ClearUvs = decode(command)?;
+            Command::ClearUvs { definition: wire.definition }
+        }
+        "set-weights" => {
+            let wire: SetWeights = decode(command)?;
+            Command::SetWeights { definition: wire.definition, weights: wire.weights }
+        }
+        "clear-weights" => {
+            let wire: ClearWeights = decode(command)?;
+            Command::ClearWeights { definition: wire.definition }
+        }
+        "paint-weights" => {
+            let wire: PaintWeights = decode(command)?;
+            Command::PaintWeights {
+                definition: wire.definition,
+                joint: wire.joint,
+                point: wire.point,
+                radius: wire.radius,
+                weight: wire.weight,
+            }
+        }
+        "morph-add" => {
+            let wire: MorphAdd = decode(command)?;
+            Command::MorphAdd { definition: wire.definition, morph: wire.morph }
+        }
+        "morph-weight" => {
+            let wire: MorphWeight = decode(command)?;
+            Command::MorphWeight { definition: wire.definition, name: wire.name, weight: wire.weight }
+        }
+        "morph-remove" => {
+            let wire: MorphRemove = decode(command)?;
+            Command::MorphRemove { definition: wire.definition, name: wire.name }
+        }
+        "modifier-add" => {
+            let wire: ModifierAdd = decode(command)?;
+            Command::ModifierAdd { definition: wire.definition, modifier: wire.modifier }
+        }
+        "modifier-update" => {
+            let wire: ModifierUpdate = decode(command)?;
+            Command::ModifierUpdate { definition: wire.definition, index: wire.index, modifier: wire.modifier }
+        }
+        "modifier-remove" => {
+            let wire: ModifierIndex = decode(command)?;
+            Command::ModifierRemove { definition: wire.definition, index: wire.index }
+        }
+        "modifier-reorder" => {
+            let wire: ModifierReorder = decode(command)?;
+            Command::ModifierReorder { definition: wire.definition, from: wire.from, to: wire.to }
+        }
+        "modifier-apply" => {
+            let wire: ModifierIndex = decode(command)?;
+            Command::ModifierApply { definition: wire.definition, index: wire.index }
+        }
+        "place" => {
+            let wire: Place = decode(command)?;
+            Command::Place { name: wire.name, definition: wire.definition, transform: wire.transform }
+        }
+        "transform-object" => {
+            let wire: TransformObject = decode(command)?;
+            Command::TransformObject { object: wire.object, transform: wire.transform }
+        }
+        "show-object" => {
+            let wire: ShowObject = decode(command)?;
+            Command::ShowObject { object: wire.object, visible: wire.visible }
+        }
+        "extrude" => {
+            let wire: Extrude = decode(command)?;
+            Command::Extrude { definition: wire.definition, point: wire.point, distance: wire.distance, tolerance: wire.tolerance }
+        }
+        "inset" => {
+            let wire: Inset = decode(command)?;
+            Command::Inset { definition: wire.definition, point: wire.point, amount: wire.amount, tolerance: wire.tolerance }
+        }
+        "mirror" => {
+            let wire: Mirror = decode(command)?;
+            Command::Mirror { definition: wire.definition, axis: wire.axis, tolerance: wire.tolerance }
+        }
+        "weld" => {
+            let wire: Weld = decode(command)?;
+            Command::Weld { definition: wire.definition, tolerance: wire.tolerance }
+        }
+        "add-material" => {
+            let wire: AddMaterial = decode(command)?;
+            Command::AddMaterial { name: wire.name, color: wire.color }
+        }
+        "skeleton-set" => {
+            let wire: SkeletonSet = decode(command)?;
+            Command::SkeletonSet { joints: wire.joints }
+        }
+        "skeleton-clear" => Command::SkeletonClear,
+        "texture-add" => {
+            let wire: TextureAdd = decode(command)?;
+            Command::TextureAdd { name: wire.name, media_type: wire.media_type, data: wire.data }
+        }
+        "texture-assign" => {
+            let wire: TextureAssign = decode(command)?;
+            Command::TextureAssign { slot: wire.slot, texture: wire.texture, usage: wire.usage.into() }
+        }
+        "clip-add" => {
+            let wire: ClipAdd = decode(command)?;
+            Command::ClipAdd { clip: wire.clip }
+        }
+        "clip-remove" => {
+            let wire: ClipRemove = decode(command)?;
+            Command::ClipRemove { name: wire.name }
+        }
+        "override-material" => {
+            let wire: OverrideMaterial = decode(command)?;
+            Command::OverrideMaterial { object: wire.object, slot: wire.slot, material: wire.material }
+        }
+        "assign-material" => {
+            let wire: AssignMaterial = decode(command)?;
+            Command::AssignMaterial {
+                definition: wire.definition,
+                point: wire.point,
+                by: wire.by,
+                slot: wire.slot,
+                tolerance: wire.tolerance,
+            }
+        }
+        "select-faces" => {
+            let wire: SelectFaces = decode(command)?;
+            Command::SelectFaces { definition: wire.definition, by: wire.by }
+        }
+        "group-faces" => {
+            let wire: GroupFaces = decode(command)?;
+            Command::GroupFaces { definition: wire.definition, name: wire.name, by: wire.by }
+        }
+        "ungroup-faces" => {
+            let wire: UngroupFaces = decode(command)?;
+            Command::UngroupFaces { definition: wire.definition, name: wire.name }
+        }
+        "world-point" => {
+            let wire: WorldPoint = decode(command)?;
+            Command::WorldPoint { object: wire.object, point: wire.point }
+        }
+        "move-vertices" => {
+            let wire: MoveVertices = decode(command)?;
+            Command::MoveVertices {
+                definition: wire.definition,
+                vertices: wire.vertices,
+                delta: wire.delta,
+                moves: wire
+                    .moves
+                    .map(|moves| moves.into_iter().map(|entry| CommandVertexMove { vertex: entry.vertex, delta: entry.delta }).collect()),
+            }
+        }
+        "smooth-vertices" => {
+            let wire: SmoothVertices = decode(command)?;
+            Command::SmoothVertices {
+                definition: wire.definition,
+                vertices: wire.vertices,
+                iterations: wire.iterations,
+                strength: wire.strength,
+            }
+        }
+        "delete-vertices" => {
+            let wire: DeleteVertices = decode(command)?;
+            Command::DeleteVertices { definition: wire.definition, vertices: wire.vertices }
+        }
+        "bevel" => {
+            let wire: Bevel = decode(command)?;
+            Command::Bevel {
+                definition: wire.definition,
+                width: wire.width,
+                segments: wire.segments,
+                edges: wire.edges,
+                edges_of: wire.edges_of,
+            }
+        }
+        _ => return Err(Error::invalid_input(format!("unknown command kind `{kind}`"))),
+    })
+}
+
+/// One typed command of a batch, executed against a private document copy.
+fn run(document: &mut MeshDocument, command: &Command) -> Result<Value, Error> {
+    match command {
+        Command::AddBoxy { name, size } => {
+            let id = document.add_definition(name, Mesh::boxy(*size))?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        Command::AddMesh { name, positions, faces } => {
+            let mesh = Mesh::from_indexed(positions, faces)?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        Command::Loft { name, sections, closed_profile, cap_ends } => {
+            let mesh = Mesh::loft(sections, *closed_profile, *cap_ends)?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        Command::Sweep { name, path, profile, up, scales, twist, cap_ends } => {
+            let mesh = Mesh::sweep(path, profile, *up, scales, twist, *cap_ends)?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
+        }
+        Command::Bridge { definition, a, b } => {
+            let id = DefinitionId(*definition);
             let mut mesh = document
                 .definition_mesh(id)
                 .ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?
                 .clone();
-            let a: Vec<VertexId> = command.a.into_iter().map(VertexId).collect();
-            let b: Vec<VertexId> = command.b.into_iter().map(VertexId).collect();
+            let a: Vec<VertexId> = a.iter().copied().map(VertexId).collect();
+            let b: Vec<VertexId> = b.iter().copied().map(VertexId).collect();
             let faces = mesh.bridge(&a, &b)?;
             document.set_definition_mesh(id, mesh)?;
             Ok(json!({ "definition": id.0, "faces": faces.len(), "preview": preview(document, id)? }))
         }
-        "mark-seams" => {
-            let command: MarkSeams = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::MarkSeams { definition, edges, edges_of } => {
+            let id = DefinitionId(*definition);
             let mut mesh = document
                 .definition_mesh(id)
                 .ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?
                 .clone();
-            let edges = match (command.edges, command.edges_of) {
-                (Some(pairs), None) => pairs.into_iter().map(|[a, b]| Edge::new(VertexId(a), VertexId(b))).collect::<Vec<_>>(),
-                (None, Some(selection)) => boundary_edges(&mesh, &selection)?,
+            let edges = match (edges, edges_of) {
+                (Some(pairs), None) => {
+                    pairs.iter().map(|[a, b]| Edge::new(VertexId(*a), VertexId(*b))).collect::<Vec<_>>()
+                }
+                (None, Some(selection)) => boundary_edges(&mesh, selection)?,
                 _ => return Err(Error::invalid_input("mark-seams takes either `edges` or `edgesOf`, not both")),
             };
             mesh.mark_seams(&edges)?;
             document.set_definition_mesh(id, mesh)?;
             Ok(json!({ "definition": id.0, "seams": edges.len(), "preview": preview(document, id)? }))
         }
-        "unwrap" => {
-            let command: Unwrap = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::Unwrap { definition, padding, resolution } => {
+            let id = DefinitionId(*definition);
             let mut mesh = document
                 .definition_mesh(id)
                 .ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?
                 .clone();
             let options = UnwrapOptions {
-                padding: command.padding.unwrap_or(4.0),
-                resolution: command.resolution.unwrap_or(1024),
+                padding: padding.unwrap_or(4.0),
+                resolution: resolution.unwrap_or(1024),
             };
             let report = mesh.unwrap(&options)?;
             document.set_definition_mesh(id, mesh)?;
@@ -1315,25 +1555,20 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
                 "preview": preview(document, id)?,
             }))
         }
-        "set-uvs" => {
-            let command: SetUvs = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::SetUvs { definition, samples } => {
+            let id = DefinitionId(*definition);
             let mut mesh = document
                 .definition_mesh(id)
                 .ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?
                 .clone();
-            let samples: Vec<CornerUv> = command
-                .samples
-                .into_iter()
-                .map(|sample| CornerUv { face: FaceId(sample.face), corner: sample.corner, uv: sample.uv })
-                .collect();
+            let samples: Vec<CornerUv> =
+                samples.iter().map(|sample| CornerUv { face: FaceId(sample.face), corner: sample.corner, uv: sample.uv }).collect();
             mesh.set_corner_uvs(&samples)?;
             document.set_definition_mesh(id, mesh)?;
             Ok(json!({ "definition": id.0, "corners": samples.len(), "preview": preview(document, id)? }))
         }
-        "clear-uvs" => {
-            let command: ClearUvs = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::ClearUvs { definition } => {
+            let id = DefinitionId(*definition);
             let mut mesh = document
                 .definition_mesh(id)
                 .ok_or_else(|| Error::invalid_input(format!("no definition {}", id.0)))?
@@ -1342,46 +1577,39 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.set_definition_mesh(id, mesh)?;
             Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
         }
-        "set-weights" => {
-            let command: SetWeights = decode(command)?;
-            let id = DefinitionId(command.definition);
-            document.set_weights(id, command.weights)?;
+        Command::SetWeights { definition, weights } => {
+            let id = DefinitionId(*definition);
+            document.set_weights(id, weights.clone())?;
             Ok(json!({ "definition": id.0, "weighted": document.weights(id).len(), "preview": preview(document, id)? }))
         }
-        "clear-weights" => {
-            let command: ClearWeights = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::ClearWeights { definition } => {
+            let id = DefinitionId(*definition);
             document.clear_weights(id)?;
             Ok(json!({ "definition": id.0, "weighted": 0, "preview": preview(document, id)? }))
         }
-        "paint-weights" => {
-            let command: PaintWeights = decode(command)?;
-            let id = DefinitionId(command.definition);
-            let painted = document.paint_weights(id, command.joint, command.point, command.radius, command.weight)?;
+        Command::PaintWeights { definition, joint, point, radius, weight } => {
+            let id = DefinitionId(*definition);
+            let painted = document.paint_weights(id, *joint, *point, *radius, *weight)?;
             Ok(json!({ "definition": id.0, "painted": painted, "preview": preview(document, id)? }))
         }
-        "morph-add" => {
-            let command: MorphAdd = decode(command)?;
-            let id = DefinitionId(command.definition);
-            let index = document.add_morph(id, command.morph)?;
+        Command::MorphAdd { definition, morph } => {
+            let id = DefinitionId(*definition);
+            let index = document.add_morph(id, morph.clone())?;
             Ok(json!({ "definition": id.0, "index": index, "preview": preview(document, id)? }))
         }
-        "morph-weight" => {
-            let command: MorphWeight = decode(command)?;
-            let id = DefinitionId(command.definition);
-            let weight = document.set_morph_weight(id, &command.name, command.weight)?;
+        Command::MorphWeight { definition, name, weight } => {
+            let id = DefinitionId(*definition);
+            let weight = document.set_morph_weight(id, name, *weight)?;
             Ok(json!({ "definition": id.0, "weight": weight, "preview": preview(document, id)? }))
         }
-        "morph-remove" => {
-            let command: MorphRemove = decode(command)?;
-            let id = DefinitionId(command.definition);
-            let removed = document.remove_morph(id, &command.name)?;
+        Command::MorphRemove { definition, name } => {
+            let id = DefinitionId(*definition);
+            let removed = document.remove_morph(id, name)?;
             Ok(json!({ "definition": id.0, "name": removed.name, "preview": preview(document, id)? }))
         }
-        "modifier-add" => {
-            let command: ModifierAdd = decode(command)?;
-            let id = DefinitionId(command.definition);
-            let index = document.add_modifier(id, command.modifier)?;
+        Command::ModifierAdd { definition, modifier } => {
+            let id = DefinitionId(*definition);
+            let index = document.add_modifier(id, modifier.clone())?;
             Ok(json!({
                 "definition": id.0,
                 "index": index,
@@ -1389,10 +1617,9 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
                 "preview": preview(document, id)?,
             }))
         }
-        "modifier-remove" => {
-            let command: ModifierIndex = decode(command)?;
-            let id = DefinitionId(command.definition);
-            let removed = document.remove_modifier(id, command.index)?;
+        Command::ModifierRemove { definition, index } => {
+            let id = DefinitionId(*definition);
+            let removed = document.remove_modifier(id, *index)?;
             Ok(json!({
                 "definition": id.0,
                 "removed": removed.kind(),
@@ -1400,204 +1627,181 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
                 "preview": preview(document, id)?,
             }))
         }
-        "modifier-update" => {
-            let command: ModifierUpdate = decode(command)?;
-            let id = DefinitionId(command.definition);
-            document.update_modifier(id, command.index, command.modifier)?;
+        Command::ModifierUpdate { definition, index, modifier } => {
+            let id = DefinitionId(*definition);
+            document.update_modifier(id, *index, modifier.clone())?;
             Ok(json!({
                 "definition": id.0,
-                "index": command.index,
+                "index": *index,
                 "modifiers": document.definition(id).map_or(0, |definition| definition.modifiers.len()),
                 "preview": preview(document, id)?,
             }))
         }
-        "modifier-reorder" => {
-            let command: ModifierReorder = decode(command)?;
-            let id = DefinitionId(command.definition);
-            document.reorder_modifier(id, command.from, command.to)?;
+        Command::ModifierReorder { definition, from, to } => {
+            let id = DefinitionId(*definition);
+            document.reorder_modifier(id, *from, *to)?;
             Ok(json!({
                 "definition": id.0,
-                "from": command.from,
-                "to": command.to,
+                "from": *from,
+                "to": *to,
                 "preview": preview(document, id)?,
             }))
         }
-        "modifier-apply" => {
-            let command: ModifierIndex = decode(command)?;
-            let id = DefinitionId(command.definition);
-            document.apply_modifier(id, command.index)?;
+        Command::ModifierApply { definition, index } => {
+            let id = DefinitionId(*definition);
+            document.apply_modifier(id, *index)?;
             Ok(json!({
                 "definition": id.0,
                 "modifiers": document.definition(id).map_or(0, |definition| definition.modifiers.len()),
                 "preview": preview(document, id)?,
             }))
         }
-        "place" => {
-            let command: Place = decode(command)?;
-            let transform = command.transform.affine()?;
-            let id = document.add_object(&command.name, DefinitionId(command.definition), transform)?;
+        Command::Place { name, definition, transform } => {
+            let transform = transform.affine()?;
+            let id = document.add_object(name, DefinitionId(*definition), transform)?;
             Ok(json!({ "object": id.0, "worldBounds": document.object_world_bounds(id) }))
         }
-        "transform-object" => {
-            let command: TransformObject = decode(command)?;
-            let id = ObjectId(command.object);
-            document.set_object_transform(id, command.transform.affine()?)?;
+        Command::TransformObject { object, transform } => {
+            let id = ObjectId(*object);
+            document.set_object_transform(id, transform.affine()?)?;
             Ok(json!({ "object": id.0, "worldBounds": document.object_world_bounds(id) }))
         }
-        "show-object" => {
-            let command: ShowObject = decode(command)?;
-            let id = ObjectId(command.object);
-            document.set_object_visible(id, command.visible)?;
-            Ok(json!({ "object": id.0, "visible": command.visible }))
+        Command::ShowObject { object, visible } => {
+            let id = ObjectId(*object);
+            document.set_object_visible(id, *visible)?;
+            Ok(json!({ "object": id.0, "visible": *visible }))
         }
-        "extrude" => {
-            let command: Extrude = decode(command)?;
-            let (mesh, face) = face_of(document, command.definition, command.point, command.tolerance)?;
-            let edited = mesh.extrude_faces(&[face], command.distance)?;
-            let id = DefinitionId(command.definition);
+        Command::Extrude { definition, point, distance, tolerance } => {
+            let (mesh, face) = face_of(document, *definition, *point, *tolerance)?;
+            let edited = mesh.extrude_faces(&[face], *distance)?;
+            let id = DefinitionId(*definition);
             document.set_definition_mesh(id, edited)?;
             Ok(json!({ "definition": id.0, "face": face.0, "preview": preview(document, id)? }))
         }
-        "inset" => {
-            let command: Inset = decode(command)?;
-            let (mesh, face) = face_of(document, command.definition, command.point, command.tolerance)?;
-            let edited = mesh.inset_face(face, command.amount)?;
-            let id = DefinitionId(command.definition);
+        Command::Inset { definition, point, amount, tolerance } => {
+            let (mesh, face) = face_of(document, *definition, *point, *tolerance)?;
+            let edited = mesh.inset_face(face, *amount)?;
+            let id = DefinitionId(*definition);
             document.set_definition_mesh(id, edited)?;
             Ok(json!({ "definition": id.0, "face": face.0, "preview": preview(document, id)? }))
         }
-        "mirror" => {
-            let command: Mirror = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::Mirror { definition, axis, tolerance } => {
+            let id = DefinitionId(*definition);
             let mesh = mesh_of(document, id)?.clone();
-            let mirrored = mesh.mirror(command.axis, command.tolerance.unwrap_or(DEFAULT_TOLERANCE))?;
+            let mirrored = mesh.mirror(*axis, tolerance.unwrap_or(DEFAULT_TOLERANCE))?;
             document.set_definition_mesh(id, mirrored)?;
             Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
         }
-        "weld" => {
-            let command: Weld = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::Weld { definition, tolerance } => {
+            let id = DefinitionId(*definition);
             let mesh = mesh_of(document, id)?.clone();
-            let welded = mesh.weld(command.tolerance);
+            let welded = mesh.weld(*tolerance);
             document.set_definition_mesh(id, welded)?;
             Ok(json!({ "definition": id.0, "preview": preview(document, id)? }))
         }
-        "add-material" => {
-            let command: AddMaterial = decode(command)?;
-            let slot = document.add_material(&command.name, &command.color)?;
-            Ok(json!({ "slot": slot, "name": command.name, "color": command.color }))
+        Command::AddMaterial { name, color } => {
+            let slot = document.add_material(name, color)?;
+            Ok(json!({ "slot": slot, "name": name, "color": color }))
         }
-        "skeleton-set" => {
-            let command: SkeletonSet = decode(command)?;
-            document.set_skeleton(&command.joints)?;
+        Command::SkeletonSet { joints } => {
+            document.set_skeleton(joints)?;
             let joints = document.skeleton().map_or(0, media_skeletal_animation::Skeleton::len);
             Ok(json!({ "joints": joints, "records": document.skeleton_records() }))
         }
-        "skeleton-clear" => {
+        Command::SkeletonClear => {
             document.clear_skeleton()?;
             Ok(json!({ "joints": 0 }))
         }
-        "texture-add" => {
-            let command: TextureAdd = decode(command)?;
-            let bytes = media_mesh::base64::decode(&command.data)
-                .map_err(|error| Error::invalid_input(format!("texture `{}`: {error}", command.name)))?;
-            let media_type = command.media_type.unwrap_or_else(|| "image/png".to_owned());
-            let index = document.add_texture(&command.name, &media_type, bytes)?;
+        Command::TextureAdd { name, media_type, data } => {
+            let bytes = media_mesh::base64::decode(data)
+                .map_err(|error| Error::invalid_input(format!("texture `{name}`: {error}")))?;
+            let media_type = media_type.clone().unwrap_or_else(|| "image/png".to_owned());
+            let index = document.add_texture(name, &media_type, bytes)?;
             Ok(json!({
                 "texture": index,
-                "name": command.name,
+                "name": name,
                 "bytes": document.textures().get(index as usize).map_or(0, |texture| texture.bytes.len()),
             }))
         }
-        "texture-assign" => {
-            let command: TextureAssign = decode(command)?;
-            document.assign_texture_usage(command.slot, command.texture, command.usage.into())?;
-            Ok(json!({ "slot": command.slot, "texture": command.texture, "usage": command.usage.as_str() }))
+        Command::TextureAssign { slot, texture, usage } => {
+            document.assign_texture_usage(*slot, *texture, *usage)?;
+            Ok(json!({ "slot": *slot, "texture": *texture, "usage": usage_name(*usage) }))
         }
-        "clip-add" => {
-            let command: ClipAdd = decode(command)?;
-            let name = command.clip.name.clone();
-            document.add_clip(command.clip)?;
+        Command::ClipAdd { clip } => {
+            let name = clip.name.clone();
+            document.add_clip(clip.clone())?;
             Ok(json!({ "name": name, "clips": document.clips().len() }))
         }
-        "clip-remove" => {
-            let command: ClipRemove = decode(command)?;
-            document.remove_clip(&command.name)?;
-            Ok(json!({ "removed": command.name, "clips": document.clips().len() }))
+        Command::ClipRemove { name } => {
+            document.remove_clip(name)?;
+            Ok(json!({ "removed": name, "clips": document.clips().len() }))
         }
-        "override-material" => {
-            let command: OverrideMaterial = decode(command)?;
-            let id = ObjectId(command.object);
-            let material = document.set_material_override(id, command.slot, command.material)?;
-            Ok(json!({ "object": id.0, "slot": command.slot, "material": material }))
+        Command::OverrideMaterial { object, slot, material } => {
+            let id = ObjectId(*object);
+            let material = document.set_material_override(id, *slot, *material)?;
+            Ok(json!({ "object": id.0, "slot": *slot, "material": material }))
         }
-        "assign-material" => {
-            let command: AssignMaterial = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::AssignMaterial { definition, point, by, slot, tolerance } => {
+            let id = DefinitionId(*definition);
             let mesh = mesh_of(document, id)?;
-            let faces: Vec<FaceId> = match (&command.point, &command.by) {
-                (Some(point), None) => vec![face_of(document, command.definition, *point, command.tolerance)?.1],
+            let faces: Vec<FaceId> = match (point, by) {
+                (Some(point), None) => vec![face_of(document, *definition, *point, *tolerance)?.1],
                 (None, Some(by)) => mesh.select_faces(by)?,
                 _ => return Err(Error::invalid_input("assign-material takes either `point` or `by`, not both")),
             };
             let mut edited = mesh.clone();
             for face in &faces {
-                edited.set_material(*face, command.slot)?;
+                edited.set_material(*face, *slot)?;
             }
             document.set_definition_mesh(id, edited)?;
             let ids: Vec<u32> = faces.iter().map(|face| face.0).collect();
-            Ok(json!({ "definition": id.0, "face": ids.first(), "faces": ids, "slot": command.slot }))
+            Ok(json!({ "definition": id.0, "face": ids.first(), "faces": ids, "slot": *slot }))
         }
-        "select-faces" => {
-            let command: SelectFaces = decode(command)?;
-            let mesh = mesh_of(document, DefinitionId(command.definition))?;
-            let faces = mesh.select_faces(&command.by)?;
-            Ok(json!({ "definition": command.definition, "faces": faces.iter().map(|face| face.0).collect::<Vec<_>>() }))
+        Command::SelectFaces { definition, by } => {
+            let mesh = mesh_of(document, DefinitionId(*definition))?;
+            let faces = mesh.select_faces(by)?;
+            Ok(json!({ "definition": *definition, "faces": faces.iter().map(|face| face.0).collect::<Vec<_>>() }))
         }
-        "group-faces" => {
-            let command: GroupFaces = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::GroupFaces { definition, name, by } => {
+            let id = DefinitionId(*definition);
             let mesh = mesh_of(document, id)?;
-            let faces = mesh.select_faces(&command.by)?;
+            let faces = mesh.select_faces(by)?;
             let mut edited = mesh.clone();
-            edited.set_face_group(&command.name, &faces)?;
+            edited.set_face_group(name, &faces)?;
             document.set_definition_mesh(id, edited)?;
             Ok(json!({
                 "definition": id.0,
-                "name": command.name,
+                "name": name,
                 "faces": faces.iter().map(|face| face.0).collect::<Vec<_>>(),
                 "preview": preview(document, id)?,
             }))
         }
-        "ungroup-faces" => {
-            let command: UngroupFaces = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::UngroupFaces { definition, name } => {
+            let id = DefinitionId(*definition);
             let mesh = mesh_of(document, id)?;
             let mut edited = mesh.clone();
-            let removed = edited.remove_face_group(&command.name);
+            let removed = edited.remove_face_group(name);
             document.set_definition_mesh(id, edited)?;
-            Ok(json!({ "definition": id.0, "name": command.name, "removed": removed }))
+            Ok(json!({ "definition": id.0, "name": name, "removed": removed }))
         }
-        "world-point" => {
-            let command: WorldPoint = decode(command)?;
-            let id = ObjectId(command.object);
+        Command::WorldPoint { object, point } => {
+            let id = ObjectId(*object);
             let point = document
-                .object_world_point(id, command.point)
+                .object_world_point(id, *point)
                 .ok_or_else(|| Error::invalid_input(format!("no object {}", id.0)))?;
             Ok(json!({ "object": id.0, "point": point }))
         }
-        "move-vertices" => {
-            let command: MoveVertices = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::MoveVertices { definition, vertices, delta, moves } => {
+            let id = DefinitionId(*definition);
             let mesh = mesh_of(document, id)?.clone();
             // Either one shared delta for the listed vertices or a per-vertex
             // stroke list; giving both or neither is refused.
-            let moves: Vec<(VertexId, Vec3)> = match (&command.delta, &command.moves) {
+            let moves: Vec<(VertexId, Vec3)> = match (delta, moves) {
                 (Some(delta), None) => {
                     if !delta.iter().all(|value| value.is_finite()) {
                         return Err(Error::invalid_input("move-vertices: the delta is not a finite vector"));
                     }
-                    command.vertices.iter().map(|vertex| (VertexId(*vertex), *delta)).collect()
+                    vertices.iter().map(|vertex| (VertexId(*vertex), *delta)).collect()
                 }
                 (None, Some(moves)) => {
                     if moves.iter().any(|entry| !entry.delta.iter().all(|value| value.is_finite())) {
@@ -1620,35 +1824,32 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.set_definition_mesh(id, mesh)?;
             Ok(json!({ "definition": id.0, "moved": moves.len(), "preview": preview(document, id)? }))
         }
-        "smooth-vertices" => {
-            let command: SmoothVertices = decode(command)?;
-            let id = DefinitionId(command.definition);
-            let strength = command.strength.unwrap_or(0.5);
-            let iterations = command.iterations.unwrap_or(1);
+        Command::SmoothVertices { definition, vertices, iterations, strength } => {
+            let id = DefinitionId(*definition);
+            let strength = strength.unwrap_or(0.5);
+            let iterations = iterations.unwrap_or(1);
             let mut mesh = mesh_of(document, id)?.clone();
-            let selected: BTreeSet<u32> = command.vertices.iter().copied().collect();
+            let selected: BTreeSet<u32> = vertices.iter().copied().collect();
             let ids: Vec<VertexId> = selected.iter().copied().map(VertexId).collect();
             mesh.smooth_vertices(&ids, strength, iterations)?;
             document.set_definition_mesh(id, mesh)?;
             Ok(json!({ "definition": id.0, "smoothed": selected.len(), "iterations": iterations, "preview": preview(document, id)? }))
         }
-        "delete-vertices" => {
-            let command: DeleteVertices = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::DeleteVertices { definition, vertices } => {
+            let id = DefinitionId(*definition);
             let mut mesh = mesh_of(document, id)?.clone();
-            for vertex in &command.vertices {
+            for vertex in vertices {
                 mesh.remove_vertex(VertexId(*vertex))?;
             }
             // A topology change that drops a vertex still referenced by a
             // binding or a shape key is refused whole by the definition check.
             document.set_definition_mesh(id, mesh)?;
-            Ok(json!({ "definition": id.0, "deleted": command.vertices.len(), "preview": preview(document, id)? }))
+            Ok(json!({ "definition": id.0, "deleted": vertices.len(), "preview": preview(document, id)? }))
         }
-        "bevel" => {
-            let command: Bevel = decode(command)?;
-            let id = DefinitionId(command.definition);
+        Command::Bevel { definition, width, segments, edges, edges_of } => {
+            let id = DefinitionId(*definition);
             let mesh = mesh_of(document, id)?.clone();
-            let edges = match (&command.edges, &command.edges_of) {
+            let edges = match (edges, edges_of) {
                 (Some(pairs), None) => {
                     let mut edges = Vec::with_capacity(pairs.len());
                     for [a, b] in pairs {
@@ -1672,11 +1873,19 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
                 (None, None) => return Err(Error::invalid_input("bevel needs `edges` or `edgesOf`")),
             };
             let count = edges.len();
-            let beveled = mesh.bevel_edges(&edges, command.width, command.segments)?;
+            let beveled = mesh.bevel_edges(&edges, *width, *segments)?;
             document.set_definition_mesh(id, beveled)?;
             Ok(json!({ "definition": id.0, "edges": count, "preview": preview(document, id)? }))
         }
-        _ => Err(Error::invalid_input(format!("unknown command kind `{kind}`"))),
+    }
+}
+
+/// Canonical wire name of one texture map.
+fn usage_name(usage: media_mesh::TextureUsage) -> &'static str {
+    match usage {
+        media_mesh::TextureUsage::Base => "base",
+        media_mesh::TextureUsage::Normal => "normal",
+        media_mesh::TextureUsage::MetallicRoughness => "metallic-roughness",
     }
 }
 
@@ -1889,7 +2098,7 @@ pub fn compose_rigid(input: &str) -> Result<String, Error> {
 ///
 /// The pivot form is the one the authoring contract states:
 /// `T(translation) · T(pivot) · R · S · T(−pivot)`.
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Trs {
     /// Translation in millimetres.
@@ -2036,12 +2245,12 @@ struct Unwrap {
 #[serde(rename_all = "camelCase")]
 struct SetUvs {
     definition: u32,
-    samples: Vec<UvSample>,
+    samples: Vec<WireUvSample>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UvSample {
+struct WireUvSample {
     face: u32,
     corner: u32,
     uv: [f32; 2],
@@ -2257,16 +2466,6 @@ enum TextureUsageName {
     MetallicRoughness,
 }
 
-impl TextureUsageName {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Base => "base",
-            Self::Normal => "normal",
-            Self::MetallicRoughness => "metallic-roughness",
-        }
-    }
-}
-
 impl From<TextureUsageName> for media_mesh::TextureUsage {
     fn from(name: TextureUsageName) -> Self {
         match name {
@@ -2379,7 +2578,7 @@ struct WorldPoint {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct VertexMove {
+struct WireVertexMove {
     vertex: u32,
     delta: Vec3,
 }
@@ -2394,7 +2593,7 @@ struct MoveVertices {
     #[serde(default)]
     delta: Option<Vec3>,
     #[serde(default)]
-    moves: Option<Vec<VertexMove>>,
+    moves: Option<Vec<WireVertexMove>>,
 }
 
 #[derive(Deserialize)]

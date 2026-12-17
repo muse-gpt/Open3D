@@ -26,6 +26,11 @@ pub mod clip {
     pub use open3d_types::clip::*;
 }
 
+pub mod command {
+    //! Typed authoring commands and their helper records.
+    pub use open3d_types::command::*;
+}
+
 pub mod contract {
     //! Frozen authoring contract and the one host-readable failure spelling.
     pub use open3d_types::contract::*;

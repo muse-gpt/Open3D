@@ -14,6 +14,7 @@
 pub mod change;
 pub mod check;
 pub mod clip;
+pub mod command;
 pub mod contract;
 pub mod doc;
 pub mod review;
