@@ -265,7 +265,9 @@ export type Command =
           /** The boundary edges of a face region, so a rim needs no id list. */
           readonly edgesOf?: FaceSelection;
       }
-    | { readonly kind: 'world-point'; readonly object: number; readonly point: Vec3 };
+    | { readonly kind: 'world-point'; readonly object: number; readonly point: Vec3 }
+    | { readonly kind: 'move-vertices'; readonly definition: number; readonly vertices: readonly number[]; readonly delta: Vec3 }
+    | { readonly kind: 'delete-vertices'; readonly definition: number; readonly vertices: readonly number[] };
 
 /** A definition was created or edited. */
 export interface DefinitionResult {
