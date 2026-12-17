@@ -400,6 +400,13 @@ export type Command =
     | { readonly kind: 'weld'; readonly definition: number; readonly tolerance: number }
     | { readonly kind: 'add-material'; readonly name: string; readonly color: string }
     | {
+          readonly kind: 'material-update';
+          /** Existing material slot index. */
+          readonly slot: number;
+          /** New base colour. */
+          readonly color: string;
+      }
+    | {
           readonly kind: 'skeleton-set';
           /** Joint records in numbered order; parents are named, not numbered. */
           readonly joints: readonly JointDeclaration[];
@@ -635,9 +642,9 @@ export interface ObjectResult {
     readonly visible?: boolean;
 }
 
-/** A material slot was created or assigned to a face. */
+/** A material slot was created, recoloured or assigned to a face. */
 export interface MaterialResult {
-    readonly kind: 'add-material' | 'assign-material';
+    readonly kind: 'add-material' | 'material-update' | 'assign-material';
     readonly slot: number;
     readonly name?: string;
     readonly color?: string;
@@ -1659,6 +1666,7 @@ export interface CommandResultMap {
     'mirror': DefinitionResult;
     'weld': DefinitionResult;
     'add-material': MaterialResult;
+    'material-update': MaterialResult;
     'skeleton-set': SkeletonResult;
     'skeleton-clear': SkeletonResult;
     'texture-add': TextureResult;

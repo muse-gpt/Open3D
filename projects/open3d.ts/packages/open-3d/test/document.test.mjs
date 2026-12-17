@@ -1584,6 +1584,199 @@ test('a root model instance rebuilds with new parameters while keeping its path'
     assert.throws(() => nested.reconfigureModel('hero/arm', Box, { width: 30 }), /nested/);
 });
 
+test('a transaction groups several edits into one undo step and rolls back on failure', () => {
+    const project = Project.create();
+    project.transaction(() => {
+        project.edit([{ kind: 'add-boxy', name: 'a', size: [10, 10, 10] }]);
+        project.edit([{ kind: 'add-boxy', name: 'b', size: [10, 10, 10] }]);
+    });
+    assert.equal(project.current().summary().counts.definitions, 2);
+    assert.equal(project.canUndo, true);
+    project.undo();
+    assert.equal(project.current().summary().counts.definitions, 0);
+    assert.equal(project.canUndo, false);
+    const revision = project.revision;
+    assert.throws(
+        () =>
+            project.transaction(() => {
+                project.edit([{ kind: 'add-boxy', name: 'c', size: [10, 10, 10] }]);
+                throw new Error('boom');
+            }),
+        /boom/,
+    );
+    assert.equal(project.revision, revision);
+    assert.equal(project.current().summary().counts.definitions, 0);
+    assert.equal(project.canUndo, false);
+});
+
+test('a preserved rebuild carries weights, clips, face materials and overrides by part name', () => {
+    const project = Project.create();
+    project.model.place(AnimeSoftHead, { key: 'head', params: { faceWidth: 1 } });
+    const original = project.current().summary();
+    const defId = (name) => {
+        const preview = original.previews.find((entry) => entry.name === name);
+        assert.ok(preview, `definition ${name}`);
+        return preview.definition;
+    };
+    const objectId = (name) => {
+        const object = original.objects.find((entry) => entry.name === name);
+        assert.ok(object, `object ${name}`);
+        return object.id;
+    };
+    const faceDefinition = defId('head/face');
+    const lidDefinition = defId('head/eyelid.L');
+    const faceVertices = project.current().vertices(faceDefinition);
+    const lidVertices = project.current().vertices(lidDefinition);
+    const skeleton = [{ name: 'root', head: [0, 0, 0], tail: [0, -10, 0], up: [0, 0, 1] }];
+    const material = project.edit([{ kind: 'add-material', name: 'skin', color: '#f2d7c8' }]).results[0].slot;
+    const fullBounds = { kind: 'bounds', min: [-500, -500, -500], max: [500, 500, 500] };
+    project.edit([
+        { kind: 'skeleton-set', joints: skeleton },
+        {
+            kind: 'set-weights',
+            definition: faceDefinition,
+            weights: faceVertices.map((vertex) => ({ vertex: vertex.id, influences: [{ joint: 0, weight: 1 }] })),
+        },
+        {
+            kind: 'set-weights',
+            definition: lidDefinition,
+            weights: lidVertices.map((vertex) => ({ vertex: vertex.id, influences: [{ joint: 0, weight: 1 }] })),
+        },
+        { kind: 'assign-material', definition: faceDefinition, by: fullBounds, slot: material },
+        { kind: 'override-material', object: objectId('head/face'), slot: 0, material },
+        { kind: 'show-object', object: objectId('head/ear.L'), visible: false },
+        { kind: 'morph-weight', definition: lidDefinition, name: 'blink', weight: 0.25 },
+        {
+            kind: 'clip-add',
+            clip: {
+                name: 'blink',
+                length: 10,
+                morphs: [{ definition: lidDefinition, morph: 'blink', keys: [{ at: 0, weight: 0 }, { at: 5, weight: 1 }, { at: 10, weight: 0 }] }],
+            },
+        },
+        {
+            kind: 'clip-add',
+            clip: { name: 'bob', length: 10, objects: [{ object: 'head/face', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 5, offset: [0, 0, 4] }] }] },
+        },
+    ]);
+    const widthBefore = project.current().summary().previews.find((entry) => entry.name === 'head/face').bounds.max[0];
+    const rebuilt = project.model.reconfigure('head', { params: { faceWidth: 1.12, eyeCornerTilt: 6 }, preserve: true });
+    assert.equal(rebuilt.definitionKey, 'heads/anime-soft');
+    assert.equal(rebuilt.params.faceWidth, 1.12);
+    const state = JSON.parse(project.current().text);
+    const freshName = (id) => state.definitions.find((entry) => entry.id === id)?.name;
+    const faceAfter = state.definitions.find((entry) => freshName(entry.id) === 'head/face');
+    const lidAfter = state.definitions.find((entry) => freshName(entry.id) === 'head/eyelid.L');
+    assert.ok(rebuilt.definitions.includes(faceAfter.id) && rebuilt.definitions.includes(lidAfter.id), 'the new definitions belong to the instance');
+    assert.notEqual(faceAfter.id, faceDefinition, 'geometry definitions were rebuilt');
+    assert.equal(faceAfter.weights.length, faceVertices.length, 'skin weights follow the rebuilt part');
+    assert.ok(faceAfter.mesh.faces.every((face) => face.material === material), 'face materials follow the part');
+    assert.equal(lidAfter.morphs.find((morph) => morph.name === 'blink').weight, 0.25, 'morph weights follow the part');
+    const faceObject = state.objects.find((entry) => entry.name === 'head/face');
+    assert.equal(faceObject.material_overrides['0'], material, 'placement material overrides follow');
+    assert.equal(state.objects.find((entry) => entry.name === 'head/ear.L').visible, false, 'hidden placements stay hidden');
+    const blink = state.clips.find((entry) => entry.name === 'blink');
+    assert.equal(blink.morphs[0].definition, lidAfter.id, 'clip morph tracks point at the rebuilt definition');
+    assert.ok(state.clips.some((entry) => entry.name === 'bob'), 'clip placement tracks survive');
+    const evaluated = project.current().evaluate({ clip: { name: 'blink', frame: 5 } });
+    assert.ok(evaluated.morphs.some((entry) => entry.morph === 'blink' && entry.weight > 0.99), 'the remapped clip still drives the blink');
+    assert.ok(project.current().check().ok, 'the preserved character stays healthy');
+    const widthAfter = project.current().summary().previews.find((entry) => entry.name === 'head/face').bounds.max[0];
+    assert.ok(widthAfter > widthBefore + 2, 'the new face width reached the rebuilt geometry');
+    project.undo();
+    const restored = project.current().summary();
+    assert.equal(restored.previews.find((entry) => entry.name === 'head/face').definition, faceDefinition, 'one undo restores the old definition ids');
+    assert.ok(restored.clips.includes('blink') && restored.clips.includes('bob'));
+    assert.equal(restored.objects.find((entry) => entry.name === 'head/ear.L').visible, false);
+    project.redo();
+    assert.ok(Math.abs(project.inspectModel('head').params.faceWidth - 1.12) < 1e-4, 'redo brings the rebuilt head back');
+    project.model.reconfigure('head', { params: { irisColor: '#d04040' }, preserve: true });
+    const recolored = JSON.parse(project.current().text);
+    assert.equal(recolored.materials.filter((entry) => entry.name === 'head/iris-gray').length, 1, 'rebuilding reuses model materials');
+    assert.ok(recolored.materials.some((entry) => entry.name === 'head/iris-gray' && entry.color === '#d04040'), 'a colour parameter updates the reused slot');
+    project.undo();
+    assert.equal(project.inspectModel('head').params.irisColor, '#666773', 'undo restores the previous material parameter');
+    const strictRevision = project.revision;
+    assert.throws(() => project.model.reconfigure('head', { params: { faceWidth: 1.05 } }), /driven by clip/);
+    assert.equal(project.revision, strictRevision);
+});
+
+test('a part instance swaps definitions while carrying bindings and stays one undo step', () => {
+    const Part = (key, build) =>
+        defineModel({
+            key,
+            params: { length: param.length({ default: 20, min: 1, max: 100 }) },
+            build(m, p) {
+                build(m, p);
+                m.edit([{ kind: 'place', name: 'shell', definition: 0 }]);
+            },
+        });
+    const Long = Part('test/part-long', (m) => m.edit([{ kind: 'add-boxy', name: 'shell', size: [20, 10, 10] }]));
+    const Short = Part('test/part-short', (m, p) => m.edit([{ kind: 'add-boxy', name: 'shell', size: [p.length, 10, 10] }]));
+    const Other = defineModel({
+        key: 'test/part-other',
+        build(m) {
+            m.edit([
+                { kind: 'add-boxy', name: 'block', size: [8, 8, 8] },
+                { kind: 'place', name: 'block', definition: 0 },
+            ]);
+        },
+    });
+    const project = Project.create();
+    project.placeModel(Long, { key: 'part' });
+    const siblingCommit = project.edit([{ kind: 'add-boxy', name: 'sibling', size: [30, 30, 30] }]);
+    const siblingDefinition = siblingCommit.results[0].definition;
+    project.edit([{ kind: 'place', name: 'sibling', definition: siblingDefinition, transform: { translation: [100, 0, 0] } }]);
+    const siblingObject = project.current().summary().objects.find((entry) => entry.name === 'sibling').id;
+    const summary = project.current().summary();
+    const shellDefinition = summary.previews.find((entry) => entry.name === 'part/shell').definition;
+    const material = project.edit([{ kind: 'add-material', name: 'red', color: '#cc3333' }]).results[0].slot;
+    project.edit([
+        { kind: 'skeleton-set', joints: [{ name: 'root', head: [0, 0, 0], tail: [0, -10, 0], up: [0, 0, 1] }] },
+        {
+            kind: 'set-weights',
+            definition: shellDefinition,
+            weights: project.current().vertices(shellDefinition).map((vertex) => ({ vertex: vertex.id, influences: [{ joint: 0, weight: 1 }] })),
+        },
+        { kind: 'assign-material', definition: shellDefinition, by: { kind: 'bounds', min: [-50, -50, -50], max: [50, 50, 50] }, slot: material },
+        { kind: 'override-material', object: summary.objects.find((entry) => entry.name === 'part/shell').id, slot: 0, material },
+        { kind: 'clip-add', clip: { name: 'slide', length: 8, objects: [{ object: 'part/shell', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 4, offset: [0, 6, 0] }] }] } },
+    ]);
+    const beforeRevision = project.revision;
+    const swapped = project.replaceModel('part', Short, { params: { length: 40 }, preserve: true });
+    assert.equal(swapped.path, 'part');
+    assert.equal(swapped.key, 'part');
+    assert.equal(swapped.definitionKey, 'test/part-short');
+    assert.equal(swapped.params.length, 40);
+    const after = JSON.parse(project.current().text);
+    const shell = after.definitions.find((entry) => entry.name === 'part/shell');
+    assert.ok(swapped.definitions.includes(shell.id));
+    assert.equal(shell.weights.length, 8, 'weights carry to the swapped definition');
+    assert.ok(shell.mesh.faces.every((face) => face.material === material), 'face material follows the swap');
+    const shellObject = after.objects.find((entry) => entry.name === 'part/shell');
+    assert.equal(shellObject.material_overrides['0'], material);
+    assert.ok(after.clips.some((entry) => entry.name === 'slide'), 'the clip survives the part swap');
+    assert.equal(project.current().summary().objects.find((entry) => entry.name === 'sibling').id, siblingObject, 'siblings keep their ids and transform');
+    assert.ok(project.current().summary().objects.find((entry) => entry.name === 'part/shell').worldBounds.max[0] === 20, 'the swapped part uses its own width');
+    assert.equal(project.inspectModel('part').definitionKey, 'test/part-short');
+    assert.equal(after.models.find((entry) => entry.path === 'part').definitionKey, 'test/part-short');
+    project.undo();
+    assert.equal(project.inspectModel('part').definitionKey, 'test/part-long');
+    assert.equal(project.current().summary().objects.find((entry) => entry.name === 'part/shell').worldBounds.max[0], 10, 'one undo restores the long part');
+    project.redo();
+    assert.equal(project.current().summary().objects.find((entry) => entry.name === 'part/shell').worldBounds.max[0], 20);
+    // A rebuilt part without matching names fails before leaving partial damage.
+    const revision = project.revision;
+    const text = project.current().text;
+    assert.throws(() => project.replaceModel('part', Other, { preserve: true }), /no part with that name/);
+    assert.equal(project.revision, revision);
+    assert.equal(project.current().text, text);
+    // Strict mode still refuses while a clip drives the old placement.
+    assert.throws(() => project.replaceModel('part', Long, { params: { length: 24 } }), /driven by clip `slide`/);
+    assert.equal(project.revision, revision);
+    assert.ok(project.revision > beforeRevision);
+});
+
 test('placements and definitions can be removed once nothing references them', () => {
     const document = crate().edit([{ kind: 'clip-add', clip: { name: 'hop', length: 6, objects: [{ object: 'crate-a', keys: [{ at: 0, offset: [0, 10, 0] }] }] } }]).document;
     assert.throws(() => document.edit([{ kind: 'remove-object', object: 0 }]), /driven by clip `hop`/);
