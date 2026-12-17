@@ -31,10 +31,12 @@ export interface ContractSurface {
 
 /** The object `docApply` answers on both bindings. */
 export interface ApplyEnvelope {
-    /** The applied document, in its persisted shape. */
-    document: unknown;
+    /** Canonical JSON text of the document after the batch. */
+    document: string;
     /** One answer per command, in command order. */
     results: Record<string, unknown>[];
+    /** Revision the new document was saved at. */
+    revision: number;
     /** The change set the batch produced. */
     changes: unknown;
 }
@@ -77,7 +79,7 @@ export interface NativeBinding {
     /** Canonical JSON text of a fresh document. */
     docNew(): string;
     /** Applies a batch; answers `{ document, results, revision, changes }` as an object. */
-    docApply(document: string, commands: string, request?: string): ApplyEnvelope;
+    docApply(document: string, commands: readonly unknown[], request?: { base?: number }): ApplyEnvelope;
     /** Reports what changed between two document revisions as JSON text. */
     docDiff(before: string, after: string): unknown;
     /** Gives restored content a newer revision; the request is `{ revision }`. */

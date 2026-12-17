@@ -27,7 +27,7 @@ use std::collections::HashMap;
 
 
 use open3d::{Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
-use wae_napi::{Bytes, CallContext, JsValue, Nullable, Result, function, json_text_to_js, object, register_module};
+use wae_napi::{Bytes, Nullable, Result, function, object, register_module};
 
 /// Library version used by `@wae/open-3d`.
 #[function]
@@ -138,21 +138,44 @@ fn doc_new() -> Result<String> {
     doc::new_document().map_err(native_error)
 }
 
+/// Optional request parameters for one command batch.
+#[object(deny_unknown_fields)]
+struct ApplyRequest {
+    /// Revision the caller believes it is editing.
+    base: Option<u32>,
+}
+
+/// Answer of one accepted command batch.
+#[object]
+struct ApplyAnswer {
+    /// Canonical JSON text of the document after the batch.
+    document: String,
+    /// One answer per command, in command order.
+    results: Vec<doc::CommandValue>,
+    /// Revision the new document was saved at.
+    revision: u32,
+    /// Everything the batch changed relative to the input document.
+    changes: ChangeSetDto,
+}
+
 /// Applies a batch of modelling commands and answers `{ document, results, revision, changes }`.
 ///
 /// The batch is atomic: a failing command returns an error and no document, so
-/// a host never receives a half-applied edit. An optional third argument
-/// `{ "base": revision }` declares the revision the caller is editing; a
+/// a host never receives a half-applied edit. Commands travel as decoded
+/// JavaScript values rather than embedded JSON text, and the answer keeps the
+/// new document as canonical text. An optional third argument
+/// `{ base: revision }` declares the revision the caller is editing; a
 /// mismatch is refused as `stale_revision`. The answer is a JavaScript object,
 /// which is the same shape the browser module answers.
 #[function(js_name = "docApply")]
-fn doc_apply(ctx: CallContext, document: String, commands: String, request: Option<String>) -> Result<JsValue> {
-    let base = match request.as_deref() {
-        Some(text) => doc::decode_base(text).map_err(native_error)?,
-        None => None,
-    };
-    let text = doc::apply(&document, &commands, base).map_err(native_error)?;
-    json_text_to_js(ctx.env(), &text)
+fn doc_apply(document: String, commands: Vec<doc::CommandValue>, request: Option<ApplyRequest>) -> Result<ApplyAnswer> {
+    let result = doc::apply_typed(&document, &commands, request.and_then(|request| request.base)).map_err(native_error)?;
+    Ok(ApplyAnswer {
+        document: result.document,
+        results: result.results,
+        revision: result.revision,
+        changes: change_set_dto(result.changes),
+    })
 }
 
 /// Reports what changed between two document revisions.

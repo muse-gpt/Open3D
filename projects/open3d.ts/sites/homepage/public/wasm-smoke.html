@@ -11,13 +11,13 @@ try {
     lines.version = wasm.version();
     lines.rev = wasm.build().sourceRev;
     const document = wasm.docNew();
-    const applied = wasm.docApply(document, JSON.stringify([
+    const applied = wasm.docApply(document, [
         { kind: "add-boxy", name: "crate", size: [100, 100, 100] },
         { kind: "place", name: "crate", definition: 0 },
         { kind: "add-material", name: "brass", color: "#c8a24a" },
-    ]));
+    ]);
     lines.revision = applied.revision;
-    const documentText = JSON.stringify(applied.document);
+    const documentText = applied.document;
     lines.docLen = documentText.length;
     const summary = wasm.docSummary(documentText);
     lines.objects = summary.counts.objects;
