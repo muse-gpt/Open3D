@@ -1,5 +1,5 @@
 import { composeQuaternions, quaternionFromAxisAngle } from '../document.js';
-import type { Command, GaussianField, ProfileRow, ShapeFieldMask, Vec3 as V3 } from '../document.js';
+import type { Command, GaussianField, ProfileRow, ShapeFieldMask, Trs, Vec3 as V3 } from '../document.js';
 import { defineModel, param, type ModelPort } from '../model.js';
 
 /** Local depth used for the surface fields and a wide z sigma so the face reads as 2D falloff. */
@@ -65,6 +65,11 @@ export default defineModel({
         chinLength: param.scalar({ default: 1, min: 0.7, max: 1.5 }),
         eyeSize: param.scalar({ default: 1, min: 0.75, max: 1.3 }),
         hairLength: param.scalar({ default: 1, min: 0.45, max: 1.6 }),
+        eyeSpacing: param.scalar({ default: 1, min: 0.85, max: 1.2, note: 'multiplier on eye distance from the midline' }),
+        eyeCornerTilt: param.scalar({ default: 0, min: -12, max: 12, unit: 'deg', note: 'positive lifts the outer eye corners' }),
+        browHeight: param.scalar({ default: 0, min: -8, max: 8, unit: 'mm' }),
+        mouthCorner: param.scalar({ default: 1, min: 0.65, max: 1.35, note: 'multiplier on the smile corner lift' }),
+        irisColor: param.color({ default: '#666773' }),
         include: param.scalar({ default: 1, min: 0, max: 1, note: '1 keeps neck and shoulders, 0 builds the head alone' }),
     },
     build(m, values) {
@@ -72,6 +77,11 @@ export default defineModel({
         const chin = values.chinLength;
         const eyeScale = values.eyeSize;
         const hairLength = values.hairLength;
+        const eyeSpacing = values.eyeSpacing;
+        const eyeCornerTilt = values.eyeCornerTilt;
+        const browHeight = values.browHeight;
+        const mouthCorner = values.mouthCorner;
+        const irisColor = values.irisColor;
         const withBust = values.include >= 0.5;
 
         // --- face surface ---------------------------------------------------
@@ -100,12 +110,12 @@ export default defineModel({
             orient: true,
         };
 
-        const eyeX = 34.5 * fw;
+        const eyeX = 34.5 * fw * eyeSpacing;
         const eyeY = 6;
         const faceFields: GaussianField[] = [
             // Eye sockets and brow shelf.
             faceField([eyeX, eyeY, FACE_Z], [26, 19, FACE_DEPTH_SIGMA], [0, 0, -11.5], { mask: FRONT_FACE, symmetry: 'mirror-x' }),
-            faceField([eyeX * 0.92, 41, FACE_Z], [36, 11, FACE_DEPTH_SIGMA], [0, 0, 3.6], { mask: FRONT_FACE, symmetry: 'mirror-x' }),
+            faceField([eyeX * 0.92, 41 + browHeight, FACE_Z], [36, 11, FACE_DEPTH_SIGMA], [0, 0, 3.6], { mask: FRONT_FACE, symmetry: 'mirror-x' }),
             // Cheek fullness and malar width.
             faceField([46 * fw, -16, FACE_Z], [22, 24, FACE_DEPTH_SIGMA], [0, 0, 5.2], { mask: FRONT_FACE, symmetry: 'mirror-x' }),
             faceField([52 * fw, -6, FACE_Z], [22, 26, FACE_DEPTH_SIGMA], [2.4, 0, 0], { mask: FRONT_FACE, symmetry: 'mirror-x' }),
@@ -124,7 +134,7 @@ export default defineModel({
         // lower lip and chin front. Both are declared as standard Gaussian
         // layers and baked by the native core, with their own weight threshold.
         const smileFields: GaussianField[] = [
-            faceField([22 * fw, -55, FACE_Z], [12, 11, FACE_DEPTH_SIGMA], [4.4, 4.8, -0.8], {
+            faceField([22 * fw * mouthCorner, -55, FACE_Z], [12, 11, FACE_DEPTH_SIGMA], [4.4 * mouthCorner, 4.8 * mouthCorner, -0.8], {
                 mask: { kind: 'bounds', min: [-1000, -1000, 50] },
                 threshold: 0.07,
                 symmetry: 'mirror-x',
@@ -198,10 +208,10 @@ export default defineModel({
 
         // --- eyebrows and pointed ears --------------------------------------
         const browSpec = (side: number): StrandSpec => ({
-            p0: [side * 14 * fw, 42, 86],
-            p1: [side * 26 * fw, 49, 89],
-            p2: [side * 44 * fw, 48, 81],
-            p3: [side * 56 * fw, 40, 72],
+            p0: [side * 14 * fw, 42 + browHeight, 86],
+            p1: [side * 26 * fw, 49 + browHeight, 89],
+            p2: [side * 44 * fw, 48 + browHeight, 81],
+            p3: [side * 56 * fw, 40 + browHeight, 72],
             steps: 8,
             width: 3.4,
             thickness: 2.0,
@@ -369,10 +379,10 @@ export default defineModel({
         // --- assemble --------------------------------------------------------
         const commands: Command[] = [];
         let nextDefinition = 0;
-        const addDefinition = (name: string, command: Command): number => {
+        const addDefinition = (name: string, command: Command, transform?: Trs): number => {
             const id = nextDefinition++;
             commands.push(command);
-            commands.push({ kind: 'place', name, definition: id });
+            commands.push(transform === undefined ? { kind: 'place', name, definition: id } : { kind: 'place', name, definition: id, transform });
             return id;
         };
         const addProfileGrid = (name: string, spec: ProfileGridSpec): number =>
@@ -399,10 +409,14 @@ export default defineModel({
         const irisRId = ellipsoidPatch('iris.R', -1, eyeRadius * 1.045, 0.52, 3, 24);
         const pupilLId = ellipsoidPatch('pupil.L', 1, eyeRadius * 1.08, 0.22, 2, 18);
         const pupilRId = ellipsoidPatch('pupil.R', -1, eyeRadius * 1.08, 0.22, 2, 18);
-        const lidLId = addDefinition('eyelid.L', lidShellCommand(1));
-        const lidRId = addDefinition('eyelid.R', lidShellCommand(-1));
-        const lashLId = addTube('lash.L', lashL);
-        const lashRId = addTube('lash.R', lashR);
+        const lidTransform = (side: number): Trs | undefined =>
+            eyeCornerTilt === 0
+                ? undefined
+                : { rotation: quaternionFromAxisAngle([0, 0, 1], eyeCornerTilt * side), pivot: eyeCentre(side) };
+        const lidLId = addDefinition('eyelid.L', lidShellCommand(1), lidTransform(1));
+        const lidRId = addDefinition('eyelid.R', lidShellCommand(-1), lidTransform(-1));
+        const lashLId = addDefinition('lash.L', { kind: 'add-tube', name: 'lash.L', ...lashL }, lidTransform(1));
+        const lashRId = addDefinition('lash.R', { kind: 'add-tube', name: 'lash.R', ...lashR }, lidTransform(-1));
         const browLId = addStrand('brow.L', browL);
         const browRId = addStrand('brow.R', browR);
         addTube('ear.L', earL);
@@ -454,7 +468,7 @@ export default defineModel({
         // Monochrome clay passes keep readable eye structure through two darker
         // gray slots: iris and ink for pupils, lashes and brows.
         const materialSlots = m.edit([
-            { kind: 'add-material', name: 'iris-gray', color: '#666773' },
+            { kind: 'add-material', name: 'iris-gray', color: irisColor },
             { kind: 'add-material', name: 'ink-gray', color: '#2e2f36' },
         ]).results;
         const irisSlot = (materialSlots[0] as { slot: number }).slot;

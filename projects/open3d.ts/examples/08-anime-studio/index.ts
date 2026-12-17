@@ -28,7 +28,17 @@ const circle = (radius: number, count = 16): [number, number][] =>
 
 const distance = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
-function sample(options: { faceWidth?: number; chinLength?: number; eyeSize?: number; hairLength?: number } = {}) {
+function sample(options: {
+    faceWidth?: number;
+    chinLength?: number;
+    eyeSize?: number;
+    hairLength?: number;
+    eyeSpacing?: number;
+    eyeCornerTilt?: number;
+    browHeight?: number;
+    mouthCorner?: number;
+    irisColor?: string;
+} = {}) {
     const project = Project.create();
     const head = project.model.place(AnimeSoftHead, {
         key: 'head',
@@ -37,6 +47,11 @@ function sample(options: { faceWidth?: number; chinLength?: number; eyeSize?: nu
             chinLength: options.chinLength ?? 1,
             eyeSize: options.eyeSize ?? 1,
             hairLength: options.hairLength ?? 1,
+            eyeSpacing: options.eyeSpacing ?? 1,
+            eyeCornerTilt: options.eyeCornerTilt ?? 0,
+            browHeight: options.browHeight ?? 0,
+            mouthCorner: options.mouthCorner ?? 1,
+            irisColor: options.irisColor ?? '#666773',
             include: 1,
         },
     });
@@ -463,7 +478,17 @@ restHead.forEach((vertex, index) => {
     assert.ok(distance(vertex.position, loopHead[index]!.position) < 1e-4, 'the loop ends on the rest pose');
 });
 // Face parameters: the second preset is a different character, not a copy.
-const variant = sample({ faceWidth: 0.94, chinLength: 0.92, eyeSize: 1.06, hairLength: 0.8 });
+const variant = sample({
+    faceWidth: 0.94,
+    chinLength: 0.92,
+    eyeSize: 1.06,
+    hairLength: 0.8,
+    eyeSpacing: 1.03,
+    eyeCornerTilt: 4,
+    browHeight: 2,
+    mouthCorner: 1.08,
+    irisColor: '#5b8fd8',
+});
 const variantDoc = variant.current();
 const variantCamera: RenderCamera = { eye: [1450, -420, 1550], target: [0, -640, 0], projection: { kind: 'orthographic', verticalSize: 1760 } };
 const variantOptions: RenderOptions = { camera: variantCamera, width: 720, height: 900, passes: ['clay', 'material', 'toon'], shade: { background: [242, 242, 244] } };

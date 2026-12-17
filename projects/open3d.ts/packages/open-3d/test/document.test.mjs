@@ -7,6 +7,7 @@ import test from 'node:test';
 import { inflateSync } from 'node:zlib';
 
 import {
+    AnimeSoftHead,
     ModelDocument,
     Project,
     closeWorkbench,
@@ -1470,6 +1471,46 @@ test('a model module places namespaced geometry and nested modules at ports', ()
     assert.throws(() => project.placeModel(Horn, { params: { bogus: 1 } }), /unknown parameter/);
     assert.equal(project.revision, revision, 'a refused placement leaves the revision alone');
     assert.equal(project.edit([{ kind: 'add-material', name: 'x', color: '#fff' }]).document.revision, revision + 1, 'the project keeps editing after refusals');
+});
+
+test('colour parameters and face parameters reshape the head module', () => {
+    const Tint = defineModel({
+        key: 'test/tint',
+        params: { paint: param.color({ default: '#112233' }) },
+        build(m, p) {
+            m.edit([{ kind: 'add-boxy', name: `box-${p.paint}`, size: [10, 10, 10] }]);
+        },
+    });
+    const tinted = Project.create().placeModel(Tint, { params: { paint: '#aabbcc' } });
+    assert.equal(tinted.params.paint, '#aabbcc');
+    assert.throws(() => Project.create().placeModel(Tint, { params: { paint: 'red' } }), /#rrggbb/);
+
+    const head = (params = {}) => {
+        const project = Project.create();
+        project.model.place(AnimeSoftHead, { key: 'head', params });
+        return project.current();
+    };
+    const base = head();
+    const basePreview = (name) => base.summary().previews.find((preview) => preview.name === name);
+    const baseObject = (name) => base.summary().objects.find((object) => object.name === name);
+    const spaced = head({ eyeSpacing: 1.15 });
+    const wideIris = spaced.summary().previews.find((preview) => preview.name === 'head/iris.L');
+    assert.ok(wideIris.bounds.min[0] > basePreview('head/iris.L').bounds.min[0] + 3, 'eye spacing moves the iris outward');
+    const tilted = head({ eyeCornerTilt: 8 });
+    assert.notDeepEqual(
+        tilted.summary().objects.find((object) => object.name === 'head/eyelid.L').worldBounds,
+        baseObject('head/eyelid.L').worldBounds,
+        'the corner tilt turns the lid around the eye centre',
+    );
+    const browed = head({ browHeight: 4 });
+    assert.ok(
+        browed.summary().previews.find((preview) => preview.name === 'head/brow.L').bounds.max[1] > basePreview('head/brow.L').bounds.max[1] + 3,
+        'brow height lifts the brow strand',
+    );
+    assert.notEqual(head({ mouthCorner: 1.25 }).text, base.text, 'mouth corner reshapes the smile shape key');
+    const red = head({ irisColor: '#d04040' });
+    assert.ok(red.summary().materials.some((slot) => slot.color.toLowerCase() === '#d04040'), 'iris colour reaches the material slot');
+    assert.notEqual(red.text, base.text);
 });
 
 test('assign-material fills a face selection and reports the faces', () => {
