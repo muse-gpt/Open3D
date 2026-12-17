@@ -124,6 +124,7 @@
                     <button class="btn" type="button" :disabled="busy" data-action="save" @click="save">保存</button>
                     <button class="btn" type="button" :disabled="busy" data-action="export-glb" @click="exportFile('glb')">导出 GLB</button>
                     <button class="btn" type="button" :disabled="busy" data-action="export-obj" @click="exportFile('obj')">导出 OBJ</button>
+                    <button class="btn" type="button" :disabled="busy || !audioState" data-action="export-wav" @click="exportFile('wav')">导出 WAV</button>
                     <button class="btn primary" type="button" :disabled="rendering" data-testid="render" @click="requestRender">
                         {{ rendering ? '渲染中…' : '重新渲染' }}
                     </button>
@@ -236,6 +237,29 @@
                             <option v-for="joint in joints" :key="joint.index" :value="joint.index">{{ joint.index }} · {{ joint.name }}</option>
                         </select>
                     </label>
+                </div>
+
+                <h2>音轨</h2>
+                <div class="edit audio" data-testid="audio-panel">
+                    <p class="hint" v-if="!audioState">工程没有时间轴音轨。</p>
+                    <div v-else>
+                        <dl class="props">
+                            <div><dt>时基</dt><dd class="mono">{{ audioState.numerator }}/{{ audioState.denominator }} · {{ audioState.sampleRate }} Hz</dd></div>
+                            <div><dt>长度</dt><dd class="mono">{{ audioState.durationFrames }} 帧 · {{ audioState.totalSamples }} 采样</dd></div>
+                            <div><dt>资产</dt><dd class="mono">{{ audioState.assets.length }}</dd></div>
+                        </dl>
+                        <div class="audio-track" v-for="track in audioState.tracks" :key="track.id">
+                            <div class="group timeline">
+                                <span class="row-name">{{ track.name }}</span>
+                                <span class="row-tag mono">{{ track.trackKind }} · {{ Math.round(track.gain * 100) }}%</span>
+                                <button class="btn" type="button" :data-audio-mute="track.id" :disabled="busy" @click="toggleAudioMute(track)">{{ track.muted ? "已静音" : "静音" }}</button>
+                            </div>
+                            <p class="hint" v-if="!track.clips.length">这条轨道没有片段。</p>
+                            <div class="audio-clip mono" v-for="clip in track.clips" :key="clip.id">
+                                {{ clip.id }} · 帧 {{ clip.startFrame }} · 源 {{ clip.sourceIn }}–{{ clip.sourceOut }}{{ clip.locked ? " · 锁定" : "" }}
+                            </div>
+                        </div>
+                    </div>
                 </div>
 
                 <h2>相机</h2>
@@ -649,6 +673,16 @@
     margin: 0;
 }
 
+.audio-track {
+    margin-top: 6px;
+}
+
+.audio-clip {
+    padding: 2px 6px;
+    font-size: 11px;
+    color: var(--muted);
+}
+
 .clips {
     display: flex;
     flex-wrap: wrap;
@@ -942,6 +976,7 @@ export default class WorkbenchPage {
     continueAfterSave = null;
     joints = [];
     clips = [];
+    audioState = null;
     clipName = "";
     frame = 0;
     frameMax = 10;
@@ -1061,6 +1096,7 @@ export default class WorkbenchPage {
         else if (kind === "project.save") this.applySave(data.data || {});
         else if (kind === "export.start") this.applyExport(data.data || {});
         else if (kind === "view.pick") this.applyPick(data.data || {});
+        else if (kind === "audio.state") this.applyAudioState(data.data || {});
     }
 
     applyPick(data) {
@@ -1164,7 +1200,24 @@ export default class WorkbenchPage {
             this.selectKey("object:" + this.objects[0].id);
         }
         this.postCheck();
+        this.requestAudioState();
         this.requestRender();
+    }
+
+    requestAudioState() {
+        this.post({ type: "audio.state" });
+    }
+
+    applyAudioState(data) {
+        if (data.sessionId && this.sessionId && data.sessionId !== this.sessionId) return;
+        this.audioState = data.audio || null;
+    }
+
+    toggleAudioMute(track) {
+        if (!track || this.busy) return;
+        this.submitCommands([
+            { kind: "audio-track-update", id: track.id, muted: !track.muted },
+        ]);
     }
 
     postCheck() {
@@ -1188,6 +1241,7 @@ export default class WorkbenchPage {
         this.statusText = label;
         this.applyScene(data.summary, data.details);
         this.postCheck();
+        this.requestAudioState();
         this.requestRender();
     }
 
