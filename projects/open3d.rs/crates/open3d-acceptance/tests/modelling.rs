@@ -9,8 +9,8 @@ use open3d::command::{
     BoneSegment, Command, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, ProfileRow, Symmetry,
 };
 use open3d::doc::{
-    DiagnoseOptions, Trs, apply, apply_commands, check, diagnose_typed, evaluate, export_glb, export_obj, new_document, render,
-    stamp_typed, summary, vertices_typed,
+    DiagnoseOptions, ExportObjRequest, Trs, apply, apply_commands, check, diagnose_typed, evaluate, export_glb, export_obj_typed,
+    new_document, render, stamp_typed, summary, vertices_typed,
 };
 use serde_json::Value;
 
@@ -128,14 +128,15 @@ fn a_closed_box_is_measured_closed_with_the_expected_area_and_volume() {
 #[test]
 fn obj_export_writes_millimetres_with_stable_vertex_order() {
     let document = boxed();
-    let obj = export_obj(&document, r#"{"definition":0,"name":"crate"}"#).expect("an export");
+    let request = ExportObjRequest { definition: Some(0), name: Some("crate".to_owned()), ..ExportObjRequest::default() };
+    let obj = export_obj_typed(&document, &request).expect("an export");
     assert!(obj.starts_with("o crate\n"), "{obj}");
     assert_eq!(obj.lines().filter(|line| line.starts_with("v ")).count(), 8);
     assert_eq!(obj.lines().filter(|line| line.starts_with("f ")).count(), 6);
     assert!(obj.contains("v -50.000000"), "the numbers are millimetres: {obj}");
 
     // Re-running the same export must produce the same bytes.
-    assert_eq!(obj, export_obj(&document, r#"{"definition":0,"name":"crate"}"#).expect("an export"));
+    assert_eq!(obj, export_obj_typed(&document, &request).expect("an export"));
 }
 
 #[test]
@@ -148,7 +149,7 @@ fn a_merged_export_bakes_each_placement_into_its_own_copy() {
             {"kind":"place","name":"crate-b","definition":0,"transform":{"translation":[300,0,0]}}
         ]"#,
     );
-    let obj = export_obj(&document, "{}").expect("an export");
+    let obj = export_obj_typed(&document, &ExportObjRequest::default()).expect("an export");
     assert_eq!(obj.lines().filter(|line| line.starts_with("v ")).count(), 16);
     assert!(obj.contains("v 350.000000"), "the far placement is baked in: {obj}");
 }
@@ -159,7 +160,8 @@ fn a_material_slot_reaches_the_export_as_a_usemtl_group() {
     let (document, results) = run(&document, r##"[{"kind":"add-material","name":"brass","color":"#cc9933"}]"##);
     assert_eq!(results[0]["slot"].as_u64(), Some(1), "the neutral slot keeps index zero");
     let (document, _) = run(&document, r#"[{"kind":"assign-material","definition":0,"point":[0,50,0],"slot":1}]"#);
-    let obj = export_obj(&document, r#"{"definition":0}"#).expect("an export");
+    let obj = export_obj_typed(&document, &ExportObjRequest { definition: Some(0), ..ExportObjRequest::default() })
+        .expect("an export");
     assert!(obj.contains("usemtl brass"), "{obj}");
 }
 
