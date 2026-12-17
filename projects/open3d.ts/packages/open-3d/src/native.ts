@@ -35,8 +35,10 @@ export interface NativeBinding {
     contractSurface(): ContractSurface;
     /** Canonical JSON text of a fresh document. */
     docNew(): string;
-    /** Applies a batch; answers `{ document, results, revision }` as JSON text. */
+    /** Applies a batch; answers `{ document, results, revision, changes }` as JSON text. */
     docApply(document: string, commands: string, request?: string): string;
+    /** Reports what changed between two document revisions as JSON text. */
+    docDiff(before: string, after: string): string;
     /** Gives restored content a newer revision; the request is `{ revision }`. */
     docStamp(document: string, request: string): string;
     /** Counts, ids and bounds as JSON text. */

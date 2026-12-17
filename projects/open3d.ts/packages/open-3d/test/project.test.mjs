@@ -21,26 +21,36 @@ test('a project counts revisions and reports what each batch changed', () => {
     assert.equal(project.revision, 0);
     const first = project.edit([{ kind: 'add-boxy', name: 'crate', size: [100, 100, 100] }]);
     assert.equal(first.revision, 1);
-    assert.deepEqual(first.changed.definitions, [0]);
+    assert.deepEqual(first.changed.definitions, [{ id: 0, kind: 'added', reasons: ['added'], name: 'crate' }]);
     assert.deepEqual(first.changed.objects, []);
+    assert.deepEqual(first.changed.affected, [], 'an unplaced definition appears nowhere yet');
     const second = project.edit([{ kind: 'place', name: 'crate-a', definition: 0 }]);
     assert.equal(second.revision, 2);
-    assert.deepEqual(second.changed.objects, [0], 'only the new placement is listed');
+    assert.deepEqual(second.changed.objects, [{ id: 0, kind: 'added', reasons: ['added'], name: 'crate-a' }]);
+    assert.deepEqual(second.changed.affected, [0]);
     assert.deepEqual(second.changed.definitions, [], 'an unchanged definition is not listed');
+    assert.deepEqual(second.changed.materials, []);
+    assert.deepEqual(second.changed.textures, []);
+    assert.deepEqual(second.changed.clips, []);
+    assert.equal(second.changed.skeleton, undefined);
 });
 
 test('undo restores the previous body under a newer revision', () => {
     const project = placed();
     assert.equal(project.revision, 2);
     assert.equal(project.canUndo, true);
-    const revision = project.undo();
-    assert.equal(revision, 3, 'undo produces a new revision instead of reusing revision 1');
+    const undone = project.undo();
+    assert.equal(undone.revision, 3, 'undo produces a new revision instead of reusing revision 1');
     assert.equal(project.revision, 3);
     assert.equal(project.current().summary().counts.objects, 0, 'the placement is gone');
     assert.equal(project.current().summary().counts.definitions, 1, 'the crate remains');
+    assert.deepEqual(undone.changed.objects, [{ id: 0, kind: 'removed', reasons: ['removed'], name: 'crate-a' }]);
+    assert.deepEqual(undone.changed.affected, [0], 'the dropped placement is listed so caches release it');
     assert.equal(project.canRedo, true);
     const redone = project.redo();
-    assert.equal(redone, 4);
+    assert.equal(redone.revision, 4);
+    assert.deepEqual(redone.changed.objects, [{ id: 0, kind: 'added', reasons: ['added'], name: 'crate-a' }]);
+    assert.deepEqual(redone.changed.affected, [0]);
     assert.equal(project.current().summary().counts.objects, 1);
     assert.equal(project.canRedo, false);
 });
@@ -58,8 +68,7 @@ test('undo refuses a base the project has moved past', () => {
     const project = placed();
     assert.throws(() => project.undo(1), /stale_revision/, 'revision 1 is two batches behind');
     assert.equal(project.revision, 2, 'a refused undo changes nothing');
-    project.undo(2);
-    assert.equal(project.revision, 3);
+    assert.equal(project.undo(2).revision, 3);
 });
 
 test('an edit states its base and a stale one is refused whole', () => {
@@ -105,4 +114,133 @@ test('a closed project refuses every later call', () => {
     assert.throws(() => project.snapshot(), /closed/);
     assert.throws(() => project.save(), /closed/);
     project.close();
+});
+
+/** The D1 hinge prop: a body plus two placements of one 300 x 20 x 200 lid. */
+function hingeProject() {
+    const project = Project.create();
+    const built = project.edit([
+        { kind: 'add-boxy', name: 'body', size: [300, 120, 200] },
+        { kind: 'place', name: 'body', definition: 0, transform: { translation: [0, -60, 100] } },
+        { kind: 'add-boxy', name: 'lid', size: [300, 20, 200] },
+        { kind: 'place', name: 'lid', definition: 1 },
+        { kind: 'place', name: 'lid-spare', definition: 1, transform: { translation: [420, 0, 0] } },
+    ]);
+    assert.deepEqual(built.changed.definitions.map((change) => change.id), [0, 1]);
+    assert.deepEqual(built.changed.affected, [0, 1, 2]);
+    return project;
+}
+
+const BEVEL_4 = { kind: 'bevel', edges: [[3, 7], [7, 6], [6, 2], [2, 3]], width: 4, segments: 1 };
+
+test('a shared definition edit invalidates every placement without listing object writes', () => {
+    const project = hingeProject();
+    const added = project.edit([{ kind: 'modifier-add', definition: 1, modifier: BEVEL_4 }]);
+    assert.deepEqual(added.changed.definitions, [{ id: 1, kind: 'changed', reasons: ['modifiers'], name: 'lid' }]);
+    assert.deepEqual(added.changed.objects, [], 'no placement was written directly');
+    assert.deepEqual(added.changed.affected, [1, 2], 'both lids share the definition and both refresh');
+
+    const wider = project.edit([{
+        kind: 'modifier-update',
+        definition: 1,
+        index: 0,
+        modifier: { ...BEVEL_4, width: 8 },
+    }]);
+    assert.deepEqual(wider.changed.definitions, [{ id: 1, kind: 'changed', reasons: ['modifiers'], name: 'lid' }]);
+    assert.deepEqual(wider.changed.objects, []);
+    assert.deepEqual(wider.changed.affected, [1, 2]);
+    const area = wider.document.diagnose({ definition: 1 }).meshes[0].surfaceArea;
+    assert.ok(area < 172_000, `the chamfer trims the lid surface: ${area}`);
+});
+
+test('moving one lid reports only that placement and leaves the spare alone', () => {
+    const project = hingeProject();
+    const before = project.current().summary();
+    assert.equal(before.objects[1].worldBounds.max[1], 10, 'the lid lies flat');
+    const moved = project.edit([{
+        kind: 'transform-object',
+        object: 1,
+        transform: { rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2] },
+    }]);
+    assert.deepEqual(moved.changed.definitions, [], 'the shared definition is untouched');
+    assert.deepEqual(moved.changed.objects, [{ id: 1, kind: 'changed', reasons: ['transform'], name: 'lid' }]);
+    assert.deepEqual(moved.changed.affected, [1], 'only the moved lid refreshes');
+    const after = moved.document.summary();
+    assert.ok(after.objects[1].worldBounds.max[1] > 90, `the lid now stands up: ${JSON.stringify(after.objects[1].worldBounds)}`);
+    assert.deepEqual(after.objects[2].worldBounds, before.objects[2].worldBounds, 'the spare lid keeps its exact bounds');
+});
+
+test('hiding a placement reports visibility on that placement alone', () => {
+    const project = hingeProject();
+    assert.equal(project.current().summary().counts.visibleObjects, 3);
+    const hidden = project.edit([{ kind: 'show-object', object: 2, visible: false }]);
+    assert.deepEqual(hidden.changed.definitions, []);
+    assert.deepEqual(hidden.changed.objects, [{ id: 2, kind: 'changed', reasons: ['visibility'], name: 'lid-spare' }]);
+    assert.deepEqual(hidden.changed.affected, [2]);
+    assert.equal(hidden.document.summary().counts.visibleObjects, 2);
+});
+
+test('materials and overrides describe their own scope', () => {
+    const project = hingeProject();
+    const material = project.edit([
+        { kind: 'add-material', name: 'brass', color: '#cc9933' },
+        { kind: 'override-material', object: 1, slot: 0, material: 1 },
+    ]);
+    assert.deepEqual(material.changed.materials, [{ slot: 1, name: 'brass', change: 'added' }]);
+    assert.deepEqual(material.changed.objects, [{ id: 1, kind: 'changed', reasons: ['material-override'], name: 'lid' }]);
+    assert.deepEqual(material.changed.affected, [1], 'only the overridden lid paints the new slot');
+
+    // Repainting one face of the shared body definition reaches only the
+    // placement that draws it.
+    const painted = project.edit([{ kind: 'assign-material', definition: 0, by: { kind: 'ids', ids: [0] }, slot: 1 }]);
+    assert.deepEqual(painted.changed.definitions, [{ id: 0, kind: 'changed', reasons: ['face-material'], name: 'body' }]);
+    assert.deepEqual(painted.changed.objects, []);
+    assert.deepEqual(painted.changed.affected, [0], 'only the body placement draws the repainted definition');
+});
+
+test('a cancelled or refused edit changes nothing and keeps history intact', () => {
+    const project = hingeProject();
+    const before = project.current().text;
+    const revision = project.revision;
+    const controller = new AbortController();
+    controller.abort();
+    assert.throws(
+        () => project.edit([{ kind: 'add-material', name: 'brass', color: '#cc9933' }], { signal: controller.signal }),
+        /cancelled/,
+    );
+    assert.equal(project.revision, revision, 'a cancelled edit does not move the revision');
+    assert.equal(project.current().text, before, 'a cancelled edit leaves the body untouched');
+
+    assert.throws(
+        () => project.edit([{ kind: 'extrude', definition: 1, point: [0, 900, 0], distance: 5 }]),
+        /invalid_input/,
+    );
+    assert.equal(project.revision, revision, 'a refused edit does not move the revision');
+    assert.deepEqual(project.undo().changed.objects.length > 0, true, 'history still reaches the previous batch');
+    assert.equal(project.revision, revision + 1);
+});
+
+test('undo and redo report the same invalidation set as forward edits', () => {
+    const project = hingeProject();
+    project.edit([{ kind: 'modifier-add', definition: 1, modifier: BEVEL_4 }]);
+    project.edit([{
+        kind: 'transform-object',
+        object: 1,
+        transform: { rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2] },
+    }]);
+    const undoneMove = project.undo();
+    assert.deepEqual(undoneMove.changed.objects, [{ id: 1, kind: 'changed', reasons: ['transform'], name: 'lid' }]);
+    assert.deepEqual(undoneMove.changed.affected, [1]);
+    assert.equal(undoneMove.changed.definitions.length, 0);
+    const redoneMove = project.redo();
+    assert.deepEqual(redoneMove.changed.objects, [{ id: 1, kind: 'changed', reasons: ['transform'], name: 'lid' }]);
+    assert.deepEqual(redoneMove.changed.affected, [1]);
+
+    // Step back over the move and then over the shared bevel: the bevel undo
+    // names both lids again.
+    project.undo();
+    const undoneBevel = project.undo();
+    assert.deepEqual(undoneBevel.changed.definitions, [{ id: 1, kind: 'changed', reasons: ['modifiers'], name: 'lid' }]);
+    assert.deepEqual(undoneBevel.changed.objects, []);
+    assert.deepEqual(undoneBevel.changed.affected, [1, 2]);
 });

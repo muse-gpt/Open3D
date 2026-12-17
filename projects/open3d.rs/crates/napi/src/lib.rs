@@ -101,6 +101,19 @@ fn doc_apply(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
+/// Reports what changed between two document revisions as JSON text.
+///
+/// The answer is the change set `docApply` attaches to a batch; hosts use it
+/// to compare revisions after undo, redo or reopening without re-deriving the
+/// difference from summaries.
+#[function(js_name = "docDiff")]
+fn doc_diff(ctx: CallContext) -> Result<JsValue> {
+    let before = ctx.arg(0)?.as_string()?;
+    let after = ctx.arg(1)?.as_string()?;
+    let text = doc::diff(&before, &after).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
 /// Gives restored content a newer revision and answers the canonical text.
 ///
 /// An undo or a redo swaps the body back, but the result is a new state: the
@@ -277,6 +290,7 @@ register_module![
     contract_surface,
     doc_new,
     doc_apply,
+    doc_diff,
     doc_stamp,
     doc_summary,
     doc_diagnose,

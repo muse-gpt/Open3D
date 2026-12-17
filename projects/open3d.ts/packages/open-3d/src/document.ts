@@ -843,10 +843,105 @@ export interface GlbOptions {
     readonly clips?: readonly string[];
 }
 
+/** Whether an entity relative to an earlier revision was added, removed or rewritten. */
+export type PresenceChange = 'added' | 'removed' | 'changed';
+
+/** Why a shared definition changed. `name` alone never affects geometry or pixels. */
+export type DefinitionChangeReason =
+    | 'added'
+    | 'removed'
+    | 'name'
+    | 'geometry'
+    | 'topology'
+    | 'face-material'
+    | 'face-groups'
+    | 'uv'
+    | 'modifiers'
+    | 'weights'
+    | 'morphs';
+
+/** Why one placement changed. */
+export type ObjectChangeReason = 'added' | 'removed' | 'name' | 'definition' | 'transform' | 'visibility' | 'material-override';
+
+/** Stable element ids added to or removed from one kind of element. */
+export interface IdDelta {
+    readonly before: number;
+    readonly after: number;
+    readonly kept: number;
+    readonly added: readonly number[];
+    readonly removed: readonly number[];
+}
+
+/** Control-cage topology change; present only when element ids or face loops changed. */
+export interface TopologyDelta {
+    readonly vertices: IdDelta;
+    readonly faces: IdDelta;
+}
+
+/** One directly written definition. */
+export interface DefinitionChange {
+    readonly id: number;
+    readonly kind: PresenceChange;
+    readonly reasons: readonly DefinitionChangeReason[];
+    /** Name after the edit, or before it when the definition was removed. */
+    readonly name: string;
+    readonly topology?: TopologyDelta;
+}
+
+/** One directly written placement. */
+export interface ObjectChange {
+    readonly id: number;
+    readonly kind: PresenceChange;
+    readonly reasons: readonly ObjectChangeReason[];
+    /** Name after the edit, or before it when the placement was removed. */
+    readonly name: string;
+}
+
+export interface MaterialChange {
+    readonly slot: number;
+    readonly name: string;
+    readonly change: PresenceChange;
+}
+
+export interface TextureChange {
+    readonly index: number;
+    readonly name: string;
+    readonly change: PresenceChange;
+}
+
+export interface ClipChange {
+    readonly name: string;
+    readonly change: PresenceChange;
+}
+
+/**
+ * The complete invalidation set of one edit, compared against the state it was
+ * based on.
+ *
+ * `definitions` and `objects` list direct writes; `affected` is every placement
+ * whose evaluated geometry or appearance may differ, including placements that
+ * share an edited definition and were not themselves rewritten. Document-level
+ * changes (materials, textures, skeleton, clips) are reported separately so a
+ * host can decide what to drop without guessing from an empty list.
+ */
+export interface ChangeSet {
+    readonly definitions: readonly DefinitionChange[];
+    readonly objects: readonly ObjectChange[];
+    /** Placements to refresh or drop: direct writes plus instances they reach. */
+    readonly affected: readonly number[];
+    readonly materials: readonly MaterialChange[];
+    readonly textures: readonly TextureChange[];
+    /** Present when the document skeleton was added, removed or rewritten. */
+    readonly skeleton?: PresenceChange;
+    readonly clips: readonly ClipChange[];
+}
+
 /** The outcome of one atomic batch. */
 export interface Commit {
     readonly document: ModelDocument;
     readonly results: readonly CommandResult[];
+    /** What the batch changed relative to the document it was applied to. */
+    readonly changed: ChangeSet;
 }
 
 /** Options of one atomic batch. */
@@ -858,6 +953,11 @@ export interface EditOptions {
      * so a host working from an outdated copy cannot overwrite unseen work.
      */
     readonly base?: number;
+    /**
+     * Cancels the batch before it starts. An aborted signal is refused as
+     * `cancelled` and leaves the document and its revision untouched.
+     */
+    readonly signal?: AbortSignal;
 }
 
 /**
@@ -897,12 +997,25 @@ export class ModelDocument {
      * the revision the caller read.
      */
     edit(commands: readonly Command[], options: EditOptions = {}): Commit {
+        if (options.signal?.aborted) {
+            throw new Error('cancelled: the edit was aborted before it started');
+        }
         const batch = JSON.stringify(commands);
         // The binding reads exactly the arguments it was given, so a batch
         // without a base is sent as a two-argument call instead of `undefined`.
         const text = options.base === undefined ? native.docApply(this.text, batch) : native.docApply(this.text, batch, JSON.stringify({ base: options.base }));
-        const envelope = JSON.parse(text) as { document: unknown; results: CommandResult[] };
-        return { document: new ModelDocument(JSON.stringify(envelope.document)), results: envelope.results };
+        const envelope = JSON.parse(text) as { document: unknown; results: CommandResult[]; changes: ChangeSet };
+        return { document: new ModelDocument(JSON.stringify(envelope.document)), results: envelope.results, changed: envelope.changes };
+    }
+
+    /**
+     * Reports what changed between an earlier document and this one.
+     *
+     * The answer is the same change set a batch carries, so undo, redo and
+     * comparisons across a reopen agree on what must be refreshed.
+     */
+    changesSince(earlier: ModelDocument): ChangeSet {
+        return JSON.parse(native.docDiff(earlier.text, this.text)) as ChangeSet;
     }
 
     /** Ids, names, counts, previews and world bounds. */

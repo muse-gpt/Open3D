@@ -32,16 +32,19 @@ pub fn new_document() -> Result<String, Error> {
     MeshDocument::new().to_json()
 }
 
-/// Runs a batch of commands and returns `{ document, results, revision }`.
+/// Runs a batch of commands and returns `{ document, results, revision, changes }`.
 ///
 /// A document or a previous result may be passed as the input: only the
 /// `document` member of a result is read, so a host can feed the whole answer
 /// of one call into the next. Any failing command aborts the batch and the
 /// caller's text is untouched. `base` is the revision the caller believes it
 /// is editing; a mismatch is refused as `stale_revision` so an outdated host
-/// cannot overwrite work it never saw.
+/// cannot overwrite work it never saw. `changes` is the full invalidation set
+/// between the input document and the accepted result: direct writes, the
+/// placements they affect, deletions, topology deltas and document-level data.
 pub fn apply(document: &str, commands: &str, base: Option<u32>) -> Result<String, Error> {
     let mut document = decode_document(document)?;
+    let before = document.clone();
     let commands: Vec<Value> =
         serde_json::from_str(commands).map_err(|error| Error::invalid_input(format!("commands: {error}")))?;
     document.begin_edit(base)?;
@@ -51,8 +54,20 @@ pub fn apply(document: &str, commands: &str, base: Option<u32>) -> Result<String
         results.push(result);
     }
     document.validate()?;
+    let changes = document.changes_since(&before);
     let revision = document.revision;
-    Ok(json!({ "document": document, "results": results, "revision": revision }).to_string())
+    Ok(json!({ "document": document, "results": results, "revision": revision, "changes": changes }).to_string())
+}
+
+/// Reports what changed between two revisions of a document.
+///
+/// Both texts must be readable documents. The answer is the same change set
+/// `apply` attaches to a batch, so undo, redo and comparisons across a reload
+/// use one definition of "what changed".
+pub fn diff(before: &str, after: &str) -> Result<String, Error> {
+    let earlier = decode_document(before)?;
+    let later = decode_document(after)?;
+    serde_json::to_string(&later.changes_since(&earlier)).map_err(|error| Error::invalid_input(format!("changes: {error}")))
 }
 
 /// Reads the optional `base` revision of an edit request.
@@ -1945,6 +1960,42 @@ mod tests {
         assert!(error.message.contains("revision 1"), "{}", error.message);
         let accepted = apply(&document, r##"[{"kind":"add-material","name":"brass","color":"#cc9933"}]"##, Some(1));
         assert!(accepted.is_ok(), "an edit based on the current revision is accepted: {accepted:?}");
+    }
+
+    #[test]
+    fn an_edit_reports_direct_writes_affected_placements_and_diff_agrees() {
+        let document = boxed();
+        let placed = apply(
+            &document,
+            r#"[{"kind":"place","name":"crate-a","definition":0},{"kind":"place","name":"crate-b","definition":0,"transform":{"translation":[300,0,0]}}]"#,
+            None,
+        )
+        .expect("place");
+        let placed_envelope: Value = serde_json::from_str(&placed).expect("envelope");
+        assert_eq!(placed_envelope["changes"]["affected"], serde_json::json!([0, 1]));
+        assert_eq!(placed_envelope["changes"]["objects"][0]["reasons"], serde_json::json!(["added"]));
+        let base = placed_envelope["document"].to_string();
+
+        let moved = apply(&base, r#"[{"kind":"transform-object","object":0,"transform":{"translation":[0,0,150]}}]"#, Some(2)).expect("move");
+        let moved_envelope: Value = serde_json::from_str(&moved).expect("envelope");
+        assert_eq!(moved_envelope["changes"]["definitions"], serde_json::json!([]));
+        assert_eq!(moved_envelope["changes"]["objects"][0]["reasons"], serde_json::json!(["transform"]));
+        assert_eq!(moved_envelope["changes"]["affected"], serde_json::json!([0]));
+        let after = moved_envelope["document"].to_string();
+
+        let bevelled = apply(
+            &after,
+            r#"[{"kind":"modifier-add","definition":0,"modifier":{"kind":"bevel","edges":[[3,7],[7,6],[6,2],[2,3]],"width":4,"segments":1}}]"#,
+            Some(3),
+        )
+        .expect("bevel");
+        let bevel_envelope: Value = serde_json::from_str(&bevelled).expect("envelope");
+        assert_eq!(bevel_envelope["changes"]["definitions"][0]["reasons"], serde_json::json!(["modifiers"]));
+        assert_eq!(bevel_envelope["changes"]["affected"], serde_json::json!([0, 1]));
+        assert_eq!(bevel_envelope["changes"]["objects"], serde_json::json!([]));
+
+        let diffed: Value = serde_json::from_str(&diff(&after, &bevel_envelope["document"].to_string()).expect("diff")).expect("json");
+        assert_eq!(diffed, bevel_envelope["changes"]);
     }
 
     #[test]

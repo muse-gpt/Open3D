@@ -116,6 +116,39 @@ test('a rejected batch throws and the previous document still works', () => {
     assert.equal(document.summary().counts.definitions, 1);
 });
 
+test('a batch carries a complete change set and changesSince agrees', () => {
+    const before = crate().edit([{ kind: 'place', name: 'crate-b', definition: 0, transform: { translation: [300, 0, 0] } }]).document;
+    const added = before.edit([{
+        kind: 'modifier-add',
+        definition: 0,
+        modifier: { kind: 'bevel', edges: [[3, 7], [7, 6], [6, 2], [2, 3]], width: 5, segments: 1 },
+    }]);
+    assert.deepEqual(added.changed.definitions, [{ id: 0, kind: 'changed', reasons: ['modifiers'], name: 'crate' }]);
+    assert.deepEqual(added.changed.objects, []);
+    assert.deepEqual(added.changed.affected, [0, 1], 'both placements draw the bevelled definition');
+    assert.deepEqual(added.document.changesSince(before), added.changed, 'the standalone diff is the same set');
+
+    const moved = added.document.edit([{ kind: 'transform-object', object: 1, transform: { translation: [0, 200, 0] } }]);
+    assert.deepEqual(moved.changed.definitions, []);
+    assert.deepEqual(moved.changed.objects, [{ id: 1, kind: 'changed', reasons: ['transform'], name: 'crate-b' }]);
+    assert.deepEqual(moved.changed.affected, [1]);
+    assert.deepEqual(moved.document.changesSince(added.document), moved.changed);
+
+    // Baking the bevel changes topology: the delta names added ids and kept corners.
+    const baked = added.document.edit([{ kind: 'modifier-apply', definition: 0, index: 0 }]);
+    const change = baked.changed.definitions[0];
+    assert.deepEqual(change.reasons, ['geometry', 'topology', 'modifiers']);
+    assert.deepEqual(change.topology.vertices, { before: 8, after: 12, kept: 8, added: [8, 9, 10, 11], removed: [] });
+    assert.deepEqual(change.topology.faces, { before: 6, after: 10, kept: 6, added: [6, 7, 8, 9], removed: [] });
+    assert.deepEqual(baked.changed.affected, [0, 1]);
+
+    // An aborted signal stops the batch before any command runs.
+    const controller = new AbortController();
+    controller.abort();
+    assert.throws(() => before.edit([{ kind: 'add-boxy', name: 'lid', size: [10, 10, 10] }], { signal: controller.signal }), /cancelled/);
+    assert.equal(before.revision, 2, 'the cancelled batch leaves the revision where it was');
+});
+
 test('a saved document re-opens and keeps growing ids', () => {
     const document = crate();
     const reopened = ModelDocument.open(document.text);

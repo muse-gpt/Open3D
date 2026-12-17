@@ -67,9 +67,11 @@ const built = project.edit([
     { kind: 'place', name: 'mouth', definition: 5, transform: { translation: [0, -58, 76] } },
 ] satisfies Command[]);
 let document = built.document;
-const face = built.changed.definitions[0]!;
-const eyelidDefinitions = { L: built.changed.definitions[3]!, R: built.changed.definitions[4]! };
-const mouthDef = built.changed.definitions[5]!;
+const created = built.changed.definitions.map((change) => change.id);
+assert.deepEqual(created, [0, 1, 2, 3, 4, 5], 'one definition per part in declaration order');
+const face = created[0]!;
+const eyelidDefinitions = { L: created[3]!, R: created[4]! };
+const mouthDef = created[5]!;
 assert.equal(document.summary().counts.visibleObjects, 6);
 
 // Pick semantic vertices by measured position, never by a guessed list index.

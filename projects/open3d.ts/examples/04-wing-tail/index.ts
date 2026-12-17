@@ -187,9 +187,10 @@ const chainWeights = (s: number, bones: readonly string[]): { bone: string; weig
 
 const project = Project.create();
 const created = project.edit(parts.map((part) => part.command));
+const definitionIds = created.changed.definitions.map((change) => change.id);
 let document = created.document;
 document = document.edit(parts.map((part, index): Command => ({
-    kind: 'place', name: part.name, definition: created.changed.definitions[index]!, transform: part.transform,
+    kind: 'place', name: part.name, definition: definitionIds[index]!, transform: part.transform,
 }))).document;
 document = document.edit([
     { kind: 'add-material', name: 'membrane', color: '#b79ad6' },
@@ -199,7 +200,7 @@ document = document.edit([
 // Apply materials by definition bounds: membranes and wings one slot, the tail another.
 const materialCommands: Command[] = [];
 for (const part of parts) {
-    const definition = created.changed.definitions[part.definition]!;
+    const definition = definitionIds[part.definition]!;
     const slot = part.name.startsWith('tail.') ? 2 : part.name.startsWith('wing.') ? 1 : 0;
     if (slot !== 0) {
         materialCommands.push({ kind: 'assign-material', definition, by: { kind: 'bounds', min: [-500, -500, -500], max: [500, 500, 500] }, slot });
@@ -208,7 +209,7 @@ for (const part of parts) {
 document = document.edit(materialCommands).document;
 let multiBone = 0;
 for (const part of parts) {
-    const definition = created.changed.definitions[part.definition]!;
+    const definition = definitionIds[part.definition]!;
     const chain = chains.get(part.name)!;
     const weights = document.vertices(definition).map((vertex) => {
         const s = projectOnChain(toWorld(part.transform, vertex.position), chain.points);
