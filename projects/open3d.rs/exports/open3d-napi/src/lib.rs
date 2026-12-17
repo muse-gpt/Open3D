@@ -59,20 +59,7 @@ fn build(ctx: CallContext) -> Result<JsValue> {
 /// the asset; nothing downstream reinterprets it.
 #[function(js_name = "contractSurface")]
 fn contract_surface(ctx: CallContext) -> Result<JsValue> {
-    json_to_js(
-        ctx.env(),
-        &serde_json::json!({
-            "schema": "open-3d.contract/v0",
-            "units": { "name": "millimetre", "perMetre": 1000.0 },
-            "up": [0.0, 1.0, 0.0],
-            "forward": [0.0, 0.0, 1.0],
-            "right": [1.0, 0.0, 0.0],
-            "handedness": "right",
-            "space": { "stored": "local", "pivot": "explicit", "worldDerived": true },
-            "identity": { "objects": "stable-id", "elements": "stable-id", "reorderStable": true },
-            "formats": { "export": ["obj", "glb"], "planned": ["usdz"] },
-        }),
-    )
+    json_to_js(ctx.env(), &open3d_binding::contract_surface())
 }
 
 /// Canonical JSON text of a new, empty modelling document.
@@ -87,7 +74,8 @@ fn doc_new(ctx: CallContext) -> Result<JsValue> {
 /// The batch is atomic: a failing command returns an error and no document, so
 /// a host never receives a half-applied edit. An optional third argument
 /// `{ "base": revision }` declares the revision the caller is editing; a
-/// mismatch is refused as `stale_revision`.
+/// mismatch is refused as `stale_revision`. The answer is a JavaScript object,
+/// which is the same shape the browser module answers.
 #[function(js_name = "docApply")]
 fn doc_apply(ctx: CallContext) -> Result<JsValue> {
     let document = ctx.arg(0)?.as_string()?;
@@ -98,7 +86,9 @@ fn doc_apply(ctx: CallContext) -> Result<JsValue> {
         None => None,
     };
     let text = doc::apply(&document, &commands, base).map_err(native_error)?;
-    ctx.env().string(&text)
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| wae::Error::new(format!("invalid_json: {error}")))?;
+    json_to_js(ctx.env(), &value)
 }
 
 /// Reports what changed between two document revisions as JSON text.
@@ -284,11 +274,7 @@ fn optional_argument(ctx: &CallContext, index: usize) -> Result<String> {
 
 /// Surfaces a domain failure with its stable code and structured facts.
 fn native_error(error: media_types::Error) -> wae::Error {
-    let mut message = format!("{}: {}", error.code(), error.message);
-    for (key, value) in error.context() {
-        message.push_str(&format!(" ({key}={value})"));
-    }
-    wae::Error::new(message)
+    wae::Error::new(open3d_binding::failure(&error))
 }
 
 /// Converts a serde value into a JavaScript value for the calling environment.

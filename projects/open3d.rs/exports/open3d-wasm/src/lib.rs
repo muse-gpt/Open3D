@@ -10,21 +10,15 @@
 #![deny(missing_docs)]
 
 use open3d::{doc, skeletal_animation};
-use serde::Serialize;
 use serde_json::Value;
 use wasm_bindgen::prelude::*;
 
 fn failure(error: media_types::Error) -> JsValue {
-    let mut message = format!("{}: {}", error.code(), error.message);
-    for (key, value) in error.context() {
-        message.push_str(&format!(" ({key}={value})"));
-    }
-    JsValue::from_str(&message)
+    JsValue::from_str(&open3d_binding::failure(&error))
 }
 
 fn to_js(value: &Value) -> Result<JsValue, JsValue> {
-    let serializer = serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true);
-    value.serialize(&serializer).map_err(|error| JsValue::from_str(&format!("bind_failed: {error}")))
+    wae_wasm::json_to_js(value).map_err(|error| JsValue::from_str(&format!("bind_failed: {error}")))
 }
 
 fn answer(result: Result<String, media_types::Error>) -> Result<JsValue, JsValue> {
@@ -55,18 +49,7 @@ pub fn build_info() -> Result<JsValue, JsValue> {
 /// The frozen basis a host must agree with before sending authoring work.
 #[wasm_bindgen(js_name = "contractSurface")]
 pub fn contract_surface() -> Result<JsValue, JsValue> {
-    let value = serde_json::json!({
-        "schema": "open-3d.contract/v0",
-        "units": { "name": "millimetre", "perMetre": 1000.0 },
-        "up": [0.0, 1.0, 0.0],
-        "forward": [0.0, 0.0, 1.0],
-        "right": [1.0, 0.0, 0.0],
-        "handedness": "right",
-        "space": { "stored": "local", "pivot": "explicit", "worldDerived": true },
-        "identity": { "objects": "stable-id", "elements": "stable-id", "reorderStable": true },
-        "formats": { "export": ["obj", "glb"], "planned": ["usdz"] },
-    });
-    to_js(&value)
+    to_js(&open3d_binding::contract_surface())
 }
 
 /// Canonical JSON text of a new, empty modelling document.

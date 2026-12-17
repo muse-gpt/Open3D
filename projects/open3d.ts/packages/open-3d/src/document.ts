@@ -1143,8 +1143,15 @@ export class ModelDocument {
         const batch = JSON.stringify(commands);
         // The binding reads exactly the arguments it was given, so a batch
         // without a base is sent as a two-argument call instead of `undefined`.
-        const text = options.base === undefined ? native.docApply(this.text, batch) : native.docApply(this.text, batch, JSON.stringify({ base: options.base }));
-        const envelope = JSON.parse(text) as { document: unknown; results: Record<string, unknown>[]; changes: ChangeSet };
+        // Both bindings answer the same object, so no host-side JSON parsing is
+        // needed and Node and the browser take the same path.
+        const envelope = (options.base === undefined
+            ? native.docApply(this.text, batch)
+            : native.docApply(this.text, batch, JSON.stringify({ base: options.base }))) as {
+            document: unknown;
+            results: Record<string, unknown>[];
+            changes: ChangeSet;
+        };
         // The core answers positional records; stamping each answer with the
         // command kind it came from lets a caller narrow results without casts.
         const results = envelope.results.map((result, index) => ({ ...result, kind: commands[index]!.kind })) as unknown as CommandResults<C>;
