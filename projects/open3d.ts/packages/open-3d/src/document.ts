@@ -1175,7 +1175,7 @@ export class ModelDocument {
 
     /** Measures the topology of one definition or of all of them. */
     diagnose(request: DiagnoseRequest = {}): DiagnoseReport {
-        return JSON.parse(native.docDiagnose(this.text, JSON.stringify(request))) as DiagnoseReport;
+        return native.docDiagnose(this.text, request) as DiagnoseReport;
     }
 
     /**

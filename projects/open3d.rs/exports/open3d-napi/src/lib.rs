@@ -176,9 +176,33 @@ fn doc_summary(document: String) -> Result<String> {
 
 /// Measured topology of one definition, or of every definition.
 #[function(js_name = "docDiagnose")]
-fn doc_diagnose(document: String, request: Option<String>) -> Result<String> {
-    let request = request.unwrap_or_else(|| "{}".to_owned());
-    doc::diagnose(&document, &request).map_err(native_error)
+fn doc_diagnose(document: String, request: Option<DiagnoseRequestDto>) -> Result<DiagnoseResultDto> {
+    let request = request.unwrap_or_default();
+    let options = doc::DiagnoseOptions { definition: request.definition, tolerance: request.tolerance, stage: request.stage };
+    let result = doc::diagnose_typed(&document, &options).map_err(native_error)?;
+    Ok(DiagnoseResultDto {
+        tolerance: result.tolerance,
+        closed: result.closed,
+        meshes: result
+            .meshes
+            .into_iter()
+            .map(|mesh| MeshDiagnosisDto {
+                definition: mesh.definition,
+                name: mesh.name,
+                stage: mesh.stage,
+                modifiers: mesh.modifiers,
+                closed: mesh.closed,
+                boundary_edges: mesh.boundary_edges.into_iter().map(|edge| DiagnosedEdgeDto { a: edge.a, b: edge.b }).collect(),
+                non_manifold_edges: mesh.non_manifold_edges.into_iter().map(|edge| DiagnosedEdgeDto { a: edge.a, b: edge.b }).collect(),
+                degenerate_faces: mesh.degenerate_faces,
+                duplicate_vertices: mesh.duplicate_vertices,
+                dangling_faces: mesh.dangling_faces,
+                surface_area: mesh.surface_area,
+                signed_volume: mesh.signed_volume,
+                bounds: BoundsDto { min: mesh.bounds_min, max: mesh.bounds_max },
+            })
+            .collect(),
+    })
 }
 
 /// Lists the live vertices of one definition, so a host can bind weights by id.
@@ -360,6 +384,50 @@ fn doc_export_glb(document: String, request: Option<GlbOptionsDto>) -> Result<Gl
 /// Surfaces a domain failure with its stable code and structured facts.
 fn native_error(error: Error) -> wae_napi::Error {
     wae_napi::Error::new(core::failure(&error)).code(error.code().to_owned())
+}
+
+#[derive(Default)]
+#[object(deny_unknown_fields)]
+struct DiagnoseRequestDto {
+    definition: Option<u32>,
+    tolerance: Option<f32>,
+    stage: Option<String>,
+}
+
+#[object]
+struct DiagnosedEdgeDto {
+    a: u32,
+    b: u32,
+}
+
+#[object]
+struct BoundsDto {
+    min: [f32; 3],
+    max: [f32; 3],
+}
+
+#[object]
+struct MeshDiagnosisDto {
+    definition: u32,
+    name: String,
+    stage: String,
+    modifiers: usize,
+    closed: bool,
+    boundary_edges: Vec<DiagnosedEdgeDto>,
+    non_manifold_edges: Vec<DiagnosedEdgeDto>,
+    degenerate_faces: Vec<u32>,
+    duplicate_vertices: Vec<Vec<u32>>,
+    dangling_faces: Vec<u32>,
+    surface_area: f32,
+    signed_volume: f32,
+    bounds: BoundsDto,
+}
+
+#[object]
+struct DiagnoseResultDto {
+    tolerance: f32,
+    closed: bool,
+    meshes: Vec<MeshDiagnosisDto>,
 }
 
 #[object(deny_unknown_fields)]
