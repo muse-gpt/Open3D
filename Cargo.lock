@@ -112,6 +112,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-binary-jpeg"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "data-binary-mp4"
+version = "0.1.0"
+
+[[package]]
+name = "data-binary-png"
+version = "0.1.0"
+dependencies = [
+ "data-checksum",
+ "data-compression",
+ "thiserror",
+]
+
+[[package]]
+name = "data-binary-wav"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "data-checksum"
 version = "0.1.0"
 
@@ -233,6 +260,9 @@ dependencies = [
 name = "media-codec"
 version = "0.1.0"
 dependencies = [
+ "data-binary-jpeg",
+ "data-binary-mp4",
+ "data-binary-wav",
  "data-checksum",
  "data-compression",
  "media-digital-signal-processing",
@@ -297,6 +327,7 @@ version = "0.1.0"
 name = "media-viewport"
 version = "0.1.0"
 dependencies = [
+ "data-binary-png",
  "geometry",
  "media-codec",
  "media-image",
@@ -544,7 +575,6 @@ dependencies = [
  "media-skeletal-animation",
  "media-types",
  "media-viewport",
- "serde",
  "serde_json",
 ]
 
