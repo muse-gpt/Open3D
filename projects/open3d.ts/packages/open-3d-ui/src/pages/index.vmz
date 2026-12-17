@@ -188,6 +188,31 @@
                     <p class="hint" v-if="checkOk && !checkFindings.length">拓扑、权重、回绑、限位与应变检查通过。</p>
                 </div>
 
+                <h2>动作与时间线</h2>
+                <div class="edit">
+                    <div class="group">
+                        <button type="button" :class="clipName === '' ? 'btn on' : 'btn'" data-clip="" @click="pickClip">静置</button>
+                        <button type="button" v-for="clip in clips" :key="clip.name" :class="clipName === clip.name ? 'btn on' : 'btn'" :data-clip="clip.name" @click="pickClip">{{ clip.name }}</button>
+                    </div>
+                    <p class="hint" v-if="!clips.length">工程没有存储片段。</p>
+                    <div v-if="clipName">
+                        <label class="field">帧
+                            <input type="range" min="0" :max="frameMax" step="1" :value="frame" data-testid="frame-slider" @input="onFrameInput" />
+                        </label>
+                        <div class="group timeline">
+                            <button class="btn" type="button" data-action="step-back" @click="stepFrame(-1)">◀</button>
+                            <span class="mono frame-count" data-testid="frame-count">{{ frame }} / {{ frameMax }}</span>
+                            <button class="btn" type="button" data-action="step-forward" @click="stepFrame(1)">▶</button>
+                            <button class="btn" type="button" data-action="play" @click="togglePlay">{{ playing ? '暂停' : '播放' }}</button>
+                        </div>
+                    </div>
+                    <label class="field" v-if="pass === 'weights'">权重关节
+                        <select :value="weightJoint" data-testid="weight-joint" @change="onJointInput">
+                            <option v-for="joint in joints" :key="joint.index" :value="joint.index">{{ joint.index }} · {{ joint.name }}</option>
+                        </select>
+                    </label>
+                </div>
+
                 <h2>相机</h2>
                 <dl class="props">
                     <div><dt>视角</dt><dd class="mono">{{ viewId }}</dd></div>
@@ -356,6 +381,17 @@
     margin: 0 0 6px;
     font-size: 12px;
     font-weight: 600;
+}
+
+.timeline {
+    align-items: center;
+    margin-top: 6px;
+}
+
+.frame-count {
+    min-width: 4.2rem;
+    text-align: center;
+    color: var(--muted);
 }
 
 .field {
@@ -708,6 +744,8 @@ const PASS_CHOICES = [
     { id: "normals", label: "法线" },
     { id: "depth", label: "深度" },
     { id: "objectId", label: "对象 ID" },
+    { id: "bones", label: "骨架" },
+    { id: "weights", label: "权重" },
 ];
 const VIEW_DIRECTIONS = {
     "three-quarter": [0.72, 0.38, 0.72],
@@ -764,6 +802,14 @@ export default class WorkbenchPage {
     lastChange = "";
     saveInfo = "";
     exportInfo = "";
+    joints = [];
+    clips = [];
+    clipName = "";
+    frame = 0;
+    frameMax = 10;
+    playing = false;
+    weightJoint = 0;
+    _playTimer = null;
     nextId = 1;
     requestSeq = 0;
     renderStarted = 0;
@@ -843,12 +889,22 @@ export default class WorkbenchPage {
         else if (kind === "export.start") this.applyExport(data.data || {});
     }
 
-    applyScene(summary, details) {
+    applyScene(summary, details, joints) {
         this.summary = summary || { counts: {}, previews: [], objects: [], materials: [], clips: [] };
         this.objects = this.summary.objects || [];
         this.definitions = this.summary.previews || [];
         this.materials = (this.summary.materials || []).map((material, index) => ({ ...material, index }));
         if (details) this.details = details;
+        this.clips = (this.details && this.details.clips) || [];
+        if (joints) this.joints = joints;
+        if (this.clipName && !this.clips.some((clip) => clip.name === this.clipName)) {
+            this.stopPlay();
+            this.clipName = "";
+            this.frame = 0;
+        }
+        const clip = this.clips.find((entry) => entry.name === this.clipName);
+        if (clip) this.frameMax = clip.length;
+        if (!this.joints.some((joint) => joint.index === Number(this.weightJoint))) this.weightJoint = 0;
         this.applyFilter();
         this.refreshSelection();
     }
@@ -861,7 +917,7 @@ export default class WorkbenchPage {
         this.canRedo = data.canRedo === true;
         this.projectPath = data.projectPath || "";
         this.session = { revision: this.revision, sessionId: this.sessionId, build: data.build || {}, capabilities: data.capabilities || {} };
-        this.applyScene(data.summary, data.details);
+        this.applyScene(data.summary, data.details, data.joints || []);
         const build = data.build || {};
         this.buildInfo = `build ${build.version || "?"} · ${build.sourceRev || "?"}${build.dirty ? "*" : ""} · ${build.profile || "?"}`;
         this.statusText = "工程已载入";
@@ -869,8 +925,14 @@ export default class WorkbenchPage {
         if (this.objects.length && !this.selectedKey) {
             this.selectKey("object:" + this.objects[0].id);
         }
-        this.post({ type: "scene.check" });
+        this.postCheck();
         this.requestRender();
+    }
+
+    postCheck() {
+        const request = { type: "scene.check" };
+        if (this.clipName) request.clip = { name: this.clipName, frame: Number(this.frame) };
+        this.post(request);
     }
 
     applyMutation(data, label) {
@@ -887,7 +949,7 @@ export default class WorkbenchPage {
         this.exportInfo = "";
         this.statusText = label;
         this.applyScene(data.summary, data.details);
-        this.post({ type: "scene.check" });
+        this.postCheck();
         this.requestRender();
     }
 
@@ -941,9 +1003,66 @@ export default class WorkbenchPage {
         }
         this.imageUrl = "data:image/png;base64," + images[names[0]];
         const elapsed = Math.round((globalThis.performance ? globalThis.performance.now() : Date.now()) - this.renderStarted);
-        this.renderInfo = `${this.passLabel()} · ${frame.width}×${frame.height} · ${frame.coveredPixels} px · rev ${frame.revision} · ${elapsed} ms`;
+        const poseTag = this.clipName ? ` · ${this.clipName}@${this.frame}` : "";
+        this.renderInfo = `${this.passLabel()}${poseTag} · ${frame.width}×${frame.height} · ${frame.coveredPixels} px · rev ${frame.revision} · ${elapsed} ms`;
         this.rendering = false;
         this.error = "";
+    }
+
+    pickClip(event) {
+        const name = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset.clip : "";
+        this.stopPlay();
+        this.clipName = name || "";
+        this.frame = 0;
+        const clip = this.clips.find((entry) => entry.name === this.clipName);
+        this.frameMax = clip ? clip.length : 10;
+        this.postCheck();
+        this.requestRender();
+    }
+
+    onFrameInput(event) {
+        this.stopPlay();
+        const value = Number(event && event.target ? event.target.value : 0) || 0;
+        this.frame = Math.max(0, Math.min(this.frameMax, Math.round(value)));
+        this.postCheck();
+        this.requestRender();
+    }
+
+    stepFrame(delta) {
+        this.stopPlay();
+        this.frame = Math.max(0, Math.min(this.frameMax, this.frame + delta));
+        this.postCheck();
+        this.requestRender();
+    }
+
+    togglePlay() {
+        if (this.playing) {
+            this.stopPlay();
+            return;
+        }
+        if (!this.clipName) return;
+        this.playing = true;
+        this._playTimer = globalThis.setInterval(() => {
+            if (!this.clipName) {
+                this.stopPlay();
+                return;
+            }
+            this.frame = this.frame >= this.frameMax ? 0 : this.frame + 1;
+            this.requestRender();
+        }, 60);
+    }
+
+    stopPlay() {
+        if (this._playTimer) {
+            globalThis.clearInterval(this._playTimer);
+            this._playTimer = null;
+        }
+        this.playing = false;
+    }
+
+    onJointInput(event) {
+        this.weightJoint = Number(event && event.target ? event.target.value : 0) || 0;
+        if (this.pass === "weights") this.requestRender();
     }
 
     passLabel() {
@@ -1195,7 +1314,7 @@ export default class WorkbenchPage {
         this.activeRequest = this.requestSeq;
         this.renderStarted = globalThis.performance ? globalThis.performance.now() : Date.now();
         const { camera } = this.sceneCamera();
-        this.post({
+        const request = {
             type: "view.render",
             viewId: "main",
             requestId: this.activeRequest,
@@ -1203,7 +1322,10 @@ export default class WorkbenchPage {
             width: 1080,
             height: 760,
             passes: [this.pass],
-        });
+        };
+        if (this.clipName) request.clip = { name: this.clipName, frame: Number(this.frame) };
+        if (this.pass === "weights") request.weightJoint = Number(this.weightJoint);
+        this.post(request);
     }
 }
 </script>

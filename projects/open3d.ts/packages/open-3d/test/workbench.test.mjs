@@ -121,6 +121,68 @@ test('commit, undo and redo report invalidation and stay on one project', () => 
     assert.equal(session.project.revision, 5, 'a stale undo changes nothing');
 });
 
+test('a workbench session exposes joints and clips so poses can be checked and drawn', () => {
+    const project = Project.create();
+    project.edit([
+        { kind: 'add-boxy', name: 'arm', size: [40, 200, 40] },
+        { kind: 'place', name: 'arm', definition: 0 },
+        {
+            kind: 'skeleton-set',
+            joints: [
+                { name: 'root', head: [0, 0, 0], tail: [0, 100, 0], up: [0, 0, 1] },
+                { name: 'elbow', parent: 'root', head: [0, 100, 0], tail: [0, 200, 0], up: [0, 0, 1], hinge: { axis: [0, 0, 1], low: -10, high: 10 } },
+            ],
+        },
+    ]);
+    const ids = project.current().vertices(0).map((vertex) => vertex.id);
+    project.edit([{
+        kind: 'set-weights',
+        definition: 0,
+        weights: ids.map((vertex) => ({ vertex, influences: [{ joint: 1, weight: 1 }] })),
+    }]);
+    const session = new WorkbenchSession(project, { sessionId: 'g3' });
+    const added = ask(session, {
+        type: 'edit.commit',
+        baseRevision: 2,
+        commands: [{
+            kind: 'clip-add',
+            clip: {
+                name: 'bend',
+                length: 4,
+                loopMode: 'once',
+                tracks: [{ joint: 'elbow', keys: [{ at: 0, axis: [0, 0, 1], degrees: 0 }, { at: 4, axis: [0, 0, 1], degrees: 30 }] }],
+            },
+        }],
+    });
+    assert.equal(added.ok, true);
+    const info = ask(session, { type: 'session.open' });
+    assert.equal(info.data.joints.length, 2);
+    assert.equal(info.data.joints[1].name, 'elbow');
+    assert.deepEqual(info.data.details.clips, [{ name: 'bend', length: 4 }]);
+    const restCheck = ask(session, { type: 'scene.check', baseRevision: session.revision });
+    assert.equal(restCheck.ok, true);
+    assert.equal(restCheck.data.report.ok, true);
+    const broken = ask(session, { type: 'scene.check', baseRevision: session.revision, clip: { name: 'bend', frame: 4 } });
+    assert.equal(broken.ok, true);
+    assert.equal(broken.data.report.ok, false, 'a 30 degree hinge violation is reported as a failed check');
+    assert.ok(broken.data.report.findings.some((finding) => finding.code === 'joint_limit'));
+    const camera = { eye: [500, 100, 600], target: [0, 100, 0], projection: { kind: 'orthographic', verticalSize: 400 } };
+    const bones = ask(session, {
+        type: 'view.render',
+        baseRevision: session.revision,
+        camera,
+        width: 160,
+        height: 120,
+        passes: ['bones'],
+        clip: { name: 'bend', frame: 4 },
+    });
+    assert.equal(bones.ok, true);
+    assert.ok(Buffer.from(bones.data.frame.images.bones, 'base64').length > 100, 'the bones pass draws the evaluated skeleton');
+    const stale = session.handle({ id: ++serial, sessionId: 'g3', type: 'view.render', baseRevision: 2, camera, width: 32, height: 32, passes: ['bones'] });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.error.code, 'stale_revision');
+});
+
 test('a refused edit keeps revision, text and dirty state intact', () => {
     const session = new WorkbenchSession(hingeProject(), { sessionId: 's1' });
     const before = session.project.current().text;

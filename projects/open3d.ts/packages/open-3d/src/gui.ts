@@ -202,20 +202,36 @@ export class WorkbenchSession {
         };
     }
 
-    /** Definition-level authoring data the summary omits, such as modifier layers. */
-    private details(): { definitions: { id: number; modifiers: unknown[] }[] } {
+    /** Definition-level authoring data the summary omits, such as modifier layers and clip lengths. */
+    private details(): { definitions: { id: number; modifiers: unknown[] }[]; clips: { name: string; length: number }[] } {
         try {
-            const document = JSON.parse(this.project.current().text) as { definitions?: { id: number; modifiers?: unknown[] }[] };
+            const document = JSON.parse(this.project.current().text) as {
+                definitions?: { id: number; modifiers?: unknown[] }[];
+                clips?: { name?: unknown; length?: unknown }[];
+            };
             return {
                 definitions: (document.definitions ?? []).map((definition) => ({
                     id: definition.id,
                     modifiers: Array.isArray(definition.modifiers) ? definition.modifiers : [],
                 })),
+                clips: (document.clips ?? [])
+                    .filter((clip) => typeof clip.name === 'string')
+                    .map((clip) => ({ name: clip.name as string, length: typeof clip.length === 'number' && clip.length > 0 ? clip.length : 1 })),
             };
         }
         catch {
-            return { definitions: [] };
+            return { definitions: [], clips: [] };
         }
+    }
+
+    /** Rest-pose joints in skeleton/world space so the viewport can draw bones. */
+    private joints(): { index: number; name: string; head: unknown; tail: unknown }[] {
+        return this.project.current().evaluate().joints.map((joint, index) => ({
+            index,
+            name: joint.name,
+            head: joint.head,
+            tail: joint.tail,
+        }));
     }
 
     private sessionInfo(): Record<string, unknown> {
@@ -236,6 +252,7 @@ export class WorkbenchSession {
             },
             summary: this.project.current().summary(),
             details: this.details(),
+            joints: this.joints(),
         };
     }
 
@@ -248,7 +265,7 @@ export class WorkbenchSession {
             case 'scene.list':
                 this.checkSession(request);
                 this.checkRevision(request);
-                return { sessionId: this.sessionId, revision: this.project.revision, summary: this.project.current().summary(), details: this.details() };
+                return { sessionId: this.sessionId, revision: this.project.revision, summary: this.project.current().summary(), details: this.details(), joints: this.joints() };
             case 'scene.check': {
                 this.checkSession(request);
                 this.checkRevision(request);
@@ -265,6 +282,18 @@ export class WorkbenchSession {
                 const options: Record<string, unknown> = {};
                 for (const key of RENDER_KEYS) {
                     if (request[key] !== undefined && request[key] !== null) options[key] = request[key];
+                }
+                // The bones pass needs the evaluated joint segments; the page sends
+                // only a channel name, so the session supplies them from the same
+                // evaluation path the pose uses.
+                const passes = Array.isArray(options.passes) ? options.passes as RenderPass[] : [];
+                if (passes.includes('bones') && !Array.isArray(options.bones)) {
+                    const evaluationRequest: { clip?: unknown; pose?: unknown; fps?: number } = {};
+                    if (request.clip !== undefined && request.clip !== null) evaluationRequest.clip = request.clip;
+                    if (request.pose !== undefined && request.pose !== null) evaluationRequest.pose = request.pose;
+                    if (typeof request.fps === 'number') evaluationRequest.fps = request.fps;
+                    const evaluation = this.project.current().evaluate(evaluationRequest as EvaluateRequest);
+                    options.bones = evaluation.joints.map((joint) => ({ head: joint.head, tail: joint.tail }));
                 }
                 const image = this.project.current().render(options as unknown as RenderOptions);
                 return {
