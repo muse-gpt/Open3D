@@ -1,7 +1,7 @@
 import { composeQuaternions, quaternionFromAxisAngle } from '../document.js';
 import type { Command, GaussianField, ShapeFieldMask } from '../document.js';
 import { defineModel, param, type ModelPort } from '../model.js';
-import { ellipsoid, gridSurface, orientClosed, strand, tubeAlong, type SurfaceMesh, type V3 } from './kit.js';
+import { gridSurface, orientClosed, type SurfaceMesh, type V3 } from './kit.js';
 
 /** Local depth used for the surface fields and a wide z sigma so the face reads as 2D falloff. */
 const FACE_Z = 60;
@@ -16,6 +16,27 @@ function faceField(
     options: Partial<Pick<GaussianField, 'mask' | 'threshold' | 'symmetry' | 'basis'>> = {},
 ): GaussianField {
     return { center, sigma, displacement, ...options };
+}
+
+interface TubeSpec {
+    readonly points: readonly V3[];
+    readonly radii: readonly number[];
+    readonly sides?: number;
+    readonly aspect?: number;
+    readonly up?: V3;
+}
+
+interface StrandSpec {
+    readonly p0: V3;
+    readonly p1: V3;
+    readonly p2: V3;
+    readonly p3: V3;
+    readonly steps: number;
+    readonly width: number;
+    readonly thickness: number;
+    readonly taperStart?: number;
+    readonly taperEnd?: number;
+    readonly up?: V3;
 }
 
 interface ProfileKey {
@@ -178,8 +199,6 @@ export default defineModel({
         const eyeCentre = (side: number): V3 => [side * eyeX, eyeY, 63];
         const eyeRadius = 21.5 * eyeScale;
         const eyeDepth = 0.42;
-        const eyeL = ellipsoid(eyeCentre(1), eyeRadius, eyeRadius * 0.94, eyeRadius * eyeDepth, 14, 26);
-        const eyeR = ellipsoid(eyeCentre(-1), eyeRadius, eyeRadius * 0.94, eyeRadius * eyeDepth, 14, 26);
         /** A clean raised cap on the flattened eyeball: iris or pupil disc. */
         const sphericalCap = (centre: V3, radius: number, coneAngle: number, rings = 3, segments = 26): SurfaceMesh => {
             const positions: V3[] = [[centre[0], centre[1], centre[2] + radius * eyeDepth]];
@@ -211,7 +230,7 @@ export default defineModel({
         const pupilL = sphericalCap(eyeCentre(1), eyeRadius * 1.08, 0.22, 2, 18);
         const pupilR = sphericalCap(eyeCentre(-1), eyeRadius * 1.08, 0.22, 2, 18);
 
-        const lidShell = (side: number): { mesh: SurfaceMesh; lashMesh: SurfaceMesh } => {
+        const lidShell = (side: number): { mesh: SurfaceMesh; lashTube: TubeSpec } => {
             const centre = eyeCentre(side);
             const radiusOuter = eyeRadius + 2.4;
             const radiusInner = eyeRadius + 0.3;
@@ -278,40 +297,44 @@ export default defineModel({
                 const t = column / (columns - 1);
                 return 0.7 + 2.1 * Math.sin(Math.PI * t);
             });
-            const lash = tubeAlong(lashPoints, lashRadii, { sides: 6, aspect: 0.5, up: [0, 0, 1] });
             const mesh = orientClosed({ positions: upper.positions, faces: upper.faces });
             // The lash is its own part so it can take the darker eye material,
             // and it shares the same native blink turn around the eye centre.
-            const lashMesh = orientClosed(lash);
-            return { mesh, lashMesh };
+            const lashTube: TubeSpec = { points: lashPoints, radii: lashRadii, sides: 6, aspect: 0.5, up: [0, 0, 1] };
+            return { mesh, lashTube };
         };
         const lidL = lidShell(1);
         const lidR = lidShell(-1);
 
         // --- eyebrows and pointed ears --------------------------------------
-        const brow = (side: number): SurfaceMesh =>
-            strand(
-                [side * 14 * fw, 42, 86],
-                [side * 26 * fw, 49, 89],
-                [side * 44 * fw, 48, 81],
-                [side * 56 * fw, 40, 72],
-                { steps: 8, width: 3.4, thickness: 2.0, taperStart: 0.7, taperEnd: 0.2, up: [0, 0, 1] },
-            );
-        const browL = brow(1);
-        const browR = brow(-1);
-        const ear = (side: number): SurfaceMesh =>
-            tubeAlong(
-                [
-                    [side * 88 * fw, -18, -4],
-                    [side * 99 * fw, -4, -13],
-                    [side * 109 * fw, 12, -24],
-                    [side * 118 * fw, 32, -34],
-                ],
-                [15, 19, 12, 1.8],
-                { sides: 8, aspect: 0.32, up: [1, 0, 0] },
-            );
-        const earL = ear(1);
-        const earR = ear(-1);
+        const browSpec = (side: number): StrandSpec => ({
+            p0: [side * 14 * fw, 42, 86],
+            p1: [side * 26 * fw, 49, 89],
+            p2: [side * 44 * fw, 48, 81],
+            p3: [side * 56 * fw, 40, 72],
+            steps: 8,
+            width: 3.4,
+            thickness: 2.0,
+            taperStart: 0.7,
+            taperEnd: 0.2,
+            up: [0, 0, 1],
+        });
+        const browL = browSpec(1);
+        const browR = browSpec(-1);
+        const earSpec = (side: number): TubeSpec => ({
+            points: [
+                [side * 88 * fw, -18, -4],
+                [side * 99 * fw, -4, -13],
+                [side * 109 * fw, 12, -24],
+                [side * 118 * fw, 32, -34],
+            ],
+            radii: [15, 19, 12, 1.8],
+            sides: 8,
+            aspect: 0.32,
+            up: [1, 0, 0],
+        });
+        const earL = earSpec(1);
+        const earR = earSpec(-1);
 
         // --- hair: top cap, back curtain, layered fringe, locks --------------
         const capRows: V3[][] = [];
@@ -350,7 +373,7 @@ export default defineModel({
         // Back arc at the back has columns +X and rows up: flip to face out.
         const curtainMesh = { positions: curtainRaw.positions, faces: curtainRaw.faces.map((face) => [...face].reverse()) };
 
-        const fringe: SurfaceMesh[] = [];
+        const fringe: StrandSpec[] = [];
         const bangCount = 11;
         for (let index = 0; index < bangCount; index += 1) {
             const t = index / (bangCount - 1);
@@ -358,37 +381,50 @@ export default defineModel({
             const xRoot = bias * 112 * fw;
             const xTip = bias * 124 * fw + (index % 2 === 0 ? -3 : 4);
             const drop = 46 + 11 * Math.pow(Math.abs(bias) * 2, 1.7) + (Math.abs(bias) < 0.12 ? 2 : 0);
-            fringe.push(
-                strand(
-                    [xRoot * 0.9, 96, 62 + 16 * (1 - Math.abs(bias) * 2)],
-                    [xRoot * 1.02, 84, 89 + 6 * (1 - Math.abs(bias) * 2)],
-                    [xTip * 0.99, 66, 99 + 2 * Math.cos(t * Math.PI)],
-                    [xTip, drop, 102 + 2 * Math.sin(index * 1.7)],
-                    { steps: 11, width: 15.5 + 3.5 * (1 - Math.abs(bias) * 2), thickness: 8.5, taperStart: 0.94, taperEnd: 0.10, up: [0, 0, 1] },
-                ),
-            );
+            fringe.push({
+                p0: [xRoot * 0.9, 96, 62 + 16 * (1 - Math.abs(bias) * 2)],
+                p1: [xRoot * 1.02, 84, 89 + 6 * (1 - Math.abs(bias) * 2)],
+                p2: [xTip * 0.99, 66, 99 + 2 * Math.cos(t * Math.PI)],
+                p3: [xTip, drop, 102 + 2 * Math.sin(index * 1.7)],
+                steps: 11,
+                width: 15.5 + 3.5 * (1 - Math.abs(bias) * 2),
+                thickness: 8.5,
+                taperStart: 0.94,
+                taperEnd: 0.1,
+                up: [0, 0, 1],
+            });
         }
-        const sideLocks: SurfaceMesh[] = [];
+        const sideLocks: StrandSpec[] = [];
         for (const side of [1, -1] as const) {
             const longEnd = -172 * hairLength;
             sideLocks.push(
-                strand(
-                    [side * 94 * fw, 68, 26],
-                    [side * 104 * fw, 26, 56],
-                    [side * 101 * fw, -58, 64],
-                    [side * 88 * fw, longEnd, 34],
-                    { steps: 15, width: 27.0, thickness: 17.0, taperStart: 0.95, taperEnd: 0.30, up: [0, 0, 1] },
-                ),
-                strand(
-                    [side * 88 * fw, 52, 6],
-                    [side * 108 * fw, -6, 18],
-                    [side * 113 * fw, -82, 20],
-                    [side * 100 * fw, longEnd - 24 * hairLength, 8],
-                    { steps: 13, width: 22.0, thickness: 15.0, taperStart: 0.92, taperEnd: 0.26, up: [0, 0, 1] },
-                ),
+                {
+                    p0: [side * 94 * fw, 68, 26],
+                    p1: [side * 104 * fw, 26, 56],
+                    p2: [side * 101 * fw, -58, 64],
+                    p3: [side * 88 * fw, longEnd, 34],
+                    steps: 15,
+                    width: 27.0,
+                    thickness: 17.0,
+                    taperStart: 0.95,
+                    taperEnd: 0.3,
+                    up: [0, 0, 1],
+                },
+                {
+                    p0: [side * 88 * fw, 52, 6],
+                    p1: [side * 108 * fw, -6, 18],
+                    p2: [side * 113 * fw, -82, 20],
+                    p3: [side * 100 * fw, longEnd - 24 * hairLength, 8],
+                    steps: 13,
+                    width: 22.0,
+                    thickness: 15.0,
+                    taperStart: 0.92,
+                    taperEnd: 0.26,
+                    up: [0, 0, 1],
+                },
             );
         }
-        const backLocks: SurfaceMesh[] = [];
+        const backLocks: StrandSpec[] = [];
         const backLockCount = 6;
         for (let index = 0; index < backLockCount; index += 1) {
             const t = index / (backLockCount - 1);
@@ -396,30 +432,35 @@ export default defineModel({
             const xRoot = bias * 108 * fw;
             const xWave = bias * 150 * fw;
             const tipY = (-146 - 44 * Math.sin(t * Math.PI)) * hairLength;
-            backLocks.push(
-                strand(
-                    [xRoot, 68, -96 - 10 * Math.cos(t * Math.PI)],
-                    [xWave * 1.02, -6, -112 - 8 * Math.sin(t * Math.PI)],
-                    [xWave * 1.14, -92 * hairLength, -106],
-                    [xWave * 1.18, tipY, -94 - 8 * Math.cos(t * Math.PI)],
-                    { steps: 13, width: 26 + 6 * Math.sin(t * Math.PI), thickness: 17, taperStart: 0.95, taperEnd: 0.16, up: [0, 0, 1] },
-                ),
-            );
+            backLocks.push({
+                p0: [xRoot, 68, -96 - 10 * Math.cos(t * Math.PI)],
+                p1: [xWave * 1.02, -6, -112 - 8 * Math.sin(t * Math.PI)],
+                p2: [xWave * 1.14, -92 * hairLength, -106],
+                p3: [xWave * 1.18, tipY, -94 - 8 * Math.cos(t * Math.PI)],
+                steps: 13,
+                width: 26 + 6 * Math.sin(t * Math.PI),
+                thickness: 17,
+                taperStart: 0.95,
+                taperEnd: 0.16,
+                up: [0, 0, 1],
+            });
         }
 
         // --- neck and bust ---------------------------------------------------
-        let neck: SurfaceMesh | null = null;
+        let neckSpec: TubeSpec | null = null;
         let bust: SurfaceMesh | null = null;
         if (withBust) {
-            neck = tubeAlong(
-                [
+            neckSpec = {
+                points: [
                     [0, -92 * chin, -8],
                     [0, -140, -10],
                     [0, -188, -14],
                 ],
-                [32, 29, 37],
-                { sides: 16, aspect: 0.86, up: [0, 0, 1] },
-            );
+                radii: [32, 29, 37],
+                sides: 16,
+                aspect: 0.86,
+                up: [0, 0, 1],
+            };
             const bustRows: V3[][] = [];
             const bustSpecs = [
                 { y: -188, rx: 42, rz: 40, zc: -14 },
@@ -458,36 +499,43 @@ export default defineModel({
 
         // --- assemble --------------------------------------------------------
         const commands: Command[] = [];
-        const push = (name: string, mesh: SurfaceMesh): number => {
-            const id = commands.filter((command) => command.kind === 'add-mesh').length;
-            commands.push({ kind: 'add-mesh', name, positions: mesh.positions, faces: mesh.faces });
+        let nextDefinition = 0;
+        const addDefinition = (name: string, command: Command): number => {
+            const id = nextDefinition++;
+            commands.push(command);
             commands.push({ kind: 'place', name, definition: id });
             return id;
         };
-        const faceId = push('face', headMesh);
+        const addMesh = (name: string, mesh: SurfaceMesh): number =>
+            addDefinition(name, { kind: 'add-mesh', name, positions: mesh.positions, faces: mesh.faces });
+        const addEllipsoid = (name: string, center: V3, radii: V3, rows: number, columns: number): number =>
+            addDefinition(name, { kind: 'add-ellipsoid', name, center, radii, rows, columns });
+        const addTube = (name: string, spec: TubeSpec): number => addDefinition(name, { kind: 'add-tube', name, ...spec });
+        const addStrand = (name: string, spec: StrandSpec): number => addDefinition(name, { kind: 'add-strand', name, ...spec });
+        const faceId = addMesh('face', headMesh);
         commands.push({ kind: 'sculpt-field', definition: faceId, fields: faceFields });
-        push('eye.L', eyeL);
-        push('eye.R', eyeR);
-        const irisLId = push('iris.L', irisL);
-        const irisRId = push('iris.R', irisR);
-        const pupilLId = push('pupil.L', pupilL);
-        const pupilRId = push('pupil.R', pupilR);
-        const lidLId = push('eyelid.L', lidL.mesh);
-        const lidRId = push('eyelid.R', lidR.mesh);
-        const lashLId = push('lash.L', lidL.lashMesh);
-        const lashRId = push('lash.R', lidR.lashMesh);
-        const browLId = push('brow.L', browL);
-        const browRId = push('brow.R', browR);
-        push('ear.L', earL);
-        push('ear.R', earR);
-        push('hair.cap', capMesh);
-        push('hair.curtain', curtainMesh);
-        fringe.forEach((mesh, index) => push(`hair.bang.${index}`, mesh));
-        sideLocks.forEach((mesh, index) => push(`hair.side.${index}`, mesh));
-        backLocks.forEach((mesh, index) => push(`hair.back.${index}`, mesh));
-        if (neck && bust) {
-            push('neck', neck);
-            push('bust', bust);
+        addEllipsoid('eye.L', eyeCentre(1), [eyeRadius, eyeRadius * 0.94, eyeRadius * eyeDepth], 14, 26);
+        addEllipsoid('eye.R', eyeCentre(-1), [eyeRadius, eyeRadius * 0.94, eyeRadius * eyeDepth], 14, 26);
+        const irisLId = addMesh('iris.L', irisL);
+        const irisRId = addMesh('iris.R', irisR);
+        const pupilLId = addMesh('pupil.L', pupilL);
+        const pupilRId = addMesh('pupil.R', pupilR);
+        const lidLId = addMesh('eyelid.L', lidL.mesh);
+        const lidRId = addMesh('eyelid.R', lidR.mesh);
+        const lashLId = addTube('lash.L', lidL.lashTube);
+        const lashRId = addTube('lash.R', lidR.lashTube);
+        const browLId = addStrand('brow.L', browL);
+        const browRId = addStrand('brow.R', browR);
+        addTube('ear.L', earL);
+        addTube('ear.R', earR);
+        addMesh('hair.cap', capMesh);
+        addMesh('hair.curtain', curtainMesh);
+        fringe.forEach((spec, index) => addStrand(`hair.bang.${index}`, spec));
+        sideLocks.forEach((spec, index) => addStrand(`hair.side.${index}`, spec));
+        backLocks.forEach((spec, index) => addStrand(`hair.back.${index}`, spec));
+        if (neckSpec && bust) {
+            addTube('neck', neckSpec);
+            addMesh('bust', bust);
         }
         commands.push({ kind: 'morph-field-add', definition: faceId, name: 'smile', fields: smileFields });
         commands.push({ kind: 'morph-field-add', definition: faceId, name: 'mouth-open', fields: openFields });
