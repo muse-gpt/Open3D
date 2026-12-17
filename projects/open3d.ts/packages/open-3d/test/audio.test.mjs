@@ -123,8 +123,9 @@ test('an inserted pause moves unlocked clips and keeps locked clips', () => {
             durationFrames: inserted.results[0].durationFrames,
             totalSamples: inserted.results[0].totalSamples,
             moved: inserted.results[0].moved,
+            lockedClips: inserted.results[0].lockedClips,
         },
-        { durationFrames: 198, totalSamples: 396_000, moved: 1 },
+        { durationFrames: 198, totalSamples: 396_000, moved: 1, lockedClips: ['sfx/locked'] },
     );
     const clips = inserted.document.audioState().tracks[0].clips;
     assert.deepEqual([clips[0].startFrame, clips[0].startSample], [48, 96_000]);

@@ -1322,6 +1322,8 @@ export interface AudioInsertFramesResult {
     readonly durationFrames: number;
     readonly totalSamples: number;
     readonly moved: number;
+    /** Locked `track/clip` ids at or after the pause point whose frames stayed put. */
+    readonly lockedClips: readonly string[];
 }
 
 /** One persisted model parameter: a finite number or a colour string. */
