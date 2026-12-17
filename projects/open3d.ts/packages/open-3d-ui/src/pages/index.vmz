@@ -20,6 +20,14 @@
             <span :class="bridgeReady ? 'status' : 'status bad'" data-testid="bridge-status">{{ statusText }}</span>
         </header>
 
+        <div class="filebar" v-if="session">
+            <input class="path-input mono" type="text" placeholder="工程文件路径，例如 E:\...\hinge.json" :value="filePath" data-testid="file-path" @input="onPathInput" />
+            <button class="btn" type="button" :disabled="busy" data-action="open-path" @click="requestOpen">打开路径</button>
+            <button class="btn" type="button" :disabled="busy || !projectPath" data-action="reload" @click="requestReload">重载</button>
+            <button class="btn" type="button" :disabled="busy" data-action="save-as" @click="requestSaveAs">另存为</button>
+            <span class="hint" v-if="fileHint" data-testid="file-hint">{{ fileHint }}</span>
+        </div>
+
         <div class="banner" v-if="!bridgeReady">
             原生桥不可用。这个页面只在 <code>open-3d gui &lt;project.json&gt;</code> 打开的 WAE WebView 中工作；浏览器里不会加载假项目或假画面。
         </div>
@@ -235,6 +243,18 @@
         <main class="welcome" v-if="!session && bridgeReady">
             <p>{{ statusText }}</p>
         </main>
+
+        <div class="modal" v-if="showPrompt" data-testid="unsaved-prompt">
+            <div class="dialog">
+                <p class="dialog-title">当前工程有未保存修改。</p>
+                <p class="hint">继续前请选择保存并继续、放弃更改，或取消本次操作。</p>
+                <div class="group dialog-actions">
+                    <button class="btn primary" type="button" data-choice="save" @click="resolvePrompt">保存并继续</button>
+                    <button class="btn" type="button" data-choice="discard" @click="resolvePrompt">放弃更改</button>
+                    <button class="btn" type="button" data-choice="cancel" @click="resolvePrompt">取消</button>
+                </div>
+            </div>
+        </div>
     </div>
 </template>
 
@@ -344,6 +364,58 @@
 
 .status.bad {
     color: var(--danger);
+}
+
+.filebar {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+}
+
+.path-input {
+    flex: 1 1 18rem;
+    min-width: 10rem;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 12px;
+}
+
+.modal {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.45);
+}
+
+.dialog {
+    width: min(26rem, 90vw);
+    padding: 16px 18px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+}
+
+.dialog-title {
+    margin-bottom: 6px;
+    font-weight: 600;
+}
+
+.dialog-actions {
+    margin-top: 12px;
+    justify-content: flex-end;
 }
 
 .banner {
@@ -821,6 +893,11 @@ export default class WorkbenchPage {
     lastChange = "";
     saveInfo = "";
     exportInfo = "";
+    filePath = "";
+    fileHint = "";
+    showPrompt = false;
+    pendingAction = null;
+    continueAfterSave = null;
     joints = [];
     clips = [];
     clipName = "";
@@ -894,11 +971,13 @@ export default class WorkbenchPage {
             const failure = data.error || {};
             this.error = `${failure.code || "error"}: ${failure.message || "unknown failure"}`;
             if (kind === "view.render") this.rendering = false;
-            if (kind === "edit.commit" || kind === "edit.undo" || kind === "edit.redo" || kind === "project.save" || kind === "export.start") this.busy = false;
+            if (kind === "edit.commit" || kind === "edit.undo" || kind === "edit.redo" || kind === "project.save" || kind === "export.start" || kind === "project.open" || kind === "project.reload") this.busy = false;
+            if (kind === "project.save") this.continueAfterSave = null;
             if (kind === "session.open") this.statusText = "会话打开失败";
             return;
         }
         if (kind === "session.open" || kind === "scene.list") this.applySession(data.data || {});
+        else if (kind === "project.open" || kind === "project.reload") this.applyOpened(data.data || {}, kind === "project.open" ? "已打开工程" : "已重载工程");
         else if (kind === "view.render") this.applyRender(data.data || {});
         else if (kind === "scene.check") this.applyCheck(data.data || {});
         else if (kind === "edit.commit") this.applyMutation(data.data || {}, "已提交修改");
@@ -906,6 +985,23 @@ export default class WorkbenchPage {
         else if (kind === "edit.redo") this.applyMutation(data.data || {}, "已重做");
         else if (kind === "project.save") this.applySave(data.data || {});
         else if (kind === "export.start") this.applyExport(data.data || {});
+    }
+
+    applyOpened(data, label) {
+        this.busy = false;
+        this.error = "";
+        this.selectedKey = "";
+        this.selectedKind = "";
+        this.selectedObject = null;
+        this.lastChange = "";
+        this.saveInfo = "";
+        this.exportInfo = "";
+        this.stopPlay();
+        this.clipName = "";
+        this.frame = 0;
+        this.applySession(data);
+        this.fileHint = `${label}${data.projectPath ? " · " + data.projectPath : ""}`;
+        this.statusText = label;
     }
 
     applyScene(summary, details, joints) {
@@ -935,6 +1031,7 @@ export default class WorkbenchPage {
         this.canUndo = data.canUndo === true;
         this.canRedo = data.canRedo === true;
         this.projectPath = data.projectPath || "";
+        if (this.projectPath) this.filePath = this.projectPath;
         this.session = { revision: this.revision, sessionId: this.sessionId, build: data.build || {}, capabilities: data.capabilities || {} };
         this.applyScene(data.summary, data.details, data.joints || []);
         const build = data.build || {};
@@ -977,16 +1074,89 @@ export default class WorkbenchPage {
         this.error = "";
         if (data.saved) {
             this.projectPath = data.path || this.projectPath;
+            this.filePath = this.projectPath;
             this.dirty = data.dirty === true;
             this.canUndo = data.canUndo === true;
             this.canRedo = data.canRedo === true;
             this.saveInfo = `已保存 ${data.path}（${data.bytes} 字节）`;
             this.statusText = "已保存";
+            if (this.continueAfterSave) {
+                const action = this.continueAfterSave;
+                this.continueAfterSave = null;
+                this.performAction(action);
+            }
         }
         else {
+            this.continueAfterSave = null;
             this.saveInfo = "";
             this.error = "save_failed: 当前会话没有工程路径，请用 open-3d gui <project.json> 打开工程后再保存";
         }
+    }
+
+    onPathInput(event) {
+        this.filePath = String(event && event.target ? event.target.value : "");
+    }
+
+    requestOpen() {
+        const path = this.filePath.trim();
+        if (!path) {
+            this.error = "invalid_input: 请输入工程文件路径";
+            return;
+        }
+        this.requestAction({ type: "open", path });
+    }
+
+    requestReload() {
+        if (!this.projectPath) return;
+        this.requestAction({ type: "reload" });
+    }
+
+    requestAction(action) {
+        this.error = "";
+        if (this.dirty) {
+            this.pendingAction = action;
+            this.showPrompt = true;
+            return;
+        }
+        this.performAction(action);
+    }
+
+    performAction(action) {
+        if (!action) return;
+        this.busy = true;
+        this.post(action.type === "open" ? { type: "project.open", path: action.path } : { type: "project.reload" });
+    }
+
+    resolvePrompt(event) {
+        const choice = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset.choice : "cancel";
+        const action = this.pendingAction;
+        this.showPrompt = false;
+        if (choice === "save") {
+            this.continueAfterSave = action;
+            this.pendingAction = null;
+            this.save();
+        }
+        else if (choice === "discard") {
+            this.pendingAction = null;
+            this.performAction(action);
+        }
+        else {
+            this.pendingAction = null;
+            this.fileHint = "已取消";
+        }
+    }
+
+    requestSaveAs() {
+        if (this.busy) return;
+        const target = this.filePath.trim();
+        if (!target) {
+            this.error = "invalid_input: 另存为需要先填写目标路径";
+            return;
+        }
+        this.busy = true;
+        this.error = "";
+        this.saveInfo = "";
+        this.post({ type: "project.save", path: target });
     }
 
     applyExport(data) {

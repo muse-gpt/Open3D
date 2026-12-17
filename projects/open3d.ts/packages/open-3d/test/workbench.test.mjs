@@ -203,6 +203,58 @@ test('a refused edit keeps revision, text and dirty state intact', () => {
     assert.equal(session.project.current().text, before);
 });
 
+test('opening another file and reloading replace the live project and reset history', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'open3d-workbench-files-'));
+    try {
+        const pathA = join(directory, 'a.json');
+        const pathB = join(directory, 'b.json');
+        writeFileSync(pathA, hingeProject().current().text);
+        const b = Project.create();
+        b.edit([{ kind: 'add-boxy', name: 'cube', size: [10, 10, 10] }, { kind: 'place', name: 'cube', definition: 0 }]);
+        writeFileSync(pathB, b.current().text);
+        const session = new WorkbenchSession(Project.open(readFileSync(pathA, 'utf8')), { sessionId: 'files', projectPath: pathA });
+        assert.equal(ask(session, { type: 'edit.commit', baseRevision: 1, commands: [{ kind: 'show-object', object: 2, visible: false }] }).ok, true);
+        assert.equal(session.dirty, true);
+
+        const opened = ask(session, { type: 'project.open', path: pathB });
+        assert.equal(opened.ok, true);
+        assert.equal(opened.data.summary.counts.objects, 1);
+        assert.equal(opened.data.summary.counts.definitions, 1);
+        assert.equal(opened.data.canUndo, false, 'a newly opened file starts with empty history');
+        assert.equal(opened.data.dirty, false);
+        assert.equal(opened.data.projectPath, pathB);
+        assert.equal(session.revision, 1);
+
+        const missing = ask(session, { type: 'project.open', path: join(directory, 'missing.json') });
+        assert.equal(missing.ok, false);
+        assert.equal(missing.error.code, 'missing_file');
+        assert.equal(session.revision, 1, 'a refused open leaves the live project alone');
+        const invalidPath = join(directory, 'broken.json');
+        writeFileSync(invalidPath, '{"schema":"not-a-document"}');
+        const invalid = ask(session, { type: 'project.open', path: invalidPath });
+        assert.equal(invalid.ok, false);
+        assert.equal(invalid.error.code, 'invalid_project');
+        assert.equal(session.project.current().summary().counts.objects, 1);
+
+        const asPath = join(directory, 'b-saved-as.json');
+        const savedAs = ask(session, { type: 'project.save', baseRevision: 1, path: asPath });
+        assert.equal(savedAs.ok, true);
+        assert.equal(savedAs.data.path, asPath);
+        assert.equal(JSON.parse(readFileSync(asPath, 'utf8')).revision, 1);
+        assert.equal(ask(session, { type: 'project.save', baseRevision: 1 }).data.path, asPath, 'later saves default to the new path');
+
+        writeFileSync(asPath, readFileSync(asPath, 'utf8').replaceAll('"cube"', '"cube-edited"'));
+        const reloaded = ask(session, { type: 'project.reload' });
+        assert.equal(reloaded.ok, true);
+        assert.equal(reloaded.data.projectPath, asPath);
+        assert.deepEqual(reloaded.data.summary.objects.map((object) => object.name), ['cube-edited']);
+        assert.equal(session.project.current().summary().objects[0].name, 'cube-edited');
+    }
+    finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+});
+
 test('save writes atomically, detects external disk changes and exports derived files', () => {
     const directory = mkdtempSync(join(tmpdir(), 'open3d-workbench-'));
     try {

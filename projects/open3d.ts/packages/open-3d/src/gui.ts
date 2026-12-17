@@ -127,14 +127,14 @@ function renderAnswer(image: RenderImage): { width: number; height: number; cove
  * objects so the same handler serves the WebView page and tests.
  */
 export class WorkbenchSession {
-    readonly project: Project;
+    private currentProject: Project;
     readonly sessionId: string;
     private projectPath: string | undefined;
     private savedText: string;
     private diskText: string | null;
 
     constructor(project: Project, options: WorkbenchSessionOptions = {}) {
-        this.project = project;
+        this.currentProject = project;
         this.sessionId = options.sessionId ?? `workbench-${process.pid}-${Date.now()}`;
         this.projectPath = options.projectPath === undefined ? undefined : resolve(options.projectPath);
         this.savedText = project.current().text;
@@ -142,6 +142,11 @@ export class WorkbenchSession {
         if (this.projectPath !== undefined && existsSync(this.projectPath)) {
             this.diskText = readFileSync(this.projectPath, 'utf8');
         }
+    }
+
+    /** The single live Project behind the window; opening another file replaces it. */
+    get project(): Project {
+        return this.currentProject;
     }
 
     get revision(): number {
@@ -248,12 +253,20 @@ export class WorkbenchSession {
                 readOnly: false,
                 passes: ['clay', 'wire', 'normals', 'depth', 'objectId', 'material', 'bones', 'weights'],
                 formats: ['obj', 'glb'],
-                editing: ['transform', 'modifiers', 'materials', 'visibility', 'undo-redo', 'save', 'export'],
+                editing: ['transform', 'modifiers', 'materials', 'visibility', 'undo-redo', 'save', 'export', 'open', 'reload'],
             },
             summary: this.project.current().summary(),
             details: this.details(),
             joints: this.joints(),
         };
+    }
+
+    /** Swaps the live project after opening or reloading a file; history resets. */
+    private replaceProject(project: Project, projectPath: string, diskText: string): void {
+        this.currentProject = project;
+        this.projectPath = resolve(projectPath);
+        this.savedText = project.current().text;
+        this.diskText = diskText;
     }
 
     private dispatch(kind: string, request: Record<string, unknown>): unknown {
@@ -262,6 +275,31 @@ export class WorkbenchSession {
             case 'session.info':
                 this.checkSession(request);
                 return this.sessionInfo();
+            case 'project.open': {
+                this.checkSession(request);
+                if (typeof request.path !== 'string' || request.path.trim() === '') {
+                    throw new Error('invalid_input: project.open needs a `path`');
+                }
+                const target = resolve(request.path);
+                if (!existsSync(target)) throw new Error(`missing_file: ${target} does not exist`);
+                const text = readFileSync(target, 'utf8');
+                let opened: Project;
+                try {
+                    opened = Project.open(text);
+                }
+                catch (error) {
+                    throw new Error(`invalid_project: ${failure(error).message}`);
+                }
+                this.replaceProject(opened, target, text);
+                return this.sessionInfo();
+            }
+            case 'project.reload': {
+                this.checkSession(request);
+                if (this.projectPath === undefined) throw new Error('invalid_input: the session has no project file to reload');
+                const text = readFileSync(this.projectPath, 'utf8');
+                this.replaceProject(Project.open(text), this.projectPath, text);
+                return this.sessionInfo();
+            }
             case 'scene.list':
                 this.checkSession(request);
                 this.checkRevision(request);
