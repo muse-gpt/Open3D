@@ -1473,6 +1473,53 @@ test('a model module places namespaced geometry and nested modules at ports', ()
     assert.equal(project.edit([{ kind: 'add-material', name: 'x', color: '#fff' }]).document.revision, revision + 1, 'the project keeps editing after refusals');
 });
 
+test('placed model records persist through save and reopen', () => {
+    const Horn = defineModel({
+        key: 'creatures/horn',
+        params: { length: param.length({ default: 60, min: 10, max: 200 }) },
+        build(m, p) {
+            m.edit([
+                { kind: 'add-boxy', name: 'horn', size: [10, p.length, 10] },
+                { kind: 'place', name: 'horn', definition: 0, transform: { translation: [0, p.length / 2, 0] } },
+            ]);
+            return { ports: { tip: { point: [0, p.length, 0] } } };
+        },
+    });
+    const Character = defineModel({
+        key: 'characters/demo',
+        params: { scale: param.scalar({ default: 1, min: 0.1, max: 10 }) },
+        build(m, p) {
+            m.edit([
+                { kind: 'add-boxy', name: 'body', size: [100, 200, 100] },
+                { kind: 'place', name: 'body', definition: 0, transform: { translation: [0, 100 * p.scale, 0] } },
+            ]);
+            const base = m.port([0, 200 * p.scale, 0]);
+            const left = m.place(Horn, { key: 'horn.L', params: { length: 80 }, at: base, local: { translation: [40, 0, 0] } });
+            m.place(Horn, { key: 'horn.R', params: { length: 60 }, at: base, local: { translation: [-40, 0, 0] } });
+            return { ports: { leftTip: left.ports.tip } };
+        },
+    });
+    const project = Project.create();
+    const hero = project.placeModel(Character, { key: 'hero', params: { scale: 2 } });
+    assert.equal(project.current().summary().models.length, 3, 'one record per placed instance');
+    const record = project.current().models().find((entry) => entry.path === 'hero/horn.R');
+    assert.deepEqual(record.params, [{ name: 'length', number: 60 }]);
+    assert.deepEqual(record.definitions, [project.current().models().find((entry) => entry.path === 'hero/horn.R').definitions[0]]);
+    const reopened = Project.open(project.current().text);
+    assert.equal(reopened.models().length, 3, 'reopen restores the model registry');
+    assert.equal(reopened.inspectModel('hero').definitionKey, 'characters/demo');
+    assert.deepEqual(reopened.inspectModel('hero').params, { scale: 2 });
+    assert.deepEqual(reopened.inspectModel('hero/horn.R').params, { length: 60 });
+    assert.deepEqual(reopened.inspectModel('hero').objects, [...hero.objects]);
+    assert.deepEqual(reopened.inspectModel('hero').ports.leftTip.point, hero.ports.leftTip.point);
+    assert.throws(() => reopened.placeModel(Character, { key: 'hero' }), /already exists/, 'duplicate paths are refused after reopen');
+    const forgotten = reopened.edit([{ kind: 'forget-model', path: 'hero/horn.R' }]);
+    assert.equal(forgotten.results[0].removed, true);
+    assert.equal(forgotten.results[0].models, 2);
+    assert.equal(forgotten.changed.models, 'changed');
+    assert.equal(reopened.current().models().length, 2);
+});
+
 test('colour parameters and face parameters reshape the head module', () => {
     const Tint = defineModel({
         key: 'test/tint',
