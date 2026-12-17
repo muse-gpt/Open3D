@@ -9,8 +9,8 @@
 
 use std::collections::BTreeMap;
 
-use geometry::{Ease, Quat, Vec3};
-use media_rig::{Clip, Curve, Influence, JointId, Key, LoopMode, Pose, Skeleton, Skin, solve_two_bone};
+use geometry::{Quat, Vec3};
+use media_rig::{Clip, Influence, JointId, Key, Pose, Skeleton, Skin, solve_two_bone};
 use media_types::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};

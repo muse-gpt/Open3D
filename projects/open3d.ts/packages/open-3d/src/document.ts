@@ -242,7 +242,10 @@ export type Command =
     | {
           readonly kind: 'assign-material';
           readonly definition: number;
-          readonly point: Vec3;
+          /** A local point inside the face to assign; give this or `by`. */
+          readonly point?: Vec3;
+          /** The faces to assign; give this or `point`. */
+          readonly by?: FaceSelection;
           readonly slot: number;
           readonly tolerance?: number;
       }
@@ -289,6 +292,8 @@ export interface MaterialResult {
     readonly color: string;
     readonly definition?: number;
     readonly face?: number;
+    /** Every face the assignment reached, in ascending id order. */
+    readonly faces?: readonly number[];
 }
 
 /** A definition was chamfered along the edges it named. */
@@ -433,6 +438,66 @@ export interface RenderAnswer {
     readonly coveredPixels: number;
     readonly revision: number;
     readonly images: Readonly<Record<string, string>>;
+}
+
+/** What to evaluate: a declared pose, a stored clip at a project frame, or neither. */
+export interface EvaluateRequest {
+    /** A declared skeleton and its rotations; mutually exclusive with `clip`. */
+    readonly pose?: RenderPose;
+    /** A stored clip sampled at a project frame through its window. */
+    readonly clip?: { readonly name: string; readonly frame: number };
+    /** Frames per second used for `timeSeconds`; defaults to 24. */
+    readonly fps?: number;
+}
+
+/** One joint of an evaluation, in skeleton space, millimetres and radians. */
+export interface EvaluatedJoint {
+    readonly name: string;
+    readonly parent: string | null;
+    readonly head: Vec3;
+    readonly tail: Vec3;
+    readonly length: number;
+    /** Local turn in `xyzw` order. */
+    readonly rotation: Quaternion;
+    /** Local translation offset in millimetres. */
+    readonly translation: Vec3;
+    /** World transform as a column-major 4×4 array, the layout glTF uses. */
+    readonly world: readonly number[];
+}
+
+/** One shape key and the weight the evaluation actually used. */
+export interface EvaluatedMorph {
+    readonly definition: number;
+    readonly morph: string;
+    readonly weight: number;
+}
+
+/** One placement and its evaluated world-space geometry. */
+export interface EvaluatedObject {
+    readonly id: number;
+    readonly name: string;
+    readonly sourceDefinition: number;
+    readonly visible: boolean;
+    /** Definition the view assigned; present for visible placements. */
+    readonly definition?: number;
+    /** Rest placement transform plus any clip offset, column-major 4×4. */
+    readonly transform?: readonly number[];
+    /** Placement translation offset from the clip, in millimetres. */
+    readonly offset?: Vec3;
+    /** Deformed world-space vertices; absent for hidden placements. */
+    readonly vertices?: readonly DocumentVertex[];
+}
+
+/** The complete state at one instant of one revision. */
+export interface Evaluation {
+    readonly revision: number;
+    readonly frame: number | null;
+    readonly fps: number;
+    readonly timeSeconds: number | null;
+    readonly joints: readonly EvaluatedJoint[];
+    readonly morphs: readonly EvaluatedMorph[];
+    readonly materials: DocumentSummary['materials'];
+    readonly objects: readonly EvaluatedObject[];
 }
 
 /** The images one render produced; each pass is a PNG the host writes itself. */
@@ -749,6 +814,17 @@ export class ModelDocument {
      */
     render(options: RenderOptions): RenderImage {
         return RenderImage.from(native.docRender(this.text, JSON.stringify(options)));
+    }
+
+    /**
+     * Evaluates this revision at one instant: joint world transforms, effective
+     * morph weights, placement transforms and deformed world-space vertices.
+     *
+     * A `pose` and a `clip` are mutually exclusive; neither asks for the rest
+     * state. The document is never rewritten, so the revision stays put.
+     */
+    evaluate(options: EvaluateRequest = {}): Evaluation {
+        return JSON.parse(native.docEvaluate(this.text, JSON.stringify(options))) as Evaluation;
     }
 }
 

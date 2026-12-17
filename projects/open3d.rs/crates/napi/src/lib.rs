@@ -148,6 +148,16 @@ fn doc_export_obj(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
+/// Evaluates the document at one instant and answers joints, morphs, placements
+/// and deformed world-space vertices as JSON text.
+#[function(js_name = "docEvaluate")]
+fn doc_evaluate(ctx: CallContext) -> Result<JsValue> {
+    let document = ctx.arg(0)?.as_string()?;
+    let request = optional_argument(&ctx, 1)?;
+    let text = doc::evaluate(&document, &request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
 /// Renders the document through one camera and answers the passes as base64 PNG.
 ///
 /// The request carries the camera, the frame size and the passes to produce.
@@ -263,6 +273,7 @@ register_module![
     doc_diagnose,
     doc_vertices,
     doc_export_obj,
+    doc_evaluate,
     doc_render,
     rig_pose,
     rig_deform,

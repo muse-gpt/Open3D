@@ -11,6 +11,8 @@ description = "Open3D acceptance: unit, axis, identity and mesh contract regress
 
 [dev-dependencies]
 geometry = { workspace = true }
+media-mesh = { workspace = true }
 media-types = { workspace = true }
+media-viewport = { workspace = true }
 open3d-napi = { path = "../napi" }
 serde_json = { workspace = true }
