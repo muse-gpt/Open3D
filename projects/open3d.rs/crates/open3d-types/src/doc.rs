@@ -60,14 +60,20 @@ pub fn apply(document: &str, commands: &str, base: Option<u32>) -> Result<String
 }
 
 /// Reports what changed between two revisions of a document.
+pub fn diff_typed(before: &str, after: &str) -> Result<media_mesh::ChangeSet, Error> {
+    let earlier = decode_document(before)?;
+    let later = decode_document(after)?;
+    Ok(later.changes_since(&earlier))
+}
+
+/// Reports what changed between two revisions of a document.
 ///
 /// Both texts must be readable documents. The answer is the same change set
 /// `apply` attaches to a batch, so undo, redo and comparisons across a reload
 /// use one definition of "what changed".
 pub fn diff(before: &str, after: &str) -> Result<String, Error> {
-    let earlier = decode_document(before)?;
-    let later = decode_document(after)?;
-    serde_json::to_string(&later.changes_since(&earlier)).map_err(|error| Error::invalid_input(format!("changes: {error}")))
+    let changes = diff_typed(before, after)?;
+    serde_json::to_string(&changes).map_err(|error| Error::invalid_input(format!("changes: {error}")))
 }
 
 /// Reads the optional `base` revision of an edit request.

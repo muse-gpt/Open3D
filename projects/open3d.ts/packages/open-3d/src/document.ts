@@ -1165,7 +1165,7 @@ export class ModelDocument {
      * comparisons across a reopen agree on what must be refreshed.
      */
     changesSince(earlier: ModelDocument): ChangeSet {
-        return JSON.parse(native.docDiff(earlier.text, this.text)) as ChangeSet;
+        return native.docDiff(earlier.text, this.text) as ChangeSet;
     }
 
     /** Ids, names, counts, previews and world bounds. */

@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 
 
-use open3d::{Error, check, clip, contract as core, doc, review, rigid, skeletal_animation};
+use open3d::{Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
 use wae_napi::{Bytes, CallContext, JsValue, Nullable, Result, function, json_text_to_js, object, register_module};
 
 /// Library version used by `@wae/open-3d`.
@@ -155,10 +155,11 @@ fn doc_apply(ctx: CallContext, document: String, commands: String, request: Opti
     json_text_to_js(ctx.env(), &text)
 }
 
-/// Reports what changed between two document revisions as JSON text.
+/// Reports what changed between two document revisions.
 #[function(js_name = "docDiff")]
-fn doc_diff(before: String, after: String) -> Result<String> {
-    doc::diff(&before, &after).map_err(native_error)
+fn doc_diff(before: String, after: String) -> Result<ChangeSetDto> {
+    let changes = doc::diff_typed(&before, &after).map_err(native_error)?;
+    Ok(change_set_dto(changes))
 }
 
 /// Gives restored content a newer revision and answers the canonical text.
@@ -785,6 +786,69 @@ struct CheckReportDto {
     findings: Vec<CheckFindingDto>,
 }
 
+#[object]
+struct IdDeltaDto {
+    before: usize,
+    after: usize,
+    kept: usize,
+    added: Vec<u32>,
+    removed: Vec<u32>,
+}
+
+#[object]
+struct TopologyDeltaDto {
+    vertices: IdDeltaDto,
+    faces: IdDeltaDto,
+}
+
+#[object]
+struct DefinitionChangeDto {
+    id: u32,
+    kind: String,
+    reasons: Vec<String>,
+    name: String,
+    topology: Option<TopologyDeltaDto>,
+}
+
+#[object]
+struct ObjectChangeDto {
+    id: u32,
+    kind: String,
+    reasons: Vec<String>,
+    name: String,
+}
+
+#[object]
+struct MaterialChangeDto {
+    slot: u32,
+    name: String,
+    change: String,
+}
+
+#[object]
+struct TextureChangeDto {
+    index: u32,
+    name: String,
+    change: String,
+}
+
+#[object]
+struct ClipChangeDto {
+    name: String,
+    change: String,
+}
+
+#[object]
+struct ChangeSetDto {
+    definitions: Vec<DefinitionChangeDto>,
+    objects: Vec<ObjectChangeDto>,
+    affected: Vec<u32>,
+    materials: Vec<MaterialChangeDto>,
+    textures: Vec<TextureChangeDto>,
+    skeleton: Option<String>,
+    clips: Vec<ClipChangeDto>,
+}
+
 #[object(deny_unknown_fields)]
 struct StampDto {
     revision: u32,
@@ -1115,6 +1179,56 @@ struct PickResultDto {
     width: u32,
     height: u32,
     hit: Nullable<PickHitDto>,
+}
+
+fn id_delta_dto(delta: change::IdDelta) -> IdDeltaDto {
+    IdDeltaDto { before: delta.before, after: delta.after, kept: delta.kept, added: delta.added, removed: delta.removed }
+}
+
+fn change_set_dto(changes: change::ChangeSet) -> ChangeSetDto {
+    ChangeSetDto {
+        definitions: changes
+            .definitions
+            .into_iter()
+            .map(|item| DefinitionChangeDto {
+                id: item.id,
+                kind: change::presence_name(item.kind).to_owned(),
+                reasons: item.reasons.into_iter().map(|reason| change::definition_reason_name(reason).to_owned()).collect(),
+                name: item.name,
+                topology: item.topology.map(|topology| TopologyDeltaDto {
+                    vertices: id_delta_dto(topology.vertices),
+                    faces: id_delta_dto(topology.faces),
+                }),
+            })
+            .collect(),
+        objects: changes
+            .objects
+            .into_iter()
+            .map(|item| ObjectChangeDto {
+                id: item.id,
+                kind: change::presence_name(item.kind).to_owned(),
+                reasons: item.reasons.into_iter().map(|reason| change::object_reason_name(reason).to_owned()).collect(),
+                name: item.name,
+            })
+            .collect(),
+        affected: changes.affected,
+        materials: changes
+            .materials
+            .into_iter()
+            .map(|item| MaterialChangeDto { slot: item.slot, name: item.name, change: change::presence_name(item.change).to_owned() })
+            .collect(),
+        textures: changes
+            .textures
+            .into_iter()
+            .map(|item| TextureChangeDto { index: item.index, name: item.name, change: change::presence_name(item.change).to_owned() })
+            .collect(),
+        skeleton: changes.skeleton.map(|value| change::presence_name(value).to_owned()),
+        clips: changes
+            .clips
+            .into_iter()
+            .map(|item| ClipChangeDto { name: item.name, change: change::presence_name(item.change).to_owned() })
+            .collect(),
+    }
 }
 
 fn check_request_into_core(request: CheckRequestDto) -> doc::CheckOptions {
