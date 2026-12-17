@@ -1,0 +1,11 @@
+{
+    "name": "open3d-expression-head",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "check": "node --experimental-strip-types index.ts"
+    },
+    "dependencies": {
+        "@wae/open-3d": "link:../../packages/open-3d"
+    }
+}
