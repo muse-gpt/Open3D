@@ -243,6 +243,12 @@
                 <div class="edit audio" data-testid="audio-panel">
                     <p class="hint" v-if="!audioState">工程没有时间轴音轨。</p>
                     <div v-else>
+                        <div class="group timeline">
+                            <button class="btn" type="button" data-action="audio-play" :disabled="busy" @click="toggleAudioPlayback">{{ audioPlaybackState === "playing" ? "暂停音轨" : audioPlaybackState === "paused" ? "续播音轨" : "播放音轨" }}</button>
+                            <button class="btn" type="button" data-action="audio-audition" :disabled="busy" @click="auditionAudioFrame">试听当前帧</button>
+                            <button class="btn" type="button" data-action="audio-stop" :disabled="audioPlaybackState === 'stopped'" @click="stopAudioPlayback">停止</button>
+                            <span class="mono frame-count" data-testid="audio-position">{{ audioPositionFrame }} / {{ audioState.durationFrames }}</span>
+                        </div>
                         <dl class="props">
                             <div><dt>时基</dt><dd class="mono">{{ audioState.numerator }}/{{ audioState.denominator }} · {{ audioState.sampleRate }} Hz</dd></div>
                             <div><dt>长度</dt><dd class="mono">{{ audioState.durationFrames }} 帧 · {{ audioState.totalSamples }} 采样</dd></div>
@@ -977,6 +983,9 @@ export default class WorkbenchPage {
     joints = [];
     clips = [];
     audioState = null;
+    audioPlaybackState = "stopped";
+    audioPositionFrame = 0;
+    _audioTimer = null;
     clipName = "";
     frame = 0;
     frameMax = 10;
@@ -1097,6 +1106,7 @@ export default class WorkbenchPage {
         else if (kind === "export.start") this.applyExport(data.data || {});
         else if (kind === "view.pick") this.applyPick(data.data || {});
         else if (kind === "audio.state") this.applyAudioState(data.data || {});
+        else if (kind === "audio.playback.start" || kind === "audio.playback.control") this.applyAudioPlayback(data.data || {});
     }
 
     applyPick(data) {
@@ -1149,6 +1159,9 @@ export default class WorkbenchPage {
         this.saveInfo = "";
         this.exportInfo = "";
         this.stopPlay();
+        this.stopAudioPoll();
+        this.audioPlaybackState = "stopped";
+        this.audioPositionFrame = 0;
         this.clipName = "";
         this.frame = 0;
         this.applySession(data);
@@ -1211,6 +1224,52 @@ export default class WorkbenchPage {
     applyAudioState(data) {
         if (data.sessionId && this.sessionId && data.sessionId !== this.sessionId) return;
         this.audioState = data.audio || null;
+    }
+
+    applyAudioPlayback(data) {
+        const playback = data.playback || {};
+        this.audioPlaybackState = playback.state || "stopped";
+        this.audioPositionFrame = Number(playback.positionFrame) || 0;
+        if (this.audioPlaybackState === "playing") this.startAudioPoll();
+        else this.stopAudioPoll();
+    }
+
+    startAudioPoll() {
+        if (this._audioTimer) return;
+        this._audioTimer = setInterval(() => {
+            if (this.audioPlaybackState === "playing") this.post({ type: "audio.playback.control", action: "status" });
+        }, 100);
+    }
+
+    stopAudioPoll() {
+        if (this._audioTimer) {
+            clearInterval(this._audioTimer);
+            this._audioTimer = null;
+        }
+    }
+
+    toggleAudioPlayback() {
+        if (!this.audioState) return;
+        if (this.audioPlaybackState === "playing") {
+            this.post({ type: "audio.playback.control", action: "pause" });
+        }
+        else if (this.audioPlaybackState === "paused") {
+            this.post({ type: "audio.playback.control", action: "resume" });
+        }
+        else {
+            this.post({ type: "audio.playback.start", startFrame: 0, loopEnabled: false });
+        }
+    }
+
+    auditionAudioFrame() {
+        if (!this.audioState) return;
+        const last = Math.max(0, this.audioState.durationFrames - 1);
+        const start = Math.max(0, Math.min(Math.floor(Number(this.frame) || 0), last));
+        this.post({ type: "audio.playback.start", startFrame: start, endFrame: start + 1, loopEnabled: false });
+    }
+
+    stopAudioPlayback() {
+        this.post({ type: "audio.playback.control", action: "stop" });
     }
 
     toggleAudioMute(track) {
