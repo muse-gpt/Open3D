@@ -302,6 +302,12 @@
                             <button class="btn" type="button" data-action="audio-stop" :disabled="audioPlaybackState === 'stopped'" @click="stopAudioPlayback">停止</button>
                             <span class="mono frame-count" data-testid="audio-position">{{ audioPositionFrame }} / {{ audioState.durationFrames }}</span>
                         </div>
+                        <div class="group timeline">
+                            <label class="field compact">监听音量
+                                <input type="range" min="0" max="2" step="0.05" :value="audioMonitorGain" data-testid="audio-monitor-gain" @input="onAudioMonitorGain" />
+                            </label>
+                            <span class="mono row-tag">{{ Math.round(audioMonitorGain * 100) }}%</span>
+                        </div>
                         <dl class="props">
                             <div><dt>时基</dt><dd class="mono">{{ audioState.numerator }}/{{ audioState.denominator }} · {{ audioState.sampleRate }} Hz</dd></div>
                             <div><dt>长度</dt><dd class="mono">{{ audioState.durationFrames }} 帧 · {{ audioState.totalSamples }} 采样</dd></div>
@@ -312,6 +318,7 @@
                                 <span class="row-name">{{ track.name }}</span>
                                 <span class="row-tag mono">{{ track.trackKind }} · {{ Math.round(track.gain * 100) }}%</span>
                                 <button class="btn" type="button" :data-audio-mute="track.id" :disabled="busy" @click="toggleAudioMute(track)">{{ track.muted ? "已静音" : "静音" }}</button>
+                                <button class="btn" type="button" :data-audio-solo="track.id" :disabled="busy" @click="toggleAudioSolo(track)">{{ isAudioSolo(track.id) ? "取消独听" : "独听" }}</button>
                             </div>
                             <p class="hint" v-if="!track.clips.length">这条轨道没有片段。</p>
                             <div class="audio-clip" v-for="clip in track.clips" :key="clip.id">
@@ -1169,6 +1176,8 @@ export default class WorkbenchPage {
     _clipSeq = 0;
     audioPlaybackState = "stopped";
     audioPositionFrame = 0;
+    audioMonitorGain = 1;
+    audioSolo = [];
     _audioTimer = null;
     clipName = "";
     frame = 0;
@@ -1352,6 +1361,8 @@ export default class WorkbenchPage {
         this.stopAudioPoll();
         this.audioPlaybackState = "stopped";
         this.audioPositionFrame = 0;
+        this.audioMonitorGain = 1;
+        this.audioSolo = [];
         this.audioPeaks = {};
         this._clipSeq = 0;
         this.presetName = "";
@@ -1740,6 +1751,20 @@ export default class WorkbenchPage {
         }
     }
 
+    startAudioAtFrame(frame, endFrame) {
+        if (!this.audioState) return;
+        const last = Math.max(0, this.audioState.durationFrames - 1);
+        const start = Math.max(0, Math.min(Math.floor(Number(frame) || 0), last));
+        const payload = {
+            startFrame: start,
+            ...(endFrame === undefined ? {} : { endFrame }),
+            loopEnabled: false,
+            monitorGain: Number(this.audioMonitorGain),
+        };
+        if (this.audioSolo.length) payload.soloTracks = [...this.audioSolo];
+        this.post({ type: "audio.playback.start", ...payload });
+    }
+
     toggleAudioPlayback() {
         if (!this.audioState) return;
         if (this.audioPlaybackState === "playing") {
@@ -1749,7 +1774,7 @@ export default class WorkbenchPage {
             this.post({ type: "audio.playback.control", action: "resume" });
         }
         else {
-            this.post({ type: "audio.playback.start", startFrame: 0, loopEnabled: false });
+            this.startAudioAtFrame(this.frame);
         }
     }
 
@@ -1757,7 +1782,24 @@ export default class WorkbenchPage {
         if (!this.audioState) return;
         const last = Math.max(0, this.audioState.durationFrames - 1);
         const start = Math.max(0, Math.min(Math.floor(Number(this.frame) || 0), last));
-        this.post({ type: "audio.playback.start", startFrame: start, endFrame: start + 1, loopEnabled: false });
+        this.startAudioAtFrame(start, start + 1);
+    }
+
+    onAudioMonitorGain(event) {
+        const value = Number(event && event.target ? event.target.value : 1);
+        this.audioMonitorGain = Number.isFinite(value) ? Math.max(0, Math.min(2, value)) : 1;
+        if (this.audioPlaybackState === "playing") this.startAudioAtFrame(this.audioPositionFrame);
+    }
+
+    isAudioSolo(trackId) {
+        return this.audioSolo.includes(trackId);
+    }
+
+    toggleAudioSolo(track) {
+        if (!track || this.busy) return;
+        const id = track.id;
+        this.audioSolo = this.audioSolo.includes(id) ? this.audioSolo.filter((entry) => entry !== id) : [...this.audioSolo, id];
+        if (this.audioPlaybackState === "playing") this.startAudioAtFrame(this.audioPositionFrame);
     }
 
     stopAudioPlayback() {
@@ -1766,9 +1808,12 @@ export default class WorkbenchPage {
 
     toggleAudioMute(track) {
         if (!track || this.busy) return;
+        const playing = this.audioPlaybackState === "playing";
+        const position = this.audioPositionFrame;
         this.submitCommands([
             { kind: "audio-track-update", id: track.id, muted: !track.muted },
         ]);
+        if (playing) this.startAudioAtFrame(position);
     }
 
     postCheck() {
