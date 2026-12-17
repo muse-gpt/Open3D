@@ -149,6 +149,23 @@ export function workbenchContentDir(explicit?: string, mode: WorkbenchMode = 'ed
     return require(resolve(here, mode === 'viewer' ? 'gui-viewer' : 'gui'), `the shipped ${mode} UI`);
 }
 
+/** Read-only request kinds that never close an open live edit. */
+const LIVE_PASSTHROUGH = new Set([
+    'view.render',
+    'view.pick',
+    'scene.list',
+    'scene.check',
+    'preset.thumbnail',
+    'session.open',
+    'session.info',
+    'audio.state',
+    'audio.mix',
+    'audio.waveform',
+    'clip.sample',
+    'audio.playback.start',
+    'audio.playback.control',
+]);
+
 /** Splits an SDK error message like `invalid_input: ...` into code and text. */
 function failure(error: unknown): { code: string; message: string } {
     const message = error instanceof Error ? error.message : String(error);
@@ -270,6 +287,7 @@ export class WorkbenchSession {
     private diskText: string | null;
     private savedPresets: ModelPreset[] = [];
     private presetThumbnails = new Map<string, ReturnType<typeof renderAnswer>>();
+    private liveModel: { path: string; before: ModelDocument } | null = null;
 
     constructor(project: Project, options: WorkbenchSessionOptions = {}) {
         this.currentProject = project;
@@ -315,6 +333,9 @@ export class WorkbenchSession {
         const id = request.id ?? null;
         const kind = typeof request.type === 'string' ? request.type : '';
         try {
+            if (this.liveModel && !(kind === 'model.reconfigure' && request.live === true) && kind !== 'model.liveEnd' && !LIVE_PASSTHROUGH.has(kind)) {
+                this.endLiveModel();
+            }
             const data = this.dispatch(kind, request);
             return { type: 'reply', id, ok: true, data };
         }
@@ -322,6 +343,31 @@ export class WorkbenchSession {
             const { code, message } = failure(error);
             return { type: 'reply', id, ok: false, error: { code, message } };
         }
+    }
+
+    /** Closes an open live edit as one undo step and reports the aggregate change. */
+    private endLiveModel(): Record<string, unknown> | null {
+        const live = this.liveModel;
+        if (!live) return null;
+        this.liveModel = null;
+        this.project.commitTransaction();
+        const after = this.project.current();
+        const instance = this.project.model.inspect(live.path);
+        return {
+            sessionId: this.sessionId,
+            revision: this.project.revision,
+            path: live.path,
+            changed: after.changesSince(live.before),
+            results: [],
+            summary: after.summary(),
+            details: this.details(),
+            dirty: this.dirty,
+            canUndo: this.canUndo,
+            canRedo: this.canRedo,
+            ...(instance === undefined
+                ? {}
+                : { model: { path: instance.path, key: instance.key, definitionKey: instance.definitionKey, params: instance.params } }),
+        };
     }
 
     private checkSession(request: Record<string, unknown>): void {
@@ -522,6 +568,7 @@ export class WorkbenchSession {
             'model.replace',
             'preset.apply',
             'preset.save',
+            'model.liveEnd',
         ];
         if (this.mode === 'viewer' && writes.includes(kind)) {
             throw new Error(`read_only: the viewer refuses \`${kind}\`; open the file in \`open-3d editor\` to change it`);
@@ -784,11 +831,18 @@ export class WorkbenchSession {
             }
             case 'model.reconfigure': {
                 this.checkSession(request);
-                this.checkRevision(request);
+                if (request.live !== true) this.checkRevision(request);
                 const path = request.path;
                 if (typeof path !== 'string' || path.trim() === '') throw new Error('invalid_input: model.reconfigure needs a `path`');
                 const params = readParams(request.params, false) ?? {};
                 const preserve = request.preserve === undefined ? true : Boolean(request.preserve);
+                if (request.live === true) {
+                    if (!this.liveModel || this.liveModel.path !== path) {
+                        if (this.liveModel) this.endLiveModel();
+                        this.project.beginTransaction();
+                        this.liveModel = { path, before: this.project.current() };
+                    }
+                }
                 const before = this.project.current();
                 let instance: ModelInstanceRef;
                 try {
@@ -798,6 +852,24 @@ export class WorkbenchSession {
                     throw inputError(error);
                 }
                 return this.modelAnswer(instance, before, 'model-reconfigure');
+            }
+            case 'model.liveEnd': {
+                this.checkSession(request);
+                const answer = this.endLiveModel();
+                if (answer) return answer;
+                const after = this.project.current();
+                return {
+                    sessionId: this.sessionId,
+                    revision: this.project.revision,
+                    path: null,
+                    changed: after.changesSince(after),
+                    results: [],
+                    summary: after.summary(),
+                    details: this.details(),
+                    dirty: this.dirty,
+                    canUndo: this.canUndo,
+                    canRedo: this.canRedo,
+                };
             }
             case 'model.replace': {
                 this.checkSession(request);

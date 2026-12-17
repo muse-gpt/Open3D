@@ -587,6 +587,19 @@ test('the workbench reconfigures parts, swaps hair and applies presets as single
         const missingThumb = ask(session, { type: 'preset.thumbnail', name: 'missing-preset' });
         assert.equal(missingThumb.ok, false);
         assert.equal(missingThumb.error.code, 'invalid_input');
+        const liveStart = ask(session, { type: 'model.reconfigure', baseRevision: appliedSaved.data.revision, path: 'head', params: { eyeSize: 1.02 }, preserve: true, live: true });
+        assert.equal(liveStart.ok, true, JSON.stringify(liveStart));
+        const liveNext = ask(session, { type: 'model.reconfigure', path: 'head', params: { eyeSize: 1.08 }, preserve: true, live: true });
+        assert.equal(liveNext.ok, true, JSON.stringify(liveNext));
+        const liveEnded = ask(session, { type: 'model.liveEnd' });
+        assert.equal(liveEnded.ok, true, JSON.stringify(liveEnded));
+        assert.ok(Math.abs(liveEnded.data.details.models.find((entry) => entry.path === 'head').params.eyeSize - 1.08) < 1e-4);
+        const liveUndo = ask(session, { type: 'edit.undo', baseRevision: liveEnded.data.revision });
+        assert.equal(liveUndo.ok, true, JSON.stringify(liveUndo));
+        assert.ok(
+            Math.abs(liveUndo.data.details.models.find((entry) => entry.path === 'head').params.eyeSize - 1) < 1e-4,
+            'one undo restores the pre-drag eye size',
+        );
     }
     finally {
         rmSync(dir, { recursive: true, force: true });

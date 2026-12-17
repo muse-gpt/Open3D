@@ -210,7 +210,7 @@
                         <div class="morph-row" v-for="row in model.rows" :key="row.name">
                             <span class="mono morph-name">{{ row.name }}</span>
                             <input v-if="row.kind === 'color'" type="text" class="mono param-color" :value="row.value" :data-model="model.path" :data-param="row.name" @change="onModelParamInput" />
-                            <input v-else type="range" :min="row.min" :max="row.max" :step="row.step" :value="row.value" :data-model="model.path" :data-param="row.name" @change="onModelParamInput" />
+                            <input v-else type="range" :min="row.min" :max="row.max" :step="row.step" :value="row.value" :data-model="model.path" :data-param="row.name" @input="onModelParamLive" @change="onModelParamCommit" />
                             <span class="mono morph-value">{{ row.display }}</span>
                             <button class="btn tiny" type="button" :disabled="busy" :data-model="model.path" :data-reset-param="row.name" @click="resetModelParam">复位</button>
                         </div>
@@ -1080,6 +1080,9 @@ export default class WorkbenchPage {
     presetName = "";
     presetHint = "";
     presetUrls = [];
+    _liveTimer = null;
+    _livePending = null;
+    _liveOpen = false;
     baselinePreset = null;
     selectedKind = "";
     selectedObject = null;
@@ -1226,7 +1229,7 @@ export default class WorkbenchPage {
         else if (kind === "view.pick") this.applyPick(data.data || {});
         else if (kind === "audio.state") this.applyAudioState(data.data || {});
         else if (kind === "audio.playback.start" || kind === "audio.playback.control") this.applyAudioPlayback(data.data || {});
-        else if (kind === "model.reconfigure") this.applyMutation(data.data || {}, "已更新参数");
+        else if (kind === "model.reconfigure" || kind === "model.liveEnd") this.applyMutation(data.data || {}, "已更新参数");
         else if (kind === "model.replace") this.applyMutation(data.data || {}, "已更换部件");
         else if (kind === "preset.apply") this.applyMutation(data.data || {}, "已应用预设");
         else if (kind === "preset.save") this.applyPresetSaved(data.data || {});
@@ -1289,6 +1292,12 @@ export default class WorkbenchPage {
         this.presetName = "";
         this.presetHint = "";
         this.releasePresetThumbnails();
+        if (this._liveTimer) {
+            clearTimeout(this._liveTimer);
+            this._liveTimer = null;
+        }
+        this._livePending = null;
+        this._liveOpen = false;
         this.baselinePreset = null;
         this.clipName = "";
         this.frame = 0;
@@ -1386,6 +1395,44 @@ export default class WorkbenchPage {
         this.busy = true;
         this.error = "";
         this.post({ type: "model.reconfigure", path, params: { [name]: value }, preserve: true });
+    }
+
+    onModelParamLive(event) {
+        if (!this.bridgeReady) return;
+        const target = event && event.target ? event.target : null;
+        const dataset = target && target.dataset ? target.dataset : {};
+        const path = dataset.model || "";
+        const name = dataset.param || "";
+        if (!path || !name) return;
+        const value = Number(target.value);
+        if (!Number.isFinite(value)) return;
+        this._livePending = { path, name, value };
+        if (this._liveTimer) return;
+        this._liveTimer = setTimeout(() => {
+            this._liveTimer = null;
+            this.flushModelLive();
+        }, 80);
+    }
+
+    flushModelLive() {
+        if (this._liveTimer) {
+            clearTimeout(this._liveTimer);
+            this._liveTimer = null;
+        }
+        const pending = this._livePending;
+        if (!pending) return;
+        this._livePending = null;
+        this._liveOpen = true;
+        this.error = "";
+        this.post({ type: "model.reconfigure", path: pending.path, params: { [pending.name]: pending.value }, preserve: true, live: true });
+    }
+
+    onModelParamCommit() {
+        this.flushModelLive();
+        if (this._liveOpen) {
+            this._liveOpen = false;
+            this.post({ type: "model.liveEnd" });
+        }
     }
 
     resetModelParam(event) {
