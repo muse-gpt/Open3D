@@ -1,0 +1,66 @@
+<template>
+    <div :class="'app-root ' + themeClass">
+        <slot />
+    </div>
+</template>
+
+<style>
+* {
+    box-sizing: border-box;
+}
+
+html,
+body,
+#app,
+.app-root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+}
+
+body {
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p {
+    margin: 0;
+}
+
+button,
+input,
+select {
+    font: inherit;
+}
+
+button {
+    cursor: pointer;
+}
+
+button:disabled {
+    cursor: default;
+}
+
+code,
+.mono {
+    font-family: "Cascadia Code", "Consolas", monospace;
+}
+</style>
+
+<script client>
+export default class Application {
+    themeClass = "theme-light";
+
+    onMount() {
+        const dark = globalThis.matchMedia && globalThis.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) this.themeClass = "theme-dark";
+    }
+}
+</script>

@@ -1,0 +1,925 @@
+<template>
+    <div :class="'wb ' + themeClass">
+        <header class="top">
+            <div class="brand">Open3D<span>审看工作台</span></div>
+            <div class="meta" v-if="session">
+                <span class="pill mono">rev {{ session.revision }}</span>
+                <span class="pill">摆放 {{ summary.counts.objects }}</span>
+                <span class="pill">定义 {{ summary.counts.definitions }}</span>
+                <span class="pill">面 {{ summary.counts.faces }}</span>
+                <span class="pill">骨骼 {{ summary.counts.joints }}</span>
+            </div>
+            <div class="spacer"></div>
+            <div class="group">
+                <button type="button" :class="theme === 'light' ? 'chip on' : 'chip'" data-theme="light" @click="setTheme('light')">浅色</button>
+                <button type="button" :class="theme === 'dark' ? 'chip on' : 'chip'" data-theme="dark" @click="setTheme('dark')">深色</button>
+                <button type="button" :class="theme === 'contrast' ? 'chip on' : 'chip'" data-theme="contrast" @click="setTheme('contrast')">高对比</button>
+            </div>
+            <span :class="bridgeReady ? 'status' : 'status bad'" data-testid="bridge-status">{{ statusText }}</span>
+        </header>
+
+        <div class="banner" v-if="!bridgeReady">
+            原生桥不可用。这个页面只在 <code>open-3d gui &lt;project.json&gt;</code> 打开的 WAE WebView 中工作；浏览器里不会加载假项目或假画面。
+        </div>
+        <div class="banner bad" v-if="error" data-testid="error">{{ error }}</div>
+
+        <main class="body" v-if="session">
+            <aside class="rail">
+                <input
+                    class="filter mono"
+                    type="search"
+                    placeholder="筛选对象或定义…"
+                    :value="filterText"
+                    data-testid="filter"
+                    @input="onFilterInput"
+                />
+                <h2>摆放 <span class="count">{{ filteredObjects.length }}</span></h2>
+                <button
+                    type="button"
+                    v-for="object in filteredObjects"
+                    :key="object.id"
+                    :class="selectedKey === 'object:' + object.id ? 'row on' : 'row'"
+                    :data-key="'object:' + object.id"
+                    :data-object-id="object.id"
+                    @click="selectRow"
+                >
+                    <span class="row-name">{{ object.name }}</span>
+                    <span class="row-tag mono">#{{ object.id }} · d{{ object.definition }}</span>
+                </button>
+                <p class="empty" v-if="!filteredObjects.length">没有匹配的摆放。</p>
+
+                <h2>定义 <span class="count">{{ filteredDefinitions.length }}</span></h2>
+                <button
+                    type="button"
+                    v-for="preview in filteredDefinitions"
+                    :key="preview.definition"
+                    :class="selectedKey === 'definition:' + preview.definition ? 'row on' : 'row'"
+                    :data-key="'definition:' + preview.definition"
+                    :data-definition-id="preview.definition"
+                    @click="selectRow"
+                >
+                    <span class="row-name">{{ preview.name }}</span>
+                    <span class="row-tag mono">#{{ preview.definition }} · {{ preview.faces }}f</span>
+                </button>
+                <p class="empty" v-if="!filteredDefinitions.length">没有匹配的定义。</p>
+
+                <h2>材质 <span class="count">{{ summary.materials.length }}</span></h2>
+                <div class="mat" v-for="material in materials" :key="material.index">
+                    <span class="swatch" :style="'background:' + material.color"></span>
+                    <span class="row-name">{{ material.name }}</span>
+                    <span class="row-tag mono">#{{ material.index }}</span>
+                </div>
+
+                <h2>骨架与片段</h2>
+                <dl class="counts">
+                    <div><dt>关节</dt><dd class="mono">{{ summary.counts.joints }}</dd></div>
+                    <div><dt>动作片段</dt><dd class="mono">{{ summary.counts.clips }}</dd></div>
+                    <div><dt>贴图</dt><dd class="mono">{{ summary.counts.textures }}</dd></div>
+                    <div><dt>可见摆放</dt><dd class="mono">{{ summary.counts.visibleObjects }}</dd></div>
+                </dl>
+                <div class="clips" v-if="summary.clips.length">
+                    <span class="pill mono" v-for="clip in summary.clips" :key="clip">{{ clip }}</span>
+                </div>
+            </aside>
+
+            <section class="stage">
+                <div class="toolbar">
+                    <div class="group">
+                        <button
+                            type="button"
+                            v-for="preset in viewPresets"
+                            :key="preset.id"
+                            :class="viewId === preset.id ? 'btn on' : 'btn'"
+                            :data-view="preset.id"
+                            @click="pickView"
+                        >{{ preset.label }}</button>
+                    </div>
+                    <div class="group">
+                        <button type="button" :class="projection === 'orthographic' ? 'btn on' : 'btn'" data-projection="orthographic" @click="setProjection('orthographic')">正交</button>
+                        <button type="button" :class="projection === 'perspective' ? 'btn on' : 'btn'" data-projection="perspective" @click="setProjection('perspective')">透视</button>
+                    </div>
+                    <div class="group">
+                        <button
+                            type="button"
+                            v-for="choice in passChoices"
+                            :key="choice.id"
+                            :class="pass === choice.id ? 'btn on' : 'btn'"
+                            :data-pass="choice.id"
+                            @click="pickPass"
+                        >{{ choice.label }}</button>
+                    </div>
+                    <div class="spacer"></div>
+                    <button class="btn primary" type="button" :disabled="rendering" data-testid="render" @click="requestRender">
+                        {{ rendering ? '渲染中…' : '重新渲染' }}
+                    </button>
+                </div>
+
+                <div class="viewport">
+                    <img v-if="imageUrl" :src="imageUrl" alt="viewport render" data-testid="viewport-image" />
+                    <div class="vp-empty" v-else>
+                        <p>正在读取视口…</p>
+                    </div>
+                    <div class="vp-hint mono" v-if="renderInfo" data-testid="render-info">{{ renderInfo }}</div>
+                    <div class="vp-progress" v-if="rendering"></div>
+                </div>
+
+                <footer class="statusbar">
+                    <span v-if="session" class="mono">rev {{ session.revision }}</span>
+                    <span v-if="session">对象 {{ summary.counts.objects }}</span>
+                    <span v-if="session">材质 {{ summary.counts.materials }}</span>
+                    <span class="spacer"></span>
+                    <span class="mono" v-if="buildInfo">{{ buildInfo }}</span>
+                    <span>只读审看</span>
+                </footer>
+            </section>
+
+            <aside class="inspector">
+                <h2>属性检查器</h2>
+                <div v-if="selectedTitle">
+                    <div class="insp-title">{{ selectedTitle }}</div>
+                    <dl class="props">
+                        <div v-for="row in selectedRows" :key="row.label">
+                            <dt>{{ row.label }}</dt>
+                            <dd class="mono">{{ row.value }}</dd>
+                        </div>
+                    </dl>
+                    <p class="hint" v-if="!selectedRows.length">没有更多字段。</p>
+                </div>
+                <p class="empty" v-else>在左侧对象树或视口里选择一项。</p>
+
+                <h2>诊断</h2>
+                <div class="diagnostics">
+                    <p :class="checkOk ? 'ok' : 'bad'" data-testid="check-status">{{ checkStatus }}</p>
+                    <p class="finding mono" v-for="finding in checkFindings" :key="finding">{{ finding }}</p>
+                    <p class="hint" v-if="checkOk && !checkFindings.length">拓扑、权重、回绑、限位与应变检查通过。</p>
+                </div>
+
+                <h2>相机</h2>
+                <dl class="props">
+                    <div><dt>视角</dt><dd class="mono">{{ viewId }}</dd></div>
+                    <div><dt>投影</dt><dd class="mono">{{ projection }}</dd></div>
+                    <div><dt>通道</dt><dd class="mono">{{ pass }}</dd></div>
+                    <div><dt>请求</dt><dd class="mono">#{{ activeRequest }}</dd></div>
+                </dl>
+            </aside>
+        </main>
+
+        <main class="welcome" v-if="!session && bridgeReady">
+            <p>{{ statusText }}</p>
+        </main>
+    </div>
+</template>
+
+<style>
+.wb {
+    --bg: #f5f6f8;
+    --surface: #ffffff;
+    --surface-2: #eef0f4;
+    --ink: #18202c;
+    --muted: #667184;
+    --line: #dde2ea;
+    --accent: #2f6fed;
+    --accent-ink: #ffffff;
+    --danger: #c0392b;
+    --ok: #1e7a45;
+    --stage: #20242c;
+    --stage-ink: #c8d0dc;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100vh;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+}
+
+.wb.theme-dark {
+    --bg: #151920;
+    --surface: #1c212b;
+    --surface-2: #262c38;
+    --ink: #e6eaf1;
+    --muted: #93a0b4;
+    --line: #333b4a;
+    --accent: #5b8def;
+    --accent-ink: #0c1220;
+    --danger: #ef7a6d;
+    --ok: #62c58b;
+    --stage: #0f1218;
+    --stage-ink: #aab4c4;
+}
+
+.wb.theme-contrast {
+    --bg: #000000;
+    --surface: #000000;
+    --surface-2: #141414;
+    --ink: #ffffff;
+    --muted: #d8d8d8;
+    --line: #ffffff;
+    --accent: #ffe14d;
+    --accent-ink: #000000;
+    --danger: #ff6b6b;
+    --ok: #58f08a;
+    --stage: #000000;
+    --stage-ink: #ffffff;
+}
+
+.top {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+}
+
+.brand {
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+}
+
+.brand span {
+    margin-left: 8px;
+    color: var(--muted);
+    font-weight: 500;
+    font-size: 12px;
+}
+
+.meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.pill {
+    padding: 1px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.spacer {
+    flex: 1;
+}
+
+.status {
+    color: var(--ok);
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.status.bad {
+    color: var(--danger);
+}
+
+.banner {
+    flex: 0 0 auto;
+    padding: 9px 14px;
+    border-bottom: 1px solid #f0d6a8;
+    background: #fff8e8;
+    color: #7a5a12;
+}
+
+.banner.bad {
+    border-color: #f2c4bd;
+    background: #fdf0ee;
+    color: var(--danger);
+}
+
+.banner code {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.06);
+}
+
+.body {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.rail {
+    flex: 0 0 15rem;
+    padding: 12px 10px 24px;
+    border-right: 1px solid var(--line);
+    background: var(--surface);
+    overflow-y: auto;
+}
+
+.filter {
+    width: 100%;
+    padding: 6px 8px;
+    margin-bottom: 4px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--ink);
+}
+
+.rail h2,
+.inspector h2 {
+    margin: 14px 0 6px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+}
+
+.count {
+    margin-left: 4px;
+    font-weight: 400;
+    letter-spacing: 0;
+}
+
+.row {
+    display: flex;
+    width: 100%;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 0 3px;
+    padding: 5px 7px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink);
+    text-align: left;
+}
+
+.row:hover {
+    border-color: var(--line);
+    background: var(--surface-2);
+}
+
+.row.on {
+    border-color: var(--accent);
+    background: var(--surface-2);
+}
+
+.row-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.row-tag {
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.mat {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 3px 4px;
+}
+
+.swatch {
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+}
+
+.counts {
+    display: grid;
+    margin: 0;
+    gap: 2px;
+}
+
+.counts div {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.counts dt {
+    color: var(--muted);
+}
+
+.counts dd {
+    margin: 0;
+}
+
+.clips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 8px;
+}
+
+.empty,
+.hint {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.stage {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-direction: column;
+    padding: 10px 12px 8px;
+    gap: 8px;
+}
+
+.toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.group {
+    display: flex;
+    gap: 4px;
+}
+
+.btn,
+.chip {
+    padding: 5px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--ink);
+    white-space: nowrap;
+}
+
+.btn:hover:not(:disabled),
+.chip:hover {
+    border-color: var(--accent);
+}
+
+.btn.on,
+.chip.on {
+    border-color: var(--accent);
+    background: var(--surface-2);
+    font-weight: 600;
+}
+
+.btn.primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+}
+
+.btn.primary:disabled {
+    opacity: 0.55;
+}
+
+.viewport {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--stage);
+    overflow: hidden;
+}
+
+.viewport img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    display: block;
+}
+
+.vp-empty {
+    color: var(--stage-ink);
+    text-align: center;
+}
+
+.vp-hint {
+    position: absolute;
+    left: 10px;
+    bottom: 8px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.55);
+    color: #dfe6f0;
+    font-size: 11px;
+}
+
+.vp-progress {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 3px;
+    width: 35%;
+    background: var(--accent);
+    animation: vp-slide 0.9s linear infinite;
+}
+
+@keyframes vp-slide {
+    from {
+        transform: translateX(-100%);
+    }
+    to {
+        transform: translateX(300%);
+    }
+}
+
+.statusbar {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 12px;
+    padding: 3px 2px 0;
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.inspector {
+    flex: 0 0 17rem;
+    padding: 12px 12px 24px;
+    border-left: 1px solid var(--line);
+    background: var(--surface);
+    overflow-y: auto;
+}
+
+.insp-title {
+    margin-bottom: 6px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.props {
+    display: grid;
+    margin: 0 0 8px;
+    gap: 3px;
+}
+
+.props div {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.props dt {
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.props dd {
+    margin: 0;
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+
+.diagnostics {
+    margin-bottom: 4px;
+}
+
+.ok {
+    color: var(--ok);
+    font-weight: 600;
+}
+
+.bad {
+    color: var(--danger);
+    font-weight: 600;
+}
+
+.finding {
+    margin: 3px 0 0;
+    color: var(--danger);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+
+.welcome {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+}
+</style>
+
+<script client>
+const VIEW_PRESETS = [
+    { id: "three-quarter", label: "3/4" },
+    { id: "front", label: "正面" },
+    { id: "side", label: "侧面" },
+    { id: "back", label: "背面" },
+];
+const PASS_CHOICES = [
+    { id: "clay", label: "灰模" },
+    { id: "wire", label: "线框" },
+    { id: "material", label: "材质" },
+    { id: "normals", label: "法线" },
+    { id: "depth", label: "深度" },
+    { id: "objectId", label: "对象 ID" },
+];
+const VIEW_DIRECTIONS = {
+    "three-quarter": [0.72, 0.38, 0.72],
+    front: [0, 0.06, 1],
+    side: [1, 0.06, 0.02],
+    back: [0, 0.06, -1],
+};
+
+export default class WorkbenchPage {
+    bridgeReady = false;
+    statusText = "等待原生桥";
+    error = "";
+    theme = "light";
+    themeClass = "theme-light";
+    session = null;
+    summary = { counts: {}, previews: [], objects: [], materials: [], clips: [] };
+    materials = [];
+    objects = [];
+    definitions = [];
+    filteredObjects = [];
+    filteredDefinitions = [];
+    filterText = "";
+    viewPresets = VIEW_PRESETS;
+    passChoices = PASS_CHOICES;
+    viewId = "three-quarter";
+    projection = "orthographic";
+    pass = "clay";
+    selectedKey = "";
+    selectedTitle = "";
+    selectedRows = [];
+    imageUrl = "";
+    renderInfo = "";
+    rendering = false;
+    activeRequest = 0;
+    buildInfo = "";
+    checkOk = false;
+    checkStatus = "尚未检查";
+    checkFindings = [];
+    nextId = 1;
+    requestSeq = 0;
+    renderStarted = 0;
+    sessionId = "";
+    revision = 0;
+    pending = new Map();
+    _webview = null;
+
+    onMount() {
+        const dark = globalThis.matchMedia && globalThis.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (dark) this.setTheme("dark");
+        const webview = globalThis.chrome && globalThis.chrome.webview;
+        if (!webview || !webview.postMessage) {
+            this.statusText = "原生桥不可用";
+            this.bridgeReady = false;
+            return;
+        }
+        this._webview = webview;
+        this.bridgeReady = true;
+        this.statusText = "已连接原生宿主";
+        if (webview.addEventListener) {
+            webview.addEventListener("message", (event) => this.onHostMessage(event));
+        }
+        this.post({ type: "session.open" });
+    }
+
+    setTheme(theme) {
+        this.theme = theme;
+        this.themeClass = "theme-" + theme;
+    }
+
+    post(message) {
+        if (!this._webview) return 0;
+        const id = this.nextId;
+        this.nextId += 1;
+        const envelope = { ...message, id };
+        if (message.type !== "session.open" && this.sessionId) {
+            envelope.sessionId = this.sessionId;
+        }
+        if (message.type === "view.render" || message.type === "scene.list" || message.type === "scene.check" || message.type === "project.save") {
+            if (this.revision > 0) envelope.baseRevision = this.revision;
+        }
+        this.pending.set(id, message.type);
+        this._webview.postMessage(JSON.stringify(envelope));
+        return id;
+    }
+
+    onHostMessage(event) {
+        let data = event && event.data;
+        if (typeof data === "string") {
+            try {
+                data = JSON.parse(data);
+            }
+            catch {
+                return;
+            }
+        }
+        if (!data || typeof data !== "object") return;
+        if (data.type !== "reply") return;
+        const kind = this.pending.get(data.id);
+        this.pending.delete(data.id);
+        if (!data.ok) {
+            const failure = data.error || {};
+            this.error = `${failure.code || "error"}: ${failure.message || "unknown failure"}`;
+            if (kind === "view.render") this.rendering = false;
+            if (kind === "session.open") this.statusText = "会话打开失败";
+            return;
+        }
+        if (kind === "session.open" || kind === "scene.list") this.applySession(data.data || {});
+        else if (kind === "view.render") this.applyRender(data.data || {});
+        else if (kind === "scene.check") this.applyCheck(data.data || {});
+    }
+
+    applySession(data) {
+        this.sessionId = data.sessionId || "";
+        this.revision = data.revision || 0;
+        this.session = { revision: this.revision, sessionId: this.sessionId, build: data.build || {}, capabilities: data.capabilities || {} };
+        this.summary = data.summary || { counts: {}, previews: [], objects: [], materials: [], clips: [] };
+        this.objects = this.summary.objects || [];
+        this.definitions = this.summary.previews || [];
+        this.materials = (this.summary.materials || []).map((material, index) => ({ ...material, index }));
+        const build = data.build || {};
+        this.buildInfo = `build ${build.version || "?"} · ${build.sourceRev || "?"}${build.dirty ? "*" : ""} · ${build.profile || "?"}`;
+        this.statusText = "工程已载入";
+        this.error = "";
+        this.applyFilter();
+        if (this.objects.length && !this.selectedKey) {
+            this.selectKey("object:" + this.objects[0].id);
+        }
+        this.post({ type: "scene.check" });
+        this.requestRender();
+    }
+
+    applyCheck(data) {
+        const report = data.report || {};
+        this.checkOk = report.ok === true;
+        const findings = report.findings || [];
+        this.checkFindings = findings.map((finding) => `${finding.code}: ${finding.message}`);
+        if (this.checkOk) {
+            this.checkStatus = "检查通过";
+        }
+        else {
+            this.checkStatus = `发现 ${findings.length} 项问题`;
+        }
+    }
+
+    applyRender(data) {
+        if (data.sessionId !== this.sessionId || data.revision !== this.revision) return;
+        if (data.requestId !== this.activeRequest) return;
+        const frame = data.frame || {};
+        const images = frame.images || {};
+        const names = Object.keys(images);
+        if (!names.length) {
+            this.error = "渲染器没有返回图像。";
+            this.rendering = false;
+            return;
+        }
+        this.imageUrl = "data:image/png;base64," + images[names[0]];
+        const elapsed = Math.round((globalThis.performance ? globalThis.performance.now() : Date.now()) - this.renderStarted);
+        this.renderInfo = `${this.passLabel()} · ${frame.width}×${frame.height} · ${frame.coveredPixels} px · rev ${frame.revision} · ${elapsed} ms`;
+        this.rendering = false;
+        this.error = "";
+    }
+
+    passLabel() {
+        const found = PASS_CHOICES.find((choice) => choice.id === this.pass);
+        return found ? found.label : this.pass;
+    }
+
+    onFilterInput(event) {
+        this.filterText = String(event && event.target ? event.target.value : "");
+        this.applyFilter();
+    }
+
+    applyFilter() {
+        const needle = this.filterText.trim().toLowerCase();
+        const matches = (name, tag) => !needle || name.toLowerCase().includes(needle) || String(tag).toLowerCase().includes(needle);
+        this.filteredObjects = this.objects.filter((object) => matches(object.name, object.id));
+        this.filteredDefinitions = this.definitions.filter((preview) => matches(preview.name, preview.definition));
+    }
+
+    selectRow(event) {
+        const key = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset.key : "";
+        this.selectKey(key);
+    }
+
+    selectKey(key) {
+        this.selectedKey = key;
+        if (key.startsWith("object:")) {
+            const id = Number(key.slice(7));
+            const object = this.objects.find((entry) => entry.id === id);
+            if (!object) return;
+            const definition = this.definitions.find((entry) => entry.definition === object.definition);
+            const min = object.worldBounds ? object.worldBounds.min : [0, 0, 0];
+            const max = object.worldBounds ? object.worldBounds.max : [0, 0, 0];
+            this.selectedTitle = `摆放 · ${object.name}`;
+            this.selectedRows = [
+                { label: "对象 id", value: String(object.id) },
+                { label: "源定义", value: `#${object.definition} ${definition ? definition.name : ""}` },
+                { label: "可见", value: object.visible ? "是" : "否" },
+                { label: "世界最小", value: this.triple(min) },
+                { label: "世界最大", value: this.triple(max) },
+                { label: "材质覆盖", value: String((object.materialOverrides || []).length) },
+            ];
+            return;
+        }
+        if (key.startsWith("definition:")) {
+            const id = Number(key.slice(11));
+            const preview = this.definitions.find((entry) => entry.definition === id);
+            if (!preview) return;
+            this.selectedTitle = `定义 · ${preview.name}`;
+            this.selectedRows = [
+                { label: "定义 id", value: String(preview.definition) },
+                { label: "控制顶点", value: String(preview.vertices) },
+                { label: "控制面", value: String(preview.faces) },
+                { label: "求值面", value: String(preview.evaluatedFaces) },
+                { label: "修改器", value: String(preview.modifiers) },
+                { label: "形态键", value: String(preview.morphs) },
+                { label: "面组", value: (preview.groups || []).join(", ") || "无" },
+                { label: "已蒙皮", value: preview.skinned ? `是（${preview.weightedVertices} 顶点）` : "否" },
+            ];
+        }
+    }
+
+    triple(values) {
+        return `[${Number(values[0] || 0).toFixed(1)}, ${Number(values[1] || 0).toFixed(1)}, ${Number(values[2] || 0).toFixed(1)}]`;
+    }
+
+    pickView(event) {
+        const id = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset.view : "";
+        if (!id) return;
+        this.viewId = id;
+        this.requestRender();
+    }
+
+    setProjection(projection) {
+        if (this.projection === projection) return;
+        this.projection = projection;
+        this.requestRender();
+    }
+
+    pickPass(event) {
+        const id = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset.pass : "";
+        if (!id) return;
+        this.pass = id;
+        this.requestRender();
+    }
+
+    sceneCamera() {
+        const bounds = this.summary.worldBounds;
+        let center = [0, 0, 0];
+        let extent = 200;
+        if (bounds && bounds.min && bounds.max) {
+            const span = [bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2]];
+            if (span.every((value) => Number.isFinite(value) && value >= 0)) {
+                center = [(bounds.min[0] + bounds.max[0]) / 2, (bounds.min[1] + bounds.max[1]) / 2, (bounds.min[2] + bounds.max[2]) / 2];
+                extent = Math.max(span[0], span[1], span[2], 10);
+                if (!Number.isFinite(extent) || extent <= 0) extent = 200;
+            }
+        }
+        const direction = VIEW_DIRECTIONS[this.viewId] || VIEW_DIRECTIONS["three-quarter"];
+        const length = Math.hypot(direction[0], direction[1], direction[2]) || 1;
+        const distance = extent * 2.4 + 600;
+        const eye = [
+            center[0] + (direction[0] / length) * distance,
+            center[1] + (direction[1] / length) * distance,
+            center[2] + (direction[2] / length) * distance,
+        ];
+        return {
+            center,
+            extent,
+            camera: {
+                eye,
+                target: center,
+                up: [0, 1, 0],
+                projection: this.projection === "perspective"
+                    ? { kind: "perspective", verticalFovDegrees: 35 }
+                    : { kind: "orthographic", verticalSize: extent * 1.2 },
+            },
+        };
+    }
+
+    requestRender() {
+        if (!this.session || !this.bridgeReady) return;
+        this.rendering = true;
+        this.error = "";
+        this.requestSeq += 1;
+        this.activeRequest = this.requestSeq;
+        this.renderStarted = globalThis.performance ? globalThis.performance.now() : Date.now();
+        const { camera } = this.sceneCamera();
+        this.post({
+            type: "view.render",
+            viewId: "main",
+            requestId: this.activeRequest,
+            camera,
+            width: 1080,
+            height: 760,
+            passes: [this.pass],
+        });
+    }
+}
+</script>

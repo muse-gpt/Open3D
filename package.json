@@ -4,9 +4,11 @@
     "type": "module",
     "packageManager": "pnpm@10.15.0",
     "scripts": {
-        "build": "pnpm run build:napi && pnpm run build:ts",
+        "build": "pnpm run build:napi && pnpm run build:ts && pnpm run build:ui",
         "build:ts": "pnpm --filter @wae/open-3d run build",
         "build:napi": "cargo build -p open3d-napi --release && node scripts/stage-native.mjs",
+        "build:ui": "pnpm --filter @wae/open-3d-ui run build && pnpm --filter @wae/open-3d-ui run stage",
+        "check:ui": "pnpm --filter @wae/open-3d-ui run check",
         "test": "pnpm --filter @wae/open-3d run test",
         "test:install": "node scripts/check-install.mjs",
         "check:examples": "node scripts/check-examples.mjs",
