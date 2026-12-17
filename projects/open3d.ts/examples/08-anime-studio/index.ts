@@ -271,6 +271,10 @@ const joints = [
     { name: 'upper-arm.R', parent: 'shoulder.R', head: [-128, -300, -8] as Vec3, tail: [-172, -1090, 12] as Vec3, up: [0, 0, 1] as Vec3 },
     { name: 'hand.L', parent: 'upper-arm.L', head: [172, -1090, 12] as Vec3, tail: [172, -1180, 16] as Vec3, up: [0, 0, 1] as Vec3 },
     { name: 'hand.R', parent: 'upper-arm.R', head: [-172, -1090, 12] as Vec3, tail: [-172, -1180, 16] as Vec3, up: [0, 0, 1] as Vec3 },
+    { name: 'hair.tip.L', parent: 'head', head: [96, -30, 16] as Vec3, tail: [98, -160, 8] as Vec3, up: [0, 0, 1] as Vec3 },
+    { name: 'hair.tip.R', parent: 'head', head: [-96, -30, 16] as Vec3, tail: [-98, -160, 8] as Vec3, up: [0, 0, 1] as Vec3 },
+    { name: 'hair.tip.back', parent: 'head', head: [0, -30, -100] as Vec3, tail: [0, -160, -96] as Vec3, up: [0, 0, 1] as Vec3 },
+    { name: 'cloth.waist', parent: 'spine', head: [0, -420, -4] as Vec3, tail: [0, -560, -4] as Vec3, up: [0, 0, 1] as Vec3 },
 ];
 const jointIndex = new Map(joints.map((joint, index) => [joint.name, index]));
 const at = (name: string) => {
@@ -298,12 +302,58 @@ const blend = (definition: number, low: string, high: string, fromY: number, toY
         };
     }),
 });
+const strandWeights = (definition: number, tipJoint: string) => {
+    const vertices = doc.vertices(definition);
+    const ys = vertices.map((vertex) => vertex.position[1]);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    return {
+        kind: 'set-weights' as const,
+        definition,
+        weights: vertices.map((vertex) => {
+            const fraction = maxY - minY > 1e-4 ? (maxY - vertex.position[1]) / (maxY - minY) : 0;
+            const t = Math.min(1, Math.max(0, (fraction - 0.35) / 0.55));
+            return {
+                vertex: vertex.id,
+                influences: [
+                    { joint: at('head'), weight: 1 - t },
+                    { joint: at(tipJoint), weight: t },
+                ].filter((entry) => entry.weight > 1e-5),
+            };
+        }),
+    };
+};
+const dressWeights = () => ({
+    kind: 'set-weights' as const,
+    definition: dressDefinition,
+    weights: doc.vertices(dressDefinition).map((vertex) => {
+        const y = vertex.position[1];
+        const chestT = Math.min(1, Math.max(0, (y + 520) / 180));
+        const clothT = Math.min(1, Math.max(0, (y + 1150) / 280)) * Math.min(1, Math.max(0, (-380 - y) / 180)) * 0.35;
+        const base = 1 - clothT;
+        return {
+            vertex: vertex.id,
+            influences: [
+                { joint: at('spine'), weight: base * (1 - chestT) },
+                { joint: at('chest'), weight: base * chestT },
+                { joint: at('cloth.waist'), weight: clothT },
+            ].filter((entry) => entry.weight > 1e-5),
+        };
+    }),
+});
 doc = doc.edit([{ kind: 'skeleton-set', joints }]).document;
 const headParts = names((name) => name.startsWith('head/') && !['head/neck', 'head/bust'].includes(name));
 const hairParts = names((name) => name.startsWith('hair/'));
 doc = doc.edit([
     ...headParts.map((preview) => rigid(preview.definition, 'head')),
-    ...hairParts.map((preview) => rigid(preview.definition, 'head')),
+    ...hairParts.map((preview) => {
+        if (preview.name.includes('/side.')) {
+            const left = /\/(side\.[01])$/.test(preview.name);
+            return strandWeights(preview.definition, left ? 'hair.tip.L' : 'hair.tip.R');
+        }
+        if (preview.name.includes('/back.')) return strandWeights(preview.definition, 'hair.tip.back');
+        return rigid(preview.definition, 'head');
+    }),
     rigid(previewOf('head/neck').definition, 'neck'),
     rigid(previewOf('head/bust').definition, 'chest'),
     rigid(dressDefinition, 'spine'),
@@ -319,8 +369,18 @@ doc = doc.edit([
 ]).document;
 // The dress top follows the chest while the hem stays on the spine, so a
 // breath moves the neckline a fraction of a millimetre and never lifts the hem.
-doc = doc.edit([blend(dressDefinition, 'spine', 'chest', -520, -340)]).document;
+doc = doc.edit([dressWeights()]).document;
 
+const swayTrack = (joint: string, axis: Vec3, peak: number, delay: number) => ({
+    joint,
+    keys: [
+        { at: 0, axis, degrees: 0 },
+        { at: 36 + delay, axis, degrees: peak, ease: 'in-out-sine' as const },
+        { at: 96 + delay, axis, degrees: 0, ease: 'in-out-sine' as const },
+        { at: 132 + delay, axis, degrees: peak, ease: 'in-out-sine' as const },
+        { at: 192, axis, degrees: 0 },
+    ],
+});
 const idle = {
     name: 'idle',
     length: 192,
@@ -361,6 +421,10 @@ const idle = {
             { at: 132, axis: [0, 0, 1] as Vec3, degrees: -0.5 },
             { at: 192, axis: [0, 0, 1] as Vec3, degrees: 0 },
         ] },
+        swayTrack('hair.tip.L', [1, 0, 0] as Vec3, 1.6, 6),
+        swayTrack('hair.tip.R', [1, 0, 0] as Vec3, 1.6, 6),
+        swayTrack('hair.tip.back', [1, 0, 0] as Vec3, 1.2, 6),
+        swayTrack('cloth.waist', [0, 1, 0] as Vec3, 1.0, 8),
     ],
     translations: [{ joint: 'chest', keys: [
         { at: 0, offset: [0, 0, 0] as Vec3 },
@@ -486,6 +550,21 @@ const loopHead = objectVertices(evaluatedLoop, 'head/face');
 restHead.forEach((vertex, index) => {
     assert.ok(distance(vertex.position, loopHead[index]!.position) < 1e-4, 'the loop ends on the rest pose');
 });
+const evaluatedDelayed = doc.evaluate({ clip: { name: 'idle', frame: 42 } });
+const hairPeak = objectVertices(evaluatedPeak, 'hair/back.0');
+const hairDelayed = objectVertices(evaluatedDelayed, 'hair/back.0');
+let hairLag = 0;
+hairPeak.forEach((vertex, index) => {
+    hairLag = Math.max(hairLag, distance(vertex.position, hairDelayed[index]!.position));
+});
+assert.ok(hairLag > 0.05, `hair tips lag behind the breath: ${hairLag} mm`);
+const dressPeak = objectVertices(evaluatedPeak, 'dress');
+const dressDelayed = objectVertices(evaluatedDelayed, 'dress');
+let clothLag = 0;
+dressPeak.forEach((vertex, index) => {
+    clothLag = Math.max(clothLag, distance(vertex.position, dressDelayed[index]!.position));
+});
+assert.ok(clothLag > 0.02, `the dress waist lags behind the breath: ${clothLag} mm`);
 // Face parameters: the second preset is a different character, not a copy.
 const variant = sample({
     faceWidth: 0.94,
