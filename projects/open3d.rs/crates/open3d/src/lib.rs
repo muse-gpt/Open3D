@@ -26,6 +26,11 @@ pub mod review {
     pub use open3d_types::review::*;
 }
 
+pub mod rigid {
+    //! Typed rigid-frame batch transforms and compositions.
+    pub use open3d_types::rigid::*;
+}
+
 pub mod skeletal_animation {
     //! Skeletons, skinning, inverse kinematics and clip sampling.
     pub use open3d_types::skeletal_animation::*;

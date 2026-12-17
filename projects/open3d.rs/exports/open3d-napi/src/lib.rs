@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 
 
-use open3d::{Error, contract as core, doc, review, skeletal_animation};
+use open3d::{Error, contract as core, doc, review, rigid, skeletal_animation};
 use wae_napi::{Bytes, CallContext, JsValue, Nullable, Result, function, json_text_to_js, object, register_module};
 
 /// Library version used by `@wae/open-3d`.
@@ -255,14 +255,25 @@ fn skeletal_animation_sample(request: String) -> Result<String> {
 
 /// Transforms a batch of points and directions by one rigid frame.
 #[function(js_name = "transformRigid")]
-fn transform_rigid(input: String) -> Result<String> {
-    doc::transform_rigid(&input).map_err(native_error)
+fn transform_rigid(request: TransformRigidRequestDto) -> Result<TransformRigidResultDto> {
+    let typed = rigid::TransformRequest {
+        frame: request.frame.into_core(),
+        points: request.points.unwrap_or_default(),
+        vectors: request.vectors.unwrap_or_default(),
+    };
+    let result = rigid::transform(&typed).map_err(native_error)?;
+    Ok(TransformRigidResultDto { points: result.points, vectors: result.vectors })
 }
 
 /// Composes an outer rigid frame with a batch of inner frames.
 #[function(js_name = "composeRigid")]
-fn compose_rigid(input: String) -> Result<String> {
-    doc::compose_rigid(&input).map_err(native_error)
+fn compose_rigid(request: ComposeRigidRequestDto) -> Result<ComposeRigidResultDto> {
+    let typed = rigid::ComposeRequest {
+        outer: request.outer.into_core(),
+        inners: request.inners.unwrap_or_default().into_iter().map(RigidFrameDto::into_core).collect(),
+    };
+    let result = rigid::compose(&typed).map_err(native_error)?;
+    Ok(ComposeRigidResultDto { frames: result.frames.into_iter().map(RigidFrameDto::from_core).collect() })
 }
 
 /// Writes the visible scene as one binary glTF and answers `{ bytes, glb }`.
@@ -275,6 +286,49 @@ fn doc_export_glb(document: String, request: Option<String>) -> Result<String> {
 /// Surfaces a domain failure with its stable code and structured facts.
 fn native_error(error: Error) -> wae_napi::Error {
     wae_napi::Error::new(core::failure(&error)).code(error.code().to_owned())
+}
+
+#[object]
+struct RigidFrameDto {
+    translation: Option<[f32; 3]>,
+    rotation: Option<[f32; 4]>,
+}
+
+impl RigidFrameDto {
+    fn into_core(self) -> rigid::RigidFrame {
+        rigid::RigidFrame {
+            translation: self.translation.unwrap_or([0.0, 0.0, 0.0]),
+            rotation: self.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]),
+        }
+    }
+
+    fn from_core(value: rigid::RigidFrame) -> Self {
+        Self { translation: Some(value.translation), rotation: Some(value.rotation) }
+    }
+}
+
+#[object]
+struct TransformRigidRequestDto {
+    frame: RigidFrameDto,
+    points: Option<Vec<[f32; 3]>>,
+    vectors: Option<Vec<[f32; 3]>>,
+}
+
+#[object]
+struct TransformRigidResultDto {
+    points: Vec<[f32; 3]>,
+    vectors: Vec<[f32; 3]>,
+}
+
+#[object]
+struct ComposeRigidRequestDto {
+    outer: RigidFrameDto,
+    inners: Option<Vec<RigidFrameDto>>,
+}
+
+#[object]
+struct ComposeRigidResultDto {
+    frames: Vec<RigidFrameDto>,
 }
 
 #[object]
