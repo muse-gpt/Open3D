@@ -155,6 +155,13 @@ export interface DocumentVertex {
     readonly position: Vec3;
 }
 
+/** One bone segment in local millimetres attached to a skeleton joint. */
+export interface BoneSegment {
+    readonly joint: number;
+    readonly head: Vec3;
+    readonly tail: Vec3;
+}
+
 /** One command of a batch. Anything else is refused by the core. */
 export type Command =
     | { readonly kind: 'add-boxy'; readonly name: string; readonly size: Vec3 }
@@ -402,6 +409,24 @@ export type Command =
           readonly degrees: number;
           readonly weight?: number;
           readonly mask?: ShapeFieldMask;
+      }
+    | {
+          readonly kind: 'auto-weights';
+          readonly definition: number;
+          /** Bone segments in local millimetres, grouped by joint. */
+          readonly segments: readonly BoneSegment[];
+          /** Distance bias in millimetres; must be greater than zero. */
+          readonly bias: number;
+          /** Inverse-distance power; must be greater than zero. */
+          readonly power: number;
+          /** Maximum influences per vertex; defaults to four. */
+          readonly maxInfluences?: number;
+          /** Normalized weight threshold; defaults to zero. */
+          readonly threshold?: number;
+          /** Maximum bone-segment distance in millimetres; farther joints are skipped. */
+          readonly maxDistance?: number;
+          /** Live vertex ids whose existing weights stay untouched. */
+          readonly locked?: readonly number[];
       };
 
 /** Commands that answer with the edited definition and its preview. */
@@ -920,6 +945,19 @@ export interface MorphRotateResult {
     readonly preview: MeshPreview;
 }
 
+/** What one automatic binding pass produced. */
+export interface AutoWeightsResult {
+    readonly kind: 'auto-weights';
+    readonly definition: number;
+    readonly bound: number;
+    readonly unbound: readonly number[];
+    /** Locked vertices that kept their existing weights. */
+    readonly locked: number;
+    /** Influences removed by the threshold before the final normalization. */
+    readonly trimmed: number;
+    readonly preview: MeshPreview;
+}
+
 export type CommandResult =
     | DefinitionResult
     | BezierTubeResult
@@ -940,7 +978,8 @@ export type CommandResult =
     | ClipRemoveResult
     | ShapeFieldResult
     | MorphFieldResult
-    | MorphRotateResult;
+    | MorphRotateResult
+    | AutoWeightsResult;
 
 /** One stored clip after it was added. */
 export interface ClipResult {
@@ -1244,6 +1283,7 @@ export interface CommandResultMap {
     'sculpt-field': ShapeFieldResult;
     'morph-field-add': MorphFieldResult;
     'morph-rotate-add': MorphRotateResult;
+    'auto-weights': AutoWeightsResult;
 }
 
 /** The result shape one command kind answers with. */

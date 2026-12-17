@@ -1625,6 +1625,51 @@ test('procedural commands generate tubes, strands, ellipsoids and bezier tubes',
     );
 });
 
+test('auto-weights binds a mesh by inverse distance with diagnostics', () => {
+    const base = createDocument();
+    const prepared = base.edit([
+        { kind: 'add-boxy', name: 'blob', size: [100, 100, 100] },
+        {
+            kind: 'skeleton-set',
+            joints: [
+                { name: 'root', head: [0, 0, 0], tail: [0, 10, 0], up: [0, 0, 1] },
+                { name: 'tip', parent: 'root', head: [0, 10, 0], tail: [0, 20, 0], up: [0, 0, 1] },
+            ],
+        },
+    ]);
+    const bound = prepared.document.edit([
+        {
+            kind: 'auto-weights',
+            definition: 0,
+            segments: [
+                { joint: 0, head: [-120, 0, 0], tail: [-80, 0, 0] },
+                { joint: 1, head: [80, 0, 0], tail: [120, 0, 0] },
+            ],
+            bias: 5,
+            power: 2,
+            maxInfluences: 1,
+        },
+    ]);
+    assert.equal(bound.results[0].kind, 'auto-weights');
+    assert.equal(bound.results[0].bound, 8);
+    assert.deepEqual(bound.results[0].unbound, []);
+    assert.equal(bound.results[0].locked, 0);
+    assert.equal(bound.results[0].preview.skinned, true);
+    assert.equal(bound.results[0].preview.weightedVertices, 8);
+    assert.throws(
+        () => prepared.document.edit([
+            { kind: 'auto-weights', definition: 0, segments: [{ joint: 0, head: [-120, 0, 0], tail: [-80, 0, 0] }], bias: 5, power: 2, maxDistance: 1 },
+        ]),
+        /unbound/,
+    );
+    assert.throws(
+        () => prepared.document.edit([
+            { kind: 'auto-weights', definition: 0, segments: [{ joint: 9, head: [0, 0, 0], tail: [0, 10, 0] }], bias: 5, power: 2 },
+        ]),
+        /joint 9/,
+    );
+});
+
 test('the workbench adapter stays headless and refuses a missing UI directory', () => {
     assert.equal(isWorkbenchOpen(), false, 'importing the SDK and creating projects opens no window');
     assert.throws(() => workbenchContentDir('Z:/open3d-missing-ui-dir'), /gui_missing/);

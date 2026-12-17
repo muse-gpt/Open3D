@@ -27,8 +27,8 @@ use std::collections::HashMap;
 
 
 use open3d::command::{
-    Axis, Command as CoreCommand, FaceSelection, FieldBasis, FieldMask, GaussianField, Hinge, Influence, JointRecord, JointRole,
-    Modifier, Morph, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove, VertexOffset, UvSample as CoreUvSample,
+    Axis, BoneSegment, Command as CoreCommand, FaceSelection, FieldBasis, FieldMask, GaussianField, Hinge, Influence, JointRecord,
+    JointRole, Modifier, Morph, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove, VertexOffset, UvSample as CoreUvSample,
     WeightedVertex,
 };
 use open3d::{Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
@@ -174,6 +174,13 @@ struct UvSampleDto {
 struct VertexMoveDto {
     vertex: u32,
     delta: [f32; 3],
+}
+
+#[object(deny_unknown_fields)]
+struct BoneSegmentDto {
+    joint: u32,
+    head: [f32; 3],
+    tail: [f32; 3],
 }
 
 #[object(tag = "kind", deny_unknown_fields)]
@@ -374,6 +381,16 @@ enum CommandDto {
     },
     SmoothVertices { definition: u32, vertices: Vec<u32>, iterations: Option<u32>, strength: Option<f32> },
     DeleteVertices { definition: u32, vertices: Vec<u32> },
+    AutoWeights {
+        definition: u32,
+        segments: Vec<BoneSegmentDto>,
+        bias: f32,
+        power: f32,
+        max_influences: Option<u32>,
+        threshold: Option<f32>,
+        max_distance: Option<f32>,
+        locked: Option<Vec<u32>>,
+    },
     SculptField { definition: u32, fields: Vec<GaussianFieldDto> },
     MorphFieldAdd { definition: u32, name: String, weight: Option<f32>, fields: Vec<GaussianFieldDto> },
     MorphRotateAdd {
@@ -637,6 +654,21 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             CoreCommand::SmoothVertices { definition, vertices, iterations, strength }
         }
         CommandDto::DeleteVertices { definition, vertices } => CoreCommand::DeleteVertices { definition, vertices },
+        CommandDto::AutoWeights { definition, segments, bias, power, max_influences, threshold, max_distance, locked } => {
+            CoreCommand::AutoWeights {
+                definition,
+                segments: segments
+                    .into_iter()
+                    .map(|segment| BoneSegment { joint: segment.joint, head: segment.head, tail: segment.tail })
+                    .collect(),
+                bias,
+                power,
+                max_influences,
+                threshold,
+                max_distance,
+                locked,
+            }
+        }
         CommandDto::SculptField { definition, fields } => CoreCommand::SculptField {
             definition,
             fields: fields.into_iter().map(gaussian_field_into_core).collect::<Result<Vec<_>>>()?,

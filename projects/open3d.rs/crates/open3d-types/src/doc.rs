@@ -1939,6 +1939,58 @@ fn run(document: &mut MeshDocument, command: &Command) -> Result<Value, Error> {
             let index = document.add_morph(id, morph)?;
             Ok(json!({ "definition": id.0, "index": index, "offsets": offsets, "preview": preview(document, id)? }))
         }
+        Command::AutoWeights { definition, segments, bias, power, max_influences, threshold, max_distance, locked } => {
+            let id = DefinitionId(*definition);
+            let mesh = mesh_of(document, id)?.clone();
+            let joint_count = document
+                .skeleton()
+                .ok_or_else(|| Error::invalid_input("auto-weights needs a document skeleton"))?
+                .len() as u32;
+            for segment in segments {
+                if segment.joint >= joint_count {
+                    return Err(Error::invalid_input(format!(
+                        "auto-weights: bone segment names joint {} of {joint_count}",
+                        segment.joint
+                    )));
+                }
+            }
+            let options = media_mesh::AutoWeightOptions {
+                bias: *bias,
+                power: *power,
+                max_influences: max_influences.map(|value| value as usize).unwrap_or(media_mesh::MAX_INFLUENCES),
+                threshold: threshold.unwrap_or(0.0),
+                max_distance: *max_distance,
+                locked: locked.iter().flatten().map(|id| media_mesh::VertexId(*id)).collect(),
+            };
+            let (weights, report) = media_mesh::auto_weights(&mesh, segments, document.weights(id), &options)?;
+            if !report.unbound.is_empty() {
+                let shown: Vec<String> = report.unbound.iter().take(8).map(u32::to_string).collect();
+                let more = if report.unbound.len() > shown.len() {
+                    format!(" and {} more", report.unbound.len() - shown.len())
+                }
+                else {
+                    String::new()
+                };
+                return Err(Error::invalid_input(format!(
+                    "auto-weights left {} vertices unbound: {}{more}",
+                    report.unbound.len(),
+                    shown.join(", ")
+                )));
+            }
+            let bound = report.bound;
+            let locked_count = report.locked;
+            let trimmed = report.trimmed;
+            let unbound = report.unbound;
+            document.set_weights(id, weights)?;
+            Ok(json!({
+                "definition": id.0,
+                "bound": bound,
+                "unbound": unbound,
+                "locked": locked_count,
+                "trimmed": trimmed,
+                "preview": preview(document, id)?,
+            }))
+        }
         Command::MorphRotateAdd { definition, name, pivot, axis, degrees, weight, mask } => {
             let id = DefinitionId(*definition);
             let mesh = mesh_of(document, id)?;

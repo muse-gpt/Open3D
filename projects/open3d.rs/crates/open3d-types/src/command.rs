@@ -8,8 +8,8 @@
 
 use geometry::Vec3;
 pub use media_mesh::{
-    Axis, FaceSelection, FieldBasis, FieldMask, FieldReport, GaussianField, Influence, Modifier, Morph, Symmetry, TextureUsage, VertexId,
-    VertexOffset, WeightedVertex,
+    AutoWeightOptions, Axis, BoneSegment, FaceSelection, FieldBasis, FieldMask, FieldReport, GaussianField, Influence, Modifier, Morph,
+    Symmetry, TextureUsage, VertexId, VertexOffset, WeightedVertex,
 };
 pub use media_skeletal_animation::{Hinge, JointRecord, JointRole};
 
@@ -507,6 +507,25 @@ pub enum Command {
         weight: Option<f32>,
         /// Fields whose accumulated displacement becomes the shape key.
         fields: Vec<GaussianField>,
+    },
+    /// Binds automatic inverse-distance skin weights to a definition.
+    AutoWeights {
+        /// Target definition.
+        definition: u32,
+        /// Bone segments grouped by joint index; several segments may share a joint.
+        segments: Vec<BoneSegment>,
+        /// Distance bias in millimetres; must be greater than zero.
+        bias: f32,
+        /// Inverse-distance power; must be greater than zero.
+        power: f32,
+        /// Maximum influences per vertex; defaults to four.
+        max_influences: Option<u32>,
+        /// Normalized weight threshold; defaults to zero.
+        threshold: Option<f32>,
+        /// Maximum bone-segment distance in millimetres; farther joints are skipped.
+        max_distance: Option<f32>,
+        /// Live vertex ids whose existing weights are kept untouched.
+        locked: Option<Vec<u32>>,
     },
     /// Bakes one rigid turn about a pivot into a new shape key.
     MorphRotateAdd {
