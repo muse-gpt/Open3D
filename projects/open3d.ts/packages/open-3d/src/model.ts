@@ -114,12 +114,19 @@ export function defineModel<P extends ModelParams>(specification: ModelSpecifica
     if (!/^[a-z0-9][a-z0-9/_-]*$/i.test(specification.key)) {
         throw new RangeError(`model key \`${specification.key}\` must be a stable slash path`);
     }
-    return Object.freeze({
+    const definition: ModelDef<P> = Object.freeze({
         kind: 'ModelDef' as const,
         key: specification.key,
         params: Object.freeze({ ...(specification.params ?? {}) }) as P,
         build: specification.build,
     });
+    definedModels.set(specification.key, definition as unknown as ModelDef<ModelParams>);
+    return definition;
+}
+
+/** Parameter overrides accepted by the options-shaped reconfigure call. */
+export interface ModelReconfigureOptions {
+    readonly params?: Readonly<Record<string, number | string>>;
 }
 
 type Rigid = { readonly translation: readonly [number, number, number]; readonly rotation: readonly [number, number, number, number] };
@@ -360,6 +367,7 @@ function lastSegment(key: string): string {
 }
 
 const registry = new WeakMap<Project, Map<string, ModelInstanceRef>>();
+const definedModels = new Map<string, ModelDef<ModelParams>>();
 let placementDepth = 0;
 let editCounter = 0;
 
@@ -587,6 +595,17 @@ export function reconfigureModel<P extends ModelParams>(
     instance: ModelInstanceRef | string,
     definition: ModelDef<P>,
     params?: Partial<ParamValues<P>>,
+): ModelInstanceRef;
+export function reconfigureModel(
+    project: Project,
+    instance: ModelInstanceRef | string,
+    options: ModelReconfigureOptions,
+): ModelInstanceRef;
+export function reconfigureModel(
+    project: Project,
+    instance: ModelInstanceRef | string,
+    definitionOrOptions?: ModelDef<any> | ModelReconfigureOptions,
+    maybeParams?: Partial<ParamValues<any>>,
 ): ModelInstanceRef {
     const path = typeof instance === 'string' ? instance : instance.path;
     if (path.includes('/')) {
@@ -597,14 +616,27 @@ export function reconfigureModel<P extends ModelParams>(
     if (!previous) {
         throw new RangeError(`model instance path \`${path}\` does not exist`);
     }
+    const explicit = (value: unknown): value is ModelDef<any> =>
+        typeof value === 'object' && value !== null && (value as { kind?: unknown }).kind === 'ModelDef';
+    const definition = explicit(definitionOrOptions) ? definitionOrOptions : definedModels.get(previous.definitionKey);
+    if (!definition) {
+        throw new RangeError(
+            `model definition \`${previous.definitionKey}\` is not loaded; define it before reconfiguring \`${path}\``,
+        );
+    }
     if (previous.definitionKey !== definition.key) {
         throw new RangeError(`model instance \`${path}\` was built by \`${previous.definitionKey}\`, not \`${definition.key}\``);
     }
+    const overrides = explicit(definitionOrOptions)
+        ? maybeParams
+        : definitionOrOptions && typeof definitionOrOptions === 'object'
+          ? (definitionOrOptions as ModelReconfigureOptions).params
+          : undefined;
     const merged = {
         ...(previous.params as Record<string, number | string>),
-        ...((params ?? {}) as Record<string, number | string>),
+        ...((overrides ?? {}) as Record<string, number | string>),
     };
-    const resolved = resolveParams(definition, merged as Partial<ParamValues<P>>);
+    const resolved = resolveParams(definition, merged as Partial<ParamValues<any>>);
     const backup = new Map(map);
     const subtree = [...map.keys()].filter((entry) => entry === path || entry.startsWith(`${path}/`));
     const objects = new Set<number>();
@@ -626,12 +658,12 @@ export function reconfigureModel<P extends ModelParams>(
         editCounter += 1;
         placementDepth += 1;
         try {
-            const result = runModel(project, definition, resolved as Partial<ParamValues<P>>, path, IDENTITY_RIGID);
+            const result = runModel(project, definition, resolved as Partial<ParamValues<any>>, path, IDENTITY_RIGID);
             const reference: ModelInstanceRef = {
                 key: previous.key,
                 path,
                 definitionKey: definition.key,
-                params: Object.freeze(resolved),
+                params: Object.freeze(resolved as Record<string, number | string>),
                 ports: Object.freeze(result.ports),
                 objects: Object.freeze(result.objects),
                 definitions: Object.freeze(result.definitions),

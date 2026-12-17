@@ -1561,9 +1561,13 @@ test('a root model instance rebuilds with new parameters while keeping its path'
     const rebuilt = project.reconfigureModel('crate', Box, { width: 30 });
     assert.equal(rebuilt.objects.length, 1);
     assert.equal(project.current().summary().previews[0].bounds.max[0], 15);
+    // The options-shaped call resolves the registered definition by asset key.
+    const refined = project.model.reconfigure('crate', { params: { width: 25 } });
+    assert.deepEqual(refined.params, { width: 25 });
+    assert.deepEqual(refined.ports.tip.point, [12.5, 0, 0]);
     // Reopening keeps the latest parameters.
     const reopened = Project.open(project.current().text);
-    assert.deepEqual(reopened.inspectModel('crate').params, { width: 30 });
+    assert.deepEqual(reopened.inspectModel('crate').params, { width: 25 });
     // Nested instances are reconfigured through their root.
     const Character = defineModel({
         key: 'test/character',
