@@ -338,7 +338,12 @@ export class WorkbenchSession {
                         throw new Error(`disk_changed: ${requested} was modified outside the workbench since it was opened or saved`);
                     }
                 }
-                writeAtomic(requested, text);
+                try {
+                    writeAtomic(requested, text);
+                }
+                catch (error) {
+                    throw new Error(`save_failed: ${error instanceof Error ? error.message : String(error)}`);
+                }
                 this.projectPath = requested;
                 this.savedText = text;
                 this.diskText = text;
@@ -370,7 +375,12 @@ export class WorkbenchSession {
                 const bytes = format === 'glb'
                     ? document.exportGlb({ ...(options.generator ? { generator: options.generator } : {}), ...(options.fps ? { fps: options.fps } : {}), ...(options.clips ? { clips: options.clips } : {}) })
                     : new TextEncoder().encode(document.exportObj({ ...(options.name ? { name: options.name } : {}) }));
-                writeAtomic(target, bytes);
+                try {
+                    writeAtomic(target, bytes);
+                }
+                catch (error) {
+                    throw new Error(`export_failed: ${error instanceof Error ? error.message : String(error)}`);
+                }
                 return { sessionId: this.sessionId, revision, format, path: target, bytes: bytes.length };
             }
             case 'clip.sample': {

@@ -165,7 +165,9 @@ test('a workbench session exposes joints and clips so poses can be checked and d
     const broken = ask(session, { type: 'scene.check', baseRevision: session.revision, clip: { name: 'bend', frame: 4 } });
     assert.equal(broken.ok, true);
     assert.equal(broken.data.report.ok, false, 'a 30 degree hinge violation is reported as a failed check');
-    assert.ok(broken.data.report.findings.some((finding) => finding.code === 'joint_limit'));
+    const limited = broken.data.report.findings.find((finding) => finding.code === 'joint_limit');
+    assert.ok(limited);
+    assert.equal(limited.joint, 'elbow', 'the finding names the joint so the workbench can locate it');
     const camera = { eye: [500, 100, 600], target: [0, 100, 0], projection: { kind: 'orthographic', verticalSize: 400 } };
     const bones = ask(session, {
         type: 'view.render',
@@ -238,6 +240,21 @@ test('save writes atomically, detects external disk changes and exports derived 
         assert.equal(savedAgain.data.path, freshPath);
         assert.equal(savedAgain.data.dirty, false);
         assert.equal(JSON.parse(readFileSync(freshPath, 'utf8')).revision, 3);
+
+        // A failed write reports save_failed, keeps the project live and dirty,
+        // and a retry to the last good path still succeeds.
+        assert.equal(ask(session, { type: 'edit.commit', baseRevision: 3, commands: [{ kind: 'show-object', object: 2, visible: false }] }).ok, true);
+        const previousFile = readFileSync(freshPath, 'utf8');
+        const failedSave = ask(session, { type: 'project.save', baseRevision: 4, path: join(directory, 'missing-folder', 'never.json') });
+        assert.equal(failedSave.ok, false);
+        assert.equal(failedSave.error.code, 'save_failed');
+        assert.equal(session.revision, 4, 'the project stays live after a failed write');
+        assert.equal(session.dirty, true, 'a failed write keeps the unsaved state');
+        assert.equal(readFileSync(freshPath, 'utf8'), previousFile, 'the last good file is untouched');
+        const retried = ask(session, { type: 'project.save', baseRevision: 4 });
+        assert.equal(retried.ok, true, 'retrying the save to the last good path succeeds');
+        assert.equal(retried.data.path, freshPath);
+        assert.equal(retried.data.dirty, false);
 
         const glbPath = join(directory, 'hinge-out.glb');
         const glb = ask(session, { type: 'export.start', format: 'glb', path: glbPath, options: { generator: 'open3d-workbench-test' } });

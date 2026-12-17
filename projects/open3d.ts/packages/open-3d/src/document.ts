@@ -582,6 +582,12 @@ export interface CheckFinding {
     readonly code: string;
     readonly severity: 'error' | 'warning';
     readonly message: string;
+    /** Placement the finding points at, so a host can select it. */
+    readonly object?: string;
+    /** Definition id the finding points at. */
+    readonly definition?: number;
+    /** Joint name the finding points at. */
+    readonly joint?: string;
 }
 
 /** Topology measurement of one definition cage. */

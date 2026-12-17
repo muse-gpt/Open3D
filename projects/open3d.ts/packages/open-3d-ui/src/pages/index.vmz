@@ -184,7 +184,16 @@
                 <h2>诊断</h2>
                 <div class="diagnostics">
                     <p :class="checkOk ? 'ok' : 'bad'" data-testid="check-status">{{ checkStatus }}</p>
-                    <p class="finding mono" v-for="finding in checkFindings" :key="finding">{{ finding }}</p>
+                    <button
+                        type="button"
+                        class="finding mono"
+                        v-for="finding in checkFindings"
+                        :key="finding.key"
+                        :data-object="finding.object"
+                        :data-definition="finding.definition === null ? '' : finding.definition"
+                        :data-joint="finding.joint"
+                        @click="locateFinding"
+                    >{{ finding.text }}</button>
                     <p class="hint" v-if="checkOk && !checkFindings.length">拓扑、权重、回绑、限位与应变检查通过。</p>
                 </div>
 
@@ -715,10 +724,20 @@
 }
 
 .finding {
+    display: block;
+    width: 100%;
     margin: 3px 0 0;
+    padding: 2px 0;
+    border: 0;
+    background: none;
     color: var(--danger);
     font-size: 11px;
+    text-align: left;
     overflow-wrap: anywhere;
+}
+
+.finding:hover {
+    text-decoration: underline;
 }
 
 .welcome {
@@ -981,12 +1000,45 @@ export default class WorkbenchPage {
         const report = data.report || {};
         this.checkOk = report.ok === true;
         const findings = report.findings || [];
-        this.checkFindings = findings.map((finding) => `${finding.code}: ${finding.message}`);
+        this.checkFindings = findings.map((finding, index) => ({
+            key: index + ":" + finding.code + ":" + (finding.object || "") + ":" + (finding.definition === undefined ? "" : finding.definition) + ":" + (finding.joint || ""),
+            text: finding.code + ": " + finding.message,
+            object: finding.object || "",
+            definition: finding.definition === undefined ? null : finding.definition,
+            joint: finding.joint || "",
+        }));
         if (this.checkOk) {
             this.checkStatus = "检查通过";
         }
         else {
             this.checkStatus = `发现 ${findings.length} 项问题`;
+        }
+    }
+
+    locateFinding(event) {
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        if (dataset.definition !== undefined && dataset.definition !== "") {
+            this.selectKey("definition:" + Number(dataset.definition));
+            this.statusText = "已定位到定义 #" + dataset.definition;
+            return;
+        }
+        if (dataset.object) {
+            const object = this.objects.find((entry) => entry.name === dataset.object);
+            if (object) {
+                this.selectKey("object:" + object.id);
+                this.statusText = "已定位到摆放 " + dataset.object;
+                return;
+            }
+        }
+        if (dataset.joint) {
+            const index = this.joints.findIndex((joint) => joint.name === dataset.joint);
+            if (index >= 0) {
+                this.weightJoint = index;
+                this.pass = "weights";
+                this.statusText = "已定位到关节 " + dataset.joint;
+                this.requestRender();
+                return;
+            }
         }
     }
 
