@@ -8,13 +8,15 @@
  * call this entry. The old `gui` command is gone on purpose: it exits with a
  * usage error before any project or window is touched.
  */
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
 import { closeWorkbench, openWorkbench, pumpWorkbenchEvents } from './gui.js';
 import type { WorkbenchMode } from './gui.js';
+import { importAsset } from './import.js';
+import type { Project } from './project.js';
 
 const USAGE = `usage:
-  open-3d viewer [project.json] [--content-dir dir] [--title text]
+  open-3d viewer [project.json|asset.glb|asset.obj] [--content-dir dir] [--title text]
   open-3d editor [project.json] [--content-dir dir] [--title text]`;
 
 const args = process.argv.slice(2);
@@ -53,22 +55,44 @@ for (let index = 1; index < args.length; index += 1) {
         process.exit(2);
     }
 }
+let importedProject: Project | undefined;
 if (projectPath !== undefined) {
     const resolved = resolve(projectPath);
     if (!existsSync(resolved)) {
         console.error(`open-3d: ${resolved} does not exist`);
         process.exit(1);
     }
-    if (!resolved.toLowerCase().endsWith('.json')) {
-        console.error(`open-3d: ${resolved} is not an editable project. GLB and OBJ viewing is not implemented yet; open a .json project.`);
+    const lower = resolved.toLowerCase();
+    if (lower.endsWith('.json')) {
+        projectPath = resolved;
+    }
+    else if (lower.endsWith('.glb') || lower.endsWith('.obj')) {
+        if (mode !== 'viewer') {
+            console.error(`open-3d: ${resolved} is a source asset, not an editable project. Import it through the SDK, or view it with \`open-3d viewer\`.`);
+            process.exit(1);
+        }
+        const format = lower.endsWith('.glb') ? 'glb' : 'obj';
+        try {
+            const { project, report } = await importAsset({ format, source: new Uint8Array(readFileSync(resolved)) });
+            importedProject = project;
+            title ??= `${basename(resolved)} — ${report.definitions} definition${report.definitions === 1 ? '' : 's'}, ${report.objects} placement${report.objects === 1 ? '' : 's'}`;
+        }
+        catch (error) {
+            console.error(error instanceof Error ? error.message : String(error));
+            process.exit(1);
+        }
+        projectPath = undefined;
+    }
+    else {
+        console.error(`open-3d: ${resolved} is not a project or a supported asset (expected .json, .glb or .obj).`);
         process.exit(1);
     }
-    projectPath = resolved;
 }
 let opened;
 try {
     opened = openWorkbench({
         mode,
+        ...(importedProject === undefined ? {} : { project: importedProject }),
         ...(projectPath === undefined ? {} : { projectPath }),
         ...(contentDir === undefined ? {} : { contentDir }),
         ...(title === undefined ? {} : { title }),

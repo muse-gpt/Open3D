@@ -1101,6 +1101,50 @@ fn doc_export_glb(document: String, request: Option<GlbOptionsDto>) -> Result<Gl
     Ok(GlbExportDto { bytes: result.glb.len(), glb: Bytes(result.glb) })
 }
 
+/// Counts and warnings of one imported asset.
+#[object]
+struct ImportReportDto {
+    definitions: usize,
+    objects: usize,
+    materials: usize,
+    vertices: usize,
+    faces: usize,
+    uv_corners: usize,
+    joints: usize,
+    textures: usize,
+    animations: usize,
+    warnings: Vec<String>,
+}
+
+/// Answer of one asset import: canonical document text and its report.
+#[object]
+struct ImportAssetAnswer {
+    document: String,
+    report: ImportReportDto,
+}
+
+/// Imports an OBJ text or GLB binary as a fresh document.
+#[function(js_name = "docImportAsset")]
+fn doc_import_asset(format: String, bytes: Bytes) -> Result<ImportAssetAnswer> {
+    let format = doc::AssetFormat::parse(&format).map_err(native_error)?;
+    let imported = doc::import_asset(format, &bytes.0).map_err(native_error)?;
+    Ok(ImportAssetAnswer {
+        document: imported.document,
+        report: ImportReportDto {
+            definitions: imported.report.definitions,
+            objects: imported.report.objects,
+            materials: imported.report.materials,
+            vertices: imported.report.vertices,
+            faces: imported.report.faces,
+            uv_corners: imported.report.uv_corners,
+            joints: imported.report.joints,
+            textures: imported.report.textures,
+            animations: imported.report.animations,
+            warnings: imported.report.warnings,
+        },
+    })
+}
+
 /// Surfaces a domain failure with its stable code and structured facts.
 fn native_error(error: Error) -> wae_napi::Error {
     wae_napi::Error::new(core::failure(&error)).code(error.code().to_owned())
@@ -2628,5 +2672,6 @@ register_module![
     skeletal_animation_deform,
     skeletal_animation_inverse_kinematics,
     skeletal_animation_sample,
-    doc_export_glb
+    doc_export_glb,
+    doc_import_asset
 ];

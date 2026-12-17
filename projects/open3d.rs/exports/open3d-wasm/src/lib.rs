@@ -985,6 +985,50 @@ fn doc_export_glb(document: String, request: Option<GlbOptionsDto>) -> Result<Gl
     Ok(GlbExportDto { bytes: result.glb.len(), glb: Bytes(result.glb) })
 }
 
+/// Counts and warnings of one imported asset.
+#[wasm_object]
+struct ImportReportDto {
+    definitions: usize,
+    objects: usize,
+    materials: usize,
+    vertices: usize,
+    faces: usize,
+    uv_corners: usize,
+    joints: usize,
+    textures: usize,
+    animations: usize,
+    warnings: Vec<String>,
+}
+
+/// Answer of one asset import: canonical document text and its report.
+#[wasm_object]
+struct ImportAssetAnswer {
+    document: String,
+    report: ImportReportDto,
+}
+
+/// Imports an OBJ text or GLB binary as a fresh document.
+#[wasm_function(js_name = "docImportAsset")]
+fn doc_import_asset(format: String, bytes: Bytes) -> Result<ImportAssetAnswer, String> {
+    let format = doc::AssetFormat::parse(&format).map_err(failure)?;
+    let imported = doc::import_asset(format, &bytes.0).map_err(failure)?;
+    Ok(ImportAssetAnswer {
+        document: imported.document,
+        report: ImportReportDto {
+            definitions: imported.report.definitions,
+            objects: imported.report.objects,
+            materials: imported.report.materials,
+            vertices: imported.report.vertices,
+            faces: imported.report.faces,
+            uv_corners: imported.report.uv_corners,
+            joints: imported.report.joints,
+            textures: imported.report.textures,
+            animations: imported.report.animations,
+            warnings: imported.report.warnings,
+        },
+    })
+}
+
 /// Poses a declared skeleton.
 #[wasm_function(js_name = "skeletalAnimationPose")]
 fn skeletal_animation_pose(request: PoseDto) -> Result<PoseResultDto, String> {

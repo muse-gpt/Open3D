@@ -109,6 +109,8 @@ export type {
 export { ModelDocument, RenderImage, composeQuaternions, createDocument, quaternionFromAxisAngle } from './document.js';
 export type { ProjectCommit, Snapshot } from './project.js';
 export { Project } from './project.js';
+export type { ImportAssetRequest, ImportFormat, ImportReport, ImportedAsset } from './import.js';
+export { importAsset } from './import.js';
 export type {
     Clip,
     ClipCurve,
