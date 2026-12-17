@@ -1480,6 +1480,87 @@ test('assign-material fills a face selection and reports the faces', () => {
     );
 });
 
+test('sculpt-field applies the standard Gaussian kernel with masks, thresholds and morph bakes', () => {
+    const base = createDocument();
+    const added = base.edit([
+        {
+            kind: 'add-mesh',
+            name: 'sample',
+            positions: [[0, 0, 0], [10, 0, 0], [0, 10, 0], [100, 0, 0]],
+            faces: [[0, 1, 2]],
+        },
+    ]);
+    const field = { center: [0, 0, 0], sigma: [10, 10, 10], displacement: [0, 0, 10], threshold: 0.01 };
+    const { document: sculpted, results } = added.document.edit([{ kind: 'sculpt-field', definition: 0, fields: [field] }]);
+    assert.equal(results[0].kind, 'sculpt-field');
+    assert.equal(results[0].affected, 3, 'the far vertex sits below the threshold');
+    assert.equal(results[0].layers.length, 1);
+    assert.ok(Math.abs(results[0].layers[0].maxDisplacement - 10) < 1e-4);
+    const vertices = sculpted.vertices(0);
+    assert.ok(Math.abs(vertices[0].position[2] - 10) < 1e-4, 'the centre peak is one');
+    const half = 10 * Math.exp(-0.5);
+    assert.ok(Math.abs(vertices[1].position[2] - half) < 1e-4, `one sigma gives exp(-1/2): ${vertices[1].position}`);
+    assert.ok(Math.abs(vertices[2].position[2] - half) < 1e-4, 'the second axis uses the same kernel');
+    assert.equal(vertices[3].position[2], 0, 'the threshold keeps the far vertex still');
+
+    const masked = sculpted.edit([
+        {
+            kind: 'sculpt-field',
+            definition: 0,
+            fields: [{ ...field, displacement: [0, 4, 0], mask: { kind: 'bounds', min: [5, -1, -1] } }],
+        },
+    ]);
+    assert.equal(masked.results[0].affected, 1, 'only the vertex inside the bounds moves');
+    assert.ok(masked.document.vertices(0)[1].position[1] > 0);
+    assert.ok(Math.abs(masked.document.vertices(0)[0].position[1]) < 1e-6, 'the masked vertex stays put');
+
+    const baked = sculpted.edit([{ kind: 'morph-field-add', definition: 0, name: 'lift', fields: [field] }]);
+    assert.equal(baked.results[0].kind, 'morph-field-add');
+    assert.equal(baked.results[0].index, 0);
+    assert.equal(baked.results[0].offsets, 3, 'only moved vertices enter the key');
+    assert.equal(baked.results[0].preview.morphs, 1);
+
+    const symmetric = base.edit([
+        {
+            kind: 'add-mesh',
+            name: 'pair',
+            positions: [[10, 0, 0], [-10, 0, 0], [0, 10, 0], [0, 0, 10], [0, 0, -10]],
+            faces: [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 2]],
+        },
+    ]);
+    const mirrored = symmetric.document.edit([
+        {
+            kind: 'sculpt-field',
+            definition: 0,
+            fields: [{ center: [10, 0, 0], sigma: [10, 10, 10], displacement: [0, 0, 5], symmetry: 'mirror-x' }],
+        },
+    ]);
+    const pair = mirrored.document.vertices(0);
+    assert.ok(pair[0].position[2] > 5, 'the declared side moves');
+    assert.ok(Math.abs(pair[0].position[2] - pair[1].position[2]) < 1e-5, 'the mirrored side answers the same z');
+
+    assert.throws(
+        () => added.document.edit([{ kind: 'sculpt-field', definition: 0, fields: [{ ...field, sigma: [0, 10, 10] }] }]),
+        /sigma\.x/,
+    );
+    assert.throws(
+        () => added.document.edit([{ kind: 'sculpt-field', definition: 0, fields: [{ ...field, sigma: [10, -1, 10] }] }]),
+        /sigma\.y/,
+    );
+    assert.throws(
+        () => added.document.edit([{ kind: 'sculpt-field', definition: 0, fields: [{ ...field, width: 10 }] }]),
+        /unknown field/,
+    );
+    assert.throws(
+        () => added.document.edit([{ kind: 'sculpt-field', definition: 0, fields: [{ ...field, basis: 'world' }] }]),
+        /unknown field basis/,
+    );
+    assert.throws(
+        () => added.document.edit([{ kind: 'sculpt-field', definition: 0, fields: [{ ...field, symmetry: 'mirror-y' }] }]),
+        /unknown symmetry/,
+    );
+});
+
 test('the workbench adapter stays headless and refuses a missing UI directory', () => {
     assert.equal(isWorkbenchOpen(), false, 'importing the SDK and creating projects opens no window');
     assert.throws(() => workbenchContentDir('Z:/open3d-missing-ui-dir'), /gui_missing/);

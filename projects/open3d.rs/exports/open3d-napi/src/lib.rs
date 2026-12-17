@@ -27,8 +27,9 @@ use std::collections::HashMap;
 
 
 use open3d::command::{
-    Axis, Command as CoreCommand, FaceSelection, Hinge, Influence, JointRecord, JointRole, Modifier, Morph, TextureUsage, VertexId,
-    VertexMove as CoreVertexMove, VertexOffset, UvSample as CoreUvSample, WeightedVertex,
+    Axis, Command as CoreCommand, FaceSelection, FieldBasis, FieldMask, GaussianField, Hinge, Influence, JointRecord, JointRole,
+    Modifier, Morph, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove, VertexOffset, UvSample as CoreUvSample,
+    WeightedVertex,
 };
 use open3d::{Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
 use wae_napi::{Bytes, Nullable, NullableField, Result, function, object, register_module};
@@ -176,6 +177,27 @@ struct VertexMoveDto {
 }
 
 #[object(tag = "kind", deny_unknown_fields)]
+enum FieldMaskDto {
+    #[js_name = "all"]
+    All,
+    #[js_name = "ids"]
+    Ids { ids: Vec<u32> },
+    #[js_name = "bounds"]
+    Bounds { min: Option<[f32; 3]>, max: Option<[f32; 3]> },
+}
+
+#[object(deny_unknown_fields)]
+struct GaussianFieldDto {
+    center: [f32; 3],
+    sigma: [f32; 3],
+    displacement: [f32; 3],
+    mask: Option<FieldMaskDto>,
+    basis: Option<String>,
+    threshold: Option<f32>,
+    symmetry: Option<String>,
+}
+
+#[object(tag = "kind", deny_unknown_fields)]
 enum FaceSelectionDto {
     #[js_name = "ids"]
     Ids { ids: Vec<u32> },
@@ -308,6 +330,8 @@ enum CommandDto {
     },
     SmoothVertices { definition: u32, vertices: Vec<u32>, iterations: Option<u32>, strength: Option<f32> },
     DeleteVertices { definition: u32, vertices: Vec<u32> },
+    SculptField { definition: u32, fields: Vec<GaussianFieldDto> },
+    MorphFieldAdd { definition: u32, name: String, weight: Option<f32>, fields: Vec<GaussianFieldDto> },
 }
 
 fn axis_into_core(name: &str) -> Result<Axis> {
@@ -336,6 +360,38 @@ fn joint_role_into_core(name: Option<String>) -> Result<JointRole> {
         Some("helper") => Ok(JointRole::Helper),
         Some(other) => Err(native_error(Error::invalid_input(format!("unknown joint role `{other}`, expected deform or helper")))),
     }
+}
+
+fn field_basis_into_core(name: Option<String>) -> Result<FieldBasis> {
+    match name.as_deref() {
+        None | Some("rest") => Ok(FieldBasis::Rest),
+        Some("current") => Ok(FieldBasis::Current),
+        Some(other) => Err(native_error(Error::invalid_input(format!("unknown field basis `{other}`, expected rest or current")))),
+    }
+}
+
+fn symmetry_into_core(name: Option<String>) -> Result<Symmetry> {
+    match name.as_deref() {
+        None | Some("none") => Ok(Symmetry::None),
+        Some("mirror-x") => Ok(Symmetry::MirrorX),
+        Some(other) => Err(native_error(Error::invalid_input(format!("unknown symmetry `{other}`, expected none or mirror-x")))),
+    }
+}
+
+fn gaussian_field_into_core(value: GaussianFieldDto) -> Result<GaussianField> {
+    Ok(GaussianField {
+        center: value.center,
+        sigma: value.sigma,
+        displacement: value.displacement,
+        mask: value.mask.map(|mask| match mask {
+            FieldMaskDto::All => FieldMask::All,
+            FieldMaskDto::Ids { ids } => FieldMask::Vertices { vertices: ids.into_iter().map(VertexId).collect() },
+            FieldMaskDto::Bounds { min, max } => FieldMask::Bounds { min, max },
+        }).unwrap_or(FieldMask::All),
+        basis: field_basis_into_core(value.basis)?,
+        threshold: value.threshold.unwrap_or(0.0),
+        symmetry: symmetry_into_core(value.symmetry)?,
+    })
 }
 
 fn trs_into_core(value: TrsDto) -> doc::Trs {
@@ -512,6 +568,16 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             CoreCommand::SmoothVertices { definition, vertices, iterations, strength }
         }
         CommandDto::DeleteVertices { definition, vertices } => CoreCommand::DeleteVertices { definition, vertices },
+        CommandDto::SculptField { definition, fields } => CoreCommand::SculptField {
+            definition,
+            fields: fields.into_iter().map(gaussian_field_into_core).collect::<Result<Vec<_>>>()?,
+        },
+        CommandDto::MorphFieldAdd { definition, name, weight, fields } => CoreCommand::MorphFieldAdd {
+            definition,
+            name,
+            weight,
+            fields: fields.into_iter().map(gaussian_field_into_core).collect::<Result<Vec<_>>>()?,
+        },
     })
 }
 

@@ -1877,6 +1877,26 @@ fn run(document: &mut MeshDocument, command: &Command) -> Result<Value, Error> {
             document.set_definition_mesh(id, beveled)?;
             Ok(json!({ "definition": id.0, "edges": count, "preview": preview(document, id)? }))
         }
+        Command::SculptField { definition, fields } => {
+            let id = DefinitionId(*definition);
+            let mut mesh = mesh_of(document, id)?.clone();
+            let layers = media_mesh::field::apply_fields(&mut mesh, fields)?;
+            document.set_definition_mesh(id, mesh)?;
+            let affected = layers.iter().map(|layer| layer.affected).sum::<usize>();
+            let layers: Vec<Value> = layers
+                .iter()
+                .map(|layer| json!({ "affected": layer.affected, "maxDisplacement": layer.max_displacement }))
+                .collect();
+            Ok(json!({ "definition": id.0, "affected": affected, "layers": layers, "preview": preview(document, id)? }))
+        }
+        Command::MorphFieldAdd { definition, name, weight, fields } => {
+            let id = DefinitionId(*definition);
+            let mesh = mesh_of(document, id)?;
+            let morph = media_mesh::field::morph_from_fields(mesh, name, weight.unwrap_or(0.0), fields)?;
+            let offsets = morph.offsets.len();
+            let index = document.add_morph(id, morph)?;
+            Ok(json!({ "definition": id.0, "index": index, "offsets": offsets, "preview": preview(document, id)? }))
+        }
     }
 }
 
