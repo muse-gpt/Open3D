@@ -1,6 +1,6 @@
 import type { Command } from '../document.js';
 import { defineModel, param, type ModelPort } from '../model.js';
-import { bezier, gridSurface, tubeAlong, v3, type V3 } from './kit.js';
+import { bezier, gridSurface, v3, type V3 } from './kit.js';
 
 interface Weights {
     readonly vertex: number;
@@ -116,7 +116,13 @@ export default defineModel({
             return { vertex, influences: influences.map((entry) => ({ joint: entry.joint, weight: entry.weight / influenceTotal })) };
         });
 
-        const armTube = (points: readonly V3[], startRadius: number, endRadius: number, steps: number) => {
+        const armTube = (
+            name: string,
+            points: readonly V3[],
+            startRadius: number,
+            endRadius: number,
+            steps: number,
+        ): { readonly command: Command; readonly vertices: number } => {
             const centres: V3[] = [];
             const radii: number[] = [];
             for (let step = 0; step <= steps; step += 1) {
@@ -126,35 +132,32 @@ export default defineModel({
                 centres.push(v3.mix(points[segment]!, points[segment + 1]!, localT));
                 radii.push(startRadius + (endRadius - startRadius) * Math.pow(t, 0.85));
             }
-            return tubeAlong(centres, radii, { sides: 8, capStart: true, capEnd: true });
+            return { command: { kind: 'add-tube', name, points: centres, radii, sides: 8 }, vertices: (steps + 1) * 8 + 2 };
         };
-        const upper = armTube([root, elbow], 10, 7.5, 6);
-        const fore = armTube([elbow, wrist], 7.5, 5.5, 6);
-        const hand = armTube([wrist, tip1], 5.2, 1.2, 7);
-        const finger2 = armTube([wrist, tip2], 4.4, 1.1, 7);
-        const finger3 = armTube([wrist, tip3], 4.4, 1.1, 7);
-        const claw = tubeAlong(
-            [v3.add(wrist, [0, 2, 4]), v3.add(wrist, [side * span * 0.035, span * 0.035, 0]), v3.add(wrist, [side * span * 0.04, span * 0.085, -span * 0.02])],
-            [4.5, 3.2, 0.8],
-            { sides: 8 },
-        );
+        const upper = armTube('wing-upper', [root, elbow], 10, 7.5, 6);
+        const fore = armTube('wing-fore', [elbow, wrist], 7.5, 5.5, 6);
+        const hand = armTube('wing-hand', [wrist, tip1], 5.2, 1.2, 7);
+        const finger2 = armTube('wing-finger2', [wrist, tip2], 4.4, 1.1, 7);
+        const finger3 = armTube('wing-finger3', [wrist, tip3], 4.4, 1.1, 7);
+        const clawPoints: readonly V3[] = [
+            v3.add(wrist, [0, 2, 4]),
+            v3.add(wrist, [side * span * 0.035, span * 0.035, 0]),
+            v3.add(wrist, [side * span * 0.04, span * 0.085, -span * 0.02]),
+        ];
+        const clawVertices = clawPoints.length * 8 + 2;
 
         const rigid = (count: number, joint: number): Weights[] =>
             Array.from({ length: count }, (_, vertex) => ({ vertex, influences: [{ joint, weight: 1 }] }));
 
-        const commands: Command[] = [];
-        const meshes: readonly [string, { positions: readonly V3[]; faces: readonly (readonly number[])[] }][] = [
-            ['wing-upper', upper],
-            ['wing-fore', fore],
-            ['wing-hand', hand],
-            ['wing-finger2', finger2],
-            ['wing-finger3', finger3],
-            ['wing-claw', claw],
-            ['wing-membrane', membrane],
+        const commands: Command[] = [
+            upper.command,
+            fore.command,
+            hand.command,
+            finger2.command,
+            finger3.command,
+            { kind: 'add-tube', name: 'wing-claw', points: clawPoints, radii: [4.5, 3.2, 0.8], sides: 8 },
+            { kind: 'add-mesh', name: 'wing-membrane', positions: membrane.positions, faces: membrane.faces },
         ];
-        for (const [name, mesh] of meshes) {
-            commands.push({ kind: 'add-mesh', name, positions: mesh.positions, faces: mesh.faces });
-        }
         const definitionOf = (index: number) => index;
         commands.push(
             { kind: 'place', name: 'wing-upper', definition: definitionOf(0) },
@@ -167,12 +170,12 @@ export default defineModel({
             { kind: 'skeleton-set', joints: joints.map((joint) => ({ ...joint, head: joint.head, tail: joint.tail, up: joint.up })) },
         );
         commands.push(
-            { kind: 'set-weights', definition: definitionOf(0), weights: rigid(upper.positions.length, 0) },
-            { kind: 'set-weights', definition: definitionOf(1), weights: rigid(fore.positions.length, 1) },
-            { kind: 'set-weights', definition: definitionOf(2), weights: rigid(hand.positions.length, 2) },
-            { kind: 'set-weights', definition: definitionOf(3), weights: rigid(finger2.positions.length, 3) },
-            { kind: 'set-weights', definition: definitionOf(4), weights: rigid(finger3.positions.length, 4) },
-            { kind: 'set-weights', definition: definitionOf(5), weights: rigid(claw.positions.length, 2) },
+            { kind: 'set-weights', definition: definitionOf(0), weights: rigid(upper.vertices, 0) },
+            { kind: 'set-weights', definition: definitionOf(1), weights: rigid(fore.vertices, 1) },
+            { kind: 'set-weights', definition: definitionOf(2), weights: rigid(hand.vertices, 2) },
+            { kind: 'set-weights', definition: definitionOf(3), weights: rigid(finger2.vertices, 3) },
+            { kind: 'set-weights', definition: definitionOf(4), weights: rigid(finger3.vertices, 4) },
+            { kind: 'set-weights', definition: definitionOf(5), weights: rigid(clawVertices, 2) },
             { kind: 'set-weights', definition: definitionOf(6), weights: membraneWeights },
         );
         m.edit(commands);
