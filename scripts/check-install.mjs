@@ -9,7 +9,7 @@
  * GLB. Set `OPEN3D_CHECK_KEEP=1` to keep the temporary directory for triage.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -156,6 +156,7 @@ if (!existsSync(join(platform, 'open-3d.win32-x64.node'))) {
 }
 
 const workspace = mkdtempSync(join(tmpdir(), 'open-3d-install-'));
+let movedWorkspace = null;
 try {
     const sdkTarball = pack('@wae/open-3d', workspace, []);
     const platformTarball = pack('@wae/open-3d-win32-x64', workspace, tarballs(workspace));
@@ -200,14 +201,85 @@ try {
         throw new Error(`the installed probe failed\n${answer.stdout}\n${answer.stderr}`);
     }
     process.stdout.write(answer.stdout);
-    console.log(`install acceptance passed in ${workspace}`);
+    // Node 22+ can run the TypeScript example directly: rebuild the whole
+    // character from the installed tarballs, then move the installation to a
+    // new directory and reopen, evaluate, render and export it offline.
+    if (Number(process.versions.node.split('.')[0]) >= 22) {
+        const character = join(workspace, 'character');
+        mkdirSync(character, { recursive: true });
+        const example = join(root, 'projects/open3d.ts/examples/05-character');
+        copyFileSync(join(example, 'index.ts'), join(character, 'index.ts'));
+        copyFileSync(join(example, 'character-blockout.model.ts'), join(character, 'character-blockout.model.ts'));
+        const outDir = join(workspace, 'character-out');
+        const built = spawnSync(process.execPath, ['--experimental-strip-types', 'index.ts', outDir], {
+            cwd: character,
+            encoding: 'utf8',
+            env: environment,
+            shell: false,
+        });
+        if (built.status !== 0) {
+            throw new Error(`the installed character example failed\n${built.stdout}\n${built.stderr}`);
+        }
+        const glb = readFileSync(join(outDir, 'character-blockout.glb'));
+        const header = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString('utf8'));
+        if (header.nodes.length !== 84 || header.skins.length !== 53 || header.animations?.length !== 2) {
+            throw new Error(`the installed character export changed shape: ${header.nodes.length} nodes, ${header.skins?.length} skins`);
+        }
+        movedWorkspace = `${workspace}-moved`;
+        renameSync(workspace, movedWorkspace);
+        writeFileSync(
+            join(movedWorkspace, 'reopen.mjs'),
+            `
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Project } from '@wae/open-3d';
+
+const saved = readFileSync('character-out/character-blockout.json', 'utf8');
+assert.ok(!saved.includes(${JSON.stringify(movedWorkspace)}), 'the saved document names no install path');
+const project = Project.open(saved);
+const document = project.current();
+assert.equal(document.summary().counts.visibleObjects, 53, 'the moved install reopens the whole character');
+assert.equal(document.summary().counts.joints, 31, 'the moved install keeps the rig');
+const evaluated = document.evaluate({ clip: { name: 'hop', frame: 12 }, fps: 24 });
+assert.equal(evaluated.joints.length, 31);
+assert.equal(evaluated.objects.filter((object) => object.vertices !== undefined).length, 53);
+const image = document.render({
+    camera: { eye: [0, 980, 5000], target: [0, 980, 0], projection: { kind: 'orthographic', verticalSize: 2000 } },
+    width: 128,
+    height: 128,
+    passes: ['clay'],
+    clip: { name: 'wave', frame: 6 },
+});
+assert.ok(image.coveredPixels > 0, 'the moved install still renders a stored clip');
+const glb = document.exportGlb({ clips: ['wave', 'hop'], fps: 24 });
+assert.equal(glb.subarray(0, 4).toString('ascii'), 'glTF');
+project.close();
+console.log('moved install: ' + evaluated.objects.length + ' objects, ' + image.coveredPixels + ' pixels, ' + glb.length + ' glb bytes');
+`,
+        );
+        const reopened = spawnSync(process.execPath, ['reopen.mjs'], {
+            cwd: movedWorkspace,
+            encoding: 'utf8',
+            env: environment,
+            shell: false,
+        });
+        if (reopened.status !== 0) {
+            throw new Error(`the moved install failed to reopen\n${reopened.stdout}\n${reopened.stderr}`);
+        }
+        process.stdout.write(reopened.stdout);
+        console.log(`installed character rebuilt and moved to ${movedWorkspace}`);
+    }
+    console.log(`install acceptance passed in ${movedWorkspace ?? workspace}`);
 }
 finally {
-    const insideTemp = workspace.startsWith(tmpdir()) && workspace.includes('open-3d-install-');
-    if (process.env.OPEN3D_CHECK_KEEP || !insideTemp) {
-        console.log(`kept ${workspace}`);
-    }
-    else {
-        rmSync(workspace, { recursive: true, force: true });
+    for (const directory of [workspace, movedWorkspace]) {
+        if (!directory || !existsSync(directory)) continue;
+        const insideTemp = directory.startsWith(tmpdir()) && directory.includes('open-3d-install-');
+        if (process.env.OPEN3D_CHECK_KEEP || !insideTemp) {
+            console.log(`kept ${directory}`);
+        }
+        else {
+            rmSync(directory, { recursive: true, force: true });
+        }
     }
 }
