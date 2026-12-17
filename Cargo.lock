@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "binding-com"
 version = "0.0.1"
-source = "git+https://github.com/oovm/boost-binding.rs.git?rev=4545fb98d45eec78a3b9ab05ef35c7e2bc65e503#4545fb98d45eec78a3b9ab05ef35c7e2bc65e503"
+source = "git+https://github.com/oovm/boost-binding.rs.git?rev=a9cfdc1795a71020800851f4b58b99471d36d18c#a9cfdc1795a71020800851f4b58b99471d36d18c"
 dependencies = [
  "binding-macro",
  "windows 0.61.3",
@@ -14,7 +14,7 @@ dependencies = [
 [[package]]
 name = "binding-macro"
 version = "0.0.1"
-source = "git+https://github.com/oovm/boost-binding.rs.git?rev=4545fb98d45eec78a3b9ab05ef35c7e2bc65e503#4545fb98d45eec78a3b9ab05ef35c7e2bc65e503"
+source = "git+https://github.com/oovm/boost-binding.rs.git?rev=a9cfdc1795a71020800851f4b58b99471d36d18c#a9cfdc1795a71020800851f4b58b99471d36d18c"
 
 [[package]]
 name = "bitflags"
@@ -686,7 +686,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "wae"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67#cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=a0ba2526961c5e57b93e9d283a8e66b0496831b2#a0ba2526961c5e57b93e9d283a8e66b0496831b2"
 dependencies = [
  "wae-desktop",
  "wae-napi",
@@ -695,7 +695,7 @@ dependencies = [
 [[package]]
 name = "wae-desktop"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67#cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=a0ba2526961c5e57b93e9d283a8e66b0496831b2#a0ba2526961c5e57b93e9d283a8e66b0496831b2"
 dependencies = [
  "webview",
 ]
@@ -703,7 +703,7 @@ dependencies = [
 [[package]]
 name = "wae-macros"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67#cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=a0ba2526961c5e57b93e9d283a8e66b0496831b2#a0ba2526961c5e57b93e9d283a8e66b0496831b2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -713,7 +713,7 @@ dependencies = [
 [[package]]
 name = "wae-napi"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67#cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=a0ba2526961c5e57b93e9d283a8e66b0496831b2#a0ba2526961c5e57b93e9d283a8e66b0496831b2"
 dependencies = [
  "libloading",
  "serde",
@@ -724,7 +724,7 @@ dependencies = [
 [[package]]
 name = "wae-wasm"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67#cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=a0ba2526961c5e57b93e9d283a8e66b0496831b2#a0ba2526961c5e57b93e9d283a8e66b0496831b2"
 dependencies = [
  "js-sys",
  "serde_json",
@@ -779,7 +779,7 @@ dependencies = [
 [[package]]
 name = "webview"
 version = "0.0.1"
-source = "git+https://github.com/oovm/boost-binding.rs.git?rev=4545fb98d45eec78a3b9ab05ef35c7e2bc65e503#4545fb98d45eec78a3b9ab05ef35c7e2bc65e503"
+source = "git+https://github.com/oovm/boost-binding.rs.git?rev=a9cfdc1795a71020800851f4b58b99471d36d18c#a9cfdc1795a71020800851f4b58b99471d36d18c"
 dependencies = [
  "webview-linux",
  "webview-macos",
@@ -790,7 +790,7 @@ dependencies = [
 [[package]]
 name = "webview-linux"
 version = "0.0.1"
-source = "git+https://github.com/oovm/boost-binding.rs.git?rev=4545fb98d45eec78a3b9ab05ef35c7e2bc65e503#4545fb98d45eec78a3b9ab05ef35c7e2bc65e503"
+source = "git+https://github.com/oovm/boost-binding.rs.git?rev=a9cfdc1795a71020800851f4b58b99471d36d18c#a9cfdc1795a71020800851f4b58b99471d36d18c"
 dependencies = [
  "binding-macro",
  "libloading",
@@ -800,7 +800,7 @@ dependencies = [
 [[package]]
 name = "webview-macos"
 version = "0.0.1"
-source = "git+https://github.com/oovm/boost-binding.rs.git?rev=4545fb98d45eec78a3b9ab05ef35c7e2bc65e503#4545fb98d45eec78a3b9ab05ef35c7e2bc65e503"
+source = "git+https://github.com/oovm/boost-binding.rs.git?rev=a9cfdc1795a71020800851f4b58b99471d36d18c#a9cfdc1795a71020800851f4b58b99471d36d18c"
 dependencies = [
  "binding-macro",
  "objc2",
@@ -813,7 +813,7 @@ dependencies = [
 [[package]]
 name = "webview-types"
 version = "0.0.1"
-source = "git+https://github.com/oovm/boost-binding.rs.git?rev=4545fb98d45eec78a3b9ab05ef35c7e2bc65e503#4545fb98d45eec78a3b9ab05ef35c7e2bc65e503"
+source = "git+https://github.com/oovm/boost-binding.rs.git?rev=a9cfdc1795a71020800851f4b58b99471d36d18c#a9cfdc1795a71020800851f4b58b99471d36d18c"
 dependencies = [
  "serde_json",
 ]
@@ -821,7 +821,7 @@ dependencies = [
 [[package]]
 name = "webview-win32"
 version = "0.0.1"
-source = "git+https://github.com/oovm/boost-binding.rs.git?rev=4545fb98d45eec78a3b9ab05ef35c7e2bc65e503#4545fb98d45eec78a3b9ab05ef35c7e2bc65e503"
+source = "git+https://github.com/oovm/boost-binding.rs.git?rev=a9cfdc1795a71020800851f4b58b99471d36d18c#a9cfdc1795a71020800851f4b58b99471d36d18c"
 dependencies = [
  "binding-com",
  "binding-macro",

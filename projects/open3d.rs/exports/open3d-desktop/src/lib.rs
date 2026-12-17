@@ -10,7 +10,7 @@
 #![deny(missing_docs)]
 
 use wae::desktop::{self, WindowOptions};
-use wae::{Error, Result, function, object, register_module};
+use wae::{Bytes, Error, Result, function, object, register_module};
 
 /// Opening options sent by the main package when it launches Viewer or Editor.
 #[object(deny_unknown_fields)]
@@ -73,6 +73,15 @@ fn post_window_message(message: String) -> Result<()> {
     desktop::post(&message).map_err(|error| Error::new(format!("gui_post_failed: {error}")).code("gui_post_failed"))
 }
 
+/// Posts one binary reply with JSON metadata to the workbench page.
+///
+/// The metadata rides in the shared buffer event alongside the bytes, so a render
+/// frame reaches the page as raw PNG bytes instead of base64 text.
+#[function(js_name = "postWindowBinary")]
+fn post_window_binary(metadata: String, bytes: Bytes) -> Result<()> {
+    desktop::post_binary(&metadata, &bytes.0).map_err(|error| Error::new(format!("gui_post_failed: {error}")).code("gui_post_failed"))
+}
+
 /// Closes the workbench window and releases its session.
 #[function(js_name = "closeWindow")]
 fn close_window() -> Result<()> {
@@ -86,4 +95,4 @@ fn is_window_open() -> Result<bool> {
     Ok(desktop::is_open())
 }
 
-register_module![open_window, pump_window_events, post_window_message, close_window, is_window_open];
+register_module![open_window, pump_window_events, post_window_message, post_window_binary, close_window, is_window_open];

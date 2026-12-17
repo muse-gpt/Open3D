@@ -907,6 +907,8 @@ export default class WorkbenchPage {
     selectedTitle = "";
     selectedRows = [];
     imageUrl = "";
+    imageObjectUrl = "";
+    binaryPending = new Map();
     renderInfo = "";
     rendering = false;
     activeRequest = 0;
@@ -972,6 +974,7 @@ export default class WorkbenchPage {
         this.statusText = "已连接原生宿主";
         if (webview.addEventListener) {
             webview.addEventListener("message", (event) => this.onHostMessage(event));
+            webview.addEventListener("sharedbufferreceived", (event) => this.onHostBinary(event));
         }
         this.post({ type: "session.open" });
     }
@@ -995,6 +998,24 @@ export default class WorkbenchPage {
         this.pending.set(id, message.type);
         this._webview.postMessage(JSON.stringify(envelope));
         return id;
+    }
+
+    onHostBinary(event) {
+        const additional = event && event.additionalData;
+        const metadata = additional && additional.metadata;
+        if (!metadata || metadata.type !== "reply" || !metadata.binary || !event.buffer) return;
+        const id = metadata.id;
+        const entry = this.binaryPending.get(id) || { metadata, images: {} };
+        entry.images[metadata.binary.pass] = new Uint8Array(event.buffer).slice();
+        const count = Number(metadata.binary.count) || 1;
+        if (Object.keys(entry.images).length < count) {
+            this.binaryPending.set(id, entry);
+            return;
+        }
+        this.binaryPending.delete(id);
+        const data = metadata.data || {};
+        data.frame = { ...(data.frame || {}), images: entry.images };
+        this.onHostMessage({ data: metadata });
     }
 
     onHostMessage(event) {
@@ -1314,7 +1335,15 @@ export default class WorkbenchPage {
             this.rendering = false;
             return;
         }
-        this.imageUrl = "data:image/png;base64," + images[names[0]];
+        const bytes = images[names[0]];
+        if (!(bytes instanceof Uint8Array)) {
+            this.error = "渲染器返回了无法识别的图像载荷。";
+            this.rendering = false;
+            return;
+        }
+        if (this.imageObjectUrl) globalThis.URL.revokeObjectURL(this.imageObjectUrl);
+        this.imageObjectUrl = globalThis.URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+        this.imageUrl = this.imageObjectUrl;
         const elapsed = Math.round((globalThis.performance ? globalThis.performance.now() : Date.now()) - this.renderStarted);
         const poseTag = this.clipName ? ` · ${this.clipName}@${this.frame}` : "";
         this.renderInfo = `${this.passLabel()}${poseTag} · ${frame.width}×${frame.height} · ${frame.coveredPixels} px · rev ${frame.revision} · ${elapsed} ms`;

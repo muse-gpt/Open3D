@@ -26,9 +26,9 @@ repository = "https://github.com/muse-gpt/Open3D"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Cross-repo git dependencies must pin the full 40-character revision.
-wae = { git = "https://github.com/doki-land/wae-framework.git", rev = "cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67" }
-wae-napi = { git = "https://github.com/doki-land/wae-framework.git", rev = "cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67" }
-wae-wasm = { git = "https://github.com/doki-land/wae-framework.git", rev = "cd9a2a0a3d0f7ddfebc4596434f2459e897f2b67" }
+wae = { git = "https://github.com/doki-land/wae-framework.git", rev = "a0ba2526961c5e57b93e9d283a8e66b0496831b2" }
+wae-napi = { git = "https://github.com/doki-land/wae-framework.git", rev = "a0ba2526961c5e57b93e9d283a8e66b0496831b2" }
+wae-wasm = { git = "https://github.com/doki-land/wae-framework.git", rev = "a0ba2526961c5e57b93e9d283a8e66b0496831b2" }
 # Three-dimensional math, the mesh domain, the neutral viewport and the shared
 # error contract live in the neutral media tree; this product keeps the
 # authoring surface.

@@ -60,7 +60,8 @@ test('a workbench session answers its project info and renders the current revis
     assert.equal(rendered.data.frame.revision, 1);
     assert.equal(rendered.data.frame.width, 320);
     assert.ok(rendered.data.frame.coveredPixels > 0);
-    assert.equal(Buffer.from(rendered.data.frame.images.clay, 'base64').subarray(1, 4).toString('ascii'), 'PNG');
+    assert.ok(rendered.data.frame.images.clay instanceof Uint8Array, 'render pixels stay raw bytes');
+    assert.equal(Buffer.from(rendered.data.frame.images.clay).subarray(1, 4).toString('ascii'), 'PNG');
 
     const stale = ask(session, { type: 'view.render', baseRevision: 0, camera, width: 32, height: 32, passes: ['clay'] });
     assert.equal(stale.ok, false);
@@ -170,7 +171,11 @@ test('morph weights from the workbench inspector reach the details and the pictu
     assert.deepEqual(changed.data.details.definitions[0].morphs, [{ name: 'smile', weight: 1 }]);
     assert.equal(changed.data.dirty, true);
     const after = ask(session, { type: 'view.render', baseRevision: 2, camera, width: 160, height: 160, passes: ['clay'] });
-    assert.notEqual(after.data.frame.images.clay, before.data.frame.images.clay, 'the morph weight reaches the rest picture');
+    assert.notDeepEqual(
+        Buffer.from(after.data.frame.images.clay),
+        Buffer.from(before.data.frame.images.clay),
+        'the morph weight reaches the rest picture',
+    );
     const undone = ask(session, { type: 'edit.undo', baseRevision: 2 });
     assert.equal(undone.ok, true);
     assert.deepEqual(undone.data.details.definitions[0].morphs, [{ name: 'smile', weight: 0 }]);
@@ -234,7 +239,7 @@ test('a workbench session exposes joints and clips so poses can be checked and d
         clip: { name: 'bend', frame: 4 },
     });
     assert.equal(bones.ok, true);
-    assert.ok(Buffer.from(bones.data.frame.images.bones, 'base64').length > 100, 'the bones pass draws the evaluated skeleton');
+    assert.ok(Buffer.from(bones.data.frame.images.bones).length > 100, 'the bones pass draws the evaluated skeleton');
     const stale = session.handle({ id: ++serial, sessionId: 'g3', type: 'view.render', baseRevision: 2, camera, width: 32, height: 32, passes: ['bones'] });
     assert.equal(stale.ok, false);
     assert.equal(stale.error.code, 'stale_revision');

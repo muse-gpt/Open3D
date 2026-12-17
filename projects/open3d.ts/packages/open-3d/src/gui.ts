@@ -25,6 +25,7 @@ interface DesktopBinding {
     openWindow(request: Record<string, unknown>): WorkbenchOpenResult;
     pumpWindowEvents(): string[];
     postWindowMessage(message: string): void;
+    postWindowBinary(metadata: string, bytes: Uint8Array): void;
     closeWindow(): void;
     isWindowOpen(): boolean;
 }
@@ -169,12 +170,54 @@ function writeAtomic(target: string, data: string | Uint8Array): void {
     }
 }
 
-function renderAnswer(image: RenderImage): { width: number; height: number; coveredPixels: number; revision: number; images: Record<string, string> } {
-    const images: Record<string, string> = {};
+function renderAnswer(image: RenderImage): { width: number; height: number; coveredPixels: number; revision: number; images: Record<string, Uint8Array> } {
+    const images: Record<string, Uint8Array> = {};
     for (const pass of image.passes()) {
-        images[pass] = Buffer.from(image.png(pass)).toString('base64');
+        images[pass] = Uint8Array.from(image.png(pass));
     }
     return { width: image.width, height: image.height, coveredPixels: image.coveredPixels, revision: image.revision, images };
+}
+
+/** A render reply carrying raw PNG bytes rather than base64 strings. */
+function binaryReply(reply: Record<string, unknown>): { frame: Record<string, unknown>; passes: [string, Uint8Array][] } | null {
+    if (reply.ok !== true) return null;
+    const data = reply.data;
+    if (typeof data !== 'object' || data === null) return null;
+    const frame = (data as { frame?: unknown }).frame;
+    if (typeof frame !== 'object' || frame === null) return null;
+    const images = (frame as { images?: unknown }).images;
+    if (typeof images !== 'object' || images === null) return null;
+    const entries = Object.entries(images);
+    if (entries.length === 0) return null;
+    const passes: [string, Uint8Array][] = [];
+    for (const [pass, value] of entries) {
+        if (!(value instanceof Uint8Array)) return null;
+        passes.push([pass, value]);
+    }
+    return { frame: frame as Record<string, unknown>, passes };
+}
+
+/**
+ * Sends one reply to the page: binary frames travel through the desktop host's
+ * metadata-tagged binary channel, everything else stays a plain JSON message.
+ */
+function postReply(host: DesktopBinding, reply: Record<string, unknown>): void {
+    const rendered = binaryReply(reply);
+    if (rendered === null) {
+        host.postWindowMessage(JSON.stringify(reply));
+        return;
+    }
+    const markers: Record<string, { byteLength: number }> = {};
+    for (const [pass, bytes] of rendered.passes) {
+        markers[pass] = { byteLength: bytes.byteLength };
+    }
+    const metadata = {
+        ...reply,
+        data: { ...(reply.data as Record<string, unknown>), frame: { ...rendered.frame, images: markers } },
+    };
+    rendered.passes.forEach(([pass], index) => {
+        host.postWindowBinary(JSON.stringify({ ...metadata, binary: { pass, index, count: rendered.passes.length } }), rendered.passes[index]![1]);
+    });
 }
 
 /**
@@ -632,7 +675,7 @@ export function pumpWorkbenchEvents(): boolean {
             continue;
         }
         const reply = session.handle(request);
-        host.postWindowMessage(JSON.stringify(reply));
+        postReply(host, reply);
         const answer = reply as { ok?: unknown; data?: { toEditor?: unknown; initial?: WorkbenchInitialView } };
         if (answer.ok === true && answer.data?.toEditor === true) {
             handoff = {
