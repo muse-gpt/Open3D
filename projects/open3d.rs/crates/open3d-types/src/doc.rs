@@ -950,59 +950,6 @@ pub(crate) fn subject_document(
     }
 }
 
-/// Picks the frontmost surface at one pixel through the same camera and
-/// evaluated view the picture used.
-///
-/// The request carries `{ camera, width, height, x, y, pose?, clip? }`; pixel
-/// `(x, y)` is counted from the top-left, matching `docRender`. The answer is
-/// `{ x, y, width, height, hit }` where `hit` is `null` on an empty pixel or
-/// `{ object, name, definition, viewDefinition, material, depthMm, normal, uv }`.
-/// Object ids are the document's stable placement ids, so a host can select the
-/// scene-tree row without trusting display colours.
-pub fn pick(document: &str, request: &str) -> Result<String, Error> {
-    let request: PickRequestJson = decode_request(request)?;
-    let typed = crate::review::PickRequest {
-        camera: request.camera,
-        width: request.width,
-        height: request.height,
-        x: request.x,
-        y: request.y,
-        pose: request.pose.map(crate::review::RenderPose::from),
-        clip: request.clip.map(crate::review::RenderClip::from),
-    };
-    let result = crate::review::pick_typed(document, &typed)?;
-    let hit = match &result.hit {
-        None => Value::Null,
-        Some(hit) => json!({
-            "object": hit.object,
-            "name": &hit.name,
-            "definition": hit.definition,
-            "viewDefinition": hit.view_definition,
-            "visible": hit.visible,
-            "material": hit.material,
-            "depthMm": hit.depth_mm,
-            "normal": hit.normal,
-            "uv": match hit.uv { Some(uv) => json!(uv), None => Value::Null },
-        }),
-    };
-    Ok(json!({ "x": result.x, "y": result.y, "width": result.width, "height": result.height, "hit": hit }).to_string())
-}
-
-/// One pixel pick request; frame size and coordinates match the render request.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PickRequestJson {
-    camera: media_viewport::Camera,
-    width: u32,
-    height: u32,
-    x: u32,
-    y: u32,
-    #[serde(default)]
-    pose: Option<RenderPoseJson>,
-    #[serde(default)]
-    clip: Option<RenderClipJson>,
-}
-
 /// A 4×4 column-major matrix for a JSON answer, matching glTF's layout.
 fn matrix_columns(transform: &Affine3) -> Vec<f32> {
     let mut out = Vec::with_capacity(16);
@@ -3259,32 +3206,46 @@ mod tests {
             None,
         )
         .expect("place");
-        let camera = json!({ "eye": [0, 0, 500], "target": [0, 0, 0], "projection": { "kind": "orthographic", "verticalSize": 200 } });
-        let probe = |text: &str, body: Value| -> Value {
-            serde_json::from_str(&pick(text, &body.to_string()).expect("pick")).expect("json")
+        let camera = || {
+            media_viewport::Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 200.0).expect("a camera")
         };
-        let front = probe(&placed, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 32 }));
-        assert_eq!(front["hit"]["name"], "near");
-        assert_eq!(front["hit"]["object"], 0);
-        assert_eq!(front["hit"]["material"], 1, "the effective material slot comes back");
-        let depth = front["hit"]["depthMm"].as_f64().expect("depth");
-        assert!((420.0..=421.0).contains(&depth), "the near plate front sits 420 mm away: {depth}");
-        let corner = probe(&placed, json!({ "camera": camera, "width": 64, "height": 64, "x": 2, "y": 2 }));
-        assert!(corner["hit"].is_null(), "an empty pixel has no hit");
+        let probe = |text: &str, x: u32, y: u32, clip: Option<(&str, f32)>| -> crate::review::PickResult {
+            crate::review::pick_typed(
+                text,
+                &crate::review::PickRequest {
+                    camera: camera(),
+                    width: 64,
+                    height: 64,
+                    x,
+                    y,
+                    pose: None,
+                    clip: clip.map(|(name, frame)| crate::review::RenderClip { name: name.to_owned(), frame }),
+                },
+            )
+            .expect("pick")
+        };
+        let front = probe(&placed, 32, 32, None).hit.expect("a hit");
+        assert_eq!(front.name, "near");
+        assert_eq!(front.object, 0);
+        assert_eq!(front.material, 1, "the effective material slot comes back");
+        assert!((420.0..=421.0).contains(&front.depth_mm), "the near plate front sits 420 mm away: {}", front.depth_mm);
+        assert!(probe(&placed, 2, 2, None).hit.is_none(), "an empty pixel has no hit");
 
         let hidden = apply(&placed, r#"[{"kind":"show-object","object":0,"visible":false}]"#, None).expect("hide");
-        let back = probe(&hidden, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 32 }));
-        assert_eq!(back["hit"]["name"], "far", "hiding the near plate exposes the far one");
-        assert_eq!(back["hit"]["object"], 1);
-        assert_eq!(back["hit"]["material"], 0);
+        let back = probe(&hidden, 32, 32, None).hit.expect("a hit");
+        assert_eq!(back.name, "far", "hiding the near plate exposes the far one");
+        assert_eq!(back.object, 1);
+        assert_eq!(back.material, 0);
 
         let moved = apply(&placed, r#"[{"kind":"transform-object","object":0,"transform":{"translation":[0,80,60]}}]"#, None).expect("move");
-        let low = probe(&moved, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 32 }));
-        assert_eq!(low["hit"]["name"], "far", "the moved plate no longer covers the centre");
-        let high = probe(&moved, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 14 }));
-        assert_eq!(high["hit"]["name"], "near", "the lifted plate is hit where it moved to");
+        assert_eq!(probe(&moved, 32, 32, None).hit.expect("a hit").name, "far", "the moved plate no longer covers the centre");
+        assert_eq!(probe(&moved, 32, 14, None).hit.expect("a hit").name, "near", "the lifted plate is hit where it moved to");
 
-        let error = pick(&placed, &json!({ "camera": camera, "width": 64, "height": 64, "x": 64, "y": 0 }).to_string()).expect_err("outside");
+        let error = crate::review::pick_typed(
+            &placed,
+            &crate::review::PickRequest { camera: camera(), width: 64, height: 64, x: 64, y: 0, pose: None, clip: None },
+        )
+        .expect_err("outside");
         assert!(error.message.contains("outside"), "{}", error.message);
 
         // Non-uniform scale widens the plate past its unscaled silhouette; a
@@ -3298,10 +3259,16 @@ mod tests {
             None,
         )
         .expect("scaled plate");
-        let wide = probe(&scaled, json!({ "camera": camera, "width": 64, "height": 64, "x": 50, "y": 32 }));
-        assert_eq!(wide["hit"]["name"], "plate", "the scaled silhouette is hit where the unscaled one would miss");
-        let wrong_axis = probe(&scaled, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 14 }));
-        assert_eq!(wrong_axis["hit"]["name"], "back", "the squashed vertical axis no longer reaches y = 55");
+        assert_eq!(
+            probe(&scaled, 50, 32, None).hit.expect("a hit").name,
+            "plate",
+            "the scaled silhouette is hit where the unscaled one would miss"
+        );
+        assert_eq!(
+            probe(&scaled, 32, 14, None).hit.expect("a hit").name,
+            "back",
+            "the squashed vertical axis no longer reaches y = 55"
+        );
 
         // Clicking a moving placement follows the evaluated clip frame.
         let animated = apply(
@@ -3310,12 +3277,17 @@ mod tests {
             None,
         )
         .expect("a hop clip");
-        let start = probe(&animated, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 32, "clip": { "name": "hop", "frame": 0 } }));
-        assert_eq!(start["hit"]["name"], "near", "frame zero still hits the plate");
-        let moved_clip = probe(&animated, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 32, "clip": { "name": "hop", "frame": 2 } }));
-        assert_eq!(moved_clip["hit"]["name"], "far", "the animated plate leaves the centre pixel");
-        let lifted_clip = probe(&animated, json!({ "camera": camera, "width": 64, "height": 64, "x": 32, "y": 14, "clip": { "name": "hop", "frame": 2 } }));
-        assert_eq!(lifted_clip["hit"]["name"], "near", "the clip position is where the plate is now hit");
+        assert_eq!(probe(&animated, 32, 32, Some(("hop", 0.0))).hit.expect("a hit").name, "near", "frame zero still hits the plate");
+        assert_eq!(
+            probe(&animated, 32, 32, Some(("hop", 2.0))).hit.expect("a hit").name,
+            "far",
+            "the animated plate leaves the centre pixel"
+        );
+        assert_eq!(
+            probe(&animated, 32, 14, Some(("hop", 2.0))).hit.expect("a hit").name,
+            "near",
+            "the clip position is where the plate is now hit"
+        );
     }
 
     #[test]
