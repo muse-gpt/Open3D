@@ -100,12 +100,20 @@ export interface NativeBinding {
     docExportGlb(document: string, request?: string): string;
     /** Picks the frontmost surface at one pixel; answers typed x, y, size and hit. */
     docPick(document: string, request: unknown): NativePickAnswer;
-    /** Poses a declared skeleton; answers `{ joints }` as JSON text. */
-    skeletalAnimationPose(request: string): string;
-    /** Deforms local positions under a declared pose; answers `{ positions }`. */
-    skeletalAnimationDeform(request: string): string;
-    /** Solves a two-bone chain; answers `{ elbow, effector, reached, residual }`. */
-    skeletalAnimationInverseKinematics(request: string): string;
+    /** Poses a declared skeleton; answers typed posed joints and clamped names. */
+    skeletalAnimationPose(request: unknown): {
+        joints: Array<{ name: string; head: [number, number, number]; tail: [number, number, number]; length: number }>;
+        clamped: string[];
+    };
+    /** Deforms local positions under a declared pose; answers typed positions. */
+    skeletalAnimationDeform(request: unknown): { positions: Array<[number, number, number]> };
+    /** Solves a two-bone chain; answers typed elbow, effector, reached and residual. */
+    skeletalAnimationInverseKinematics(request: unknown): {
+        elbow: [number, number, number];
+        effector: [number, number, number];
+        reached: boolean;
+        residual: number;
+    };
     /** Samples a keyed clip; answers `{ rotations, clamped, frame, length }`. */
     skeletalAnimationSample(request: string): string;
     /** Transforms a batch of points and directions by one rigid frame. */

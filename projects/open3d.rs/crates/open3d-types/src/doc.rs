@@ -1274,11 +1274,15 @@ pub fn compose_rigid(input: &str) -> Result<String, Error> {
 /// `T(translation) · T(pivot) · R · S · T(−pivot)`.
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "camelCase", default)]
-pub(crate) struct Trs {
-    translation: Vec3,
-    rotation: [f32; 4],
-    scale: Vec3,
-    pivot: Vec3,
+pub struct Trs {
+    /// Translation in millimetres.
+    pub translation: Vec3,
+    /// Rotation as an `[x, y, z, w]` quaternion.
+    pub rotation: [f32; 4],
+    /// Positive scale on each axis.
+    pub scale: Vec3,
+    /// Pivot in millimetres.
+    pub pivot: Vec3,
 }
 
 impl Default for Trs {

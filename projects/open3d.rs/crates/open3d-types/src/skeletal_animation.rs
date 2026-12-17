@@ -87,11 +87,13 @@ pub struct SkeletonDeclaration {
 }
 
 /// One vertex's link to a joint, named.
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct InfluenceDeclaration {
-    joint: String,
-    weight: f32,
+pub struct InfluenceDeclaration {
+    /// Joint name.
+    pub joint: String,
+    /// Blend weight of the joint for this vertex.
+    pub weight: f32,
 }
 
 /// A pose request.
@@ -235,42 +237,112 @@ pub(crate) fn posed(declaration: &SkeletonDeclaration, clamp: bool) -> Result<(S
     Ok((skeleton, pose))
 }
 
-/// Poses a declared skeleton and answers its joints' heads and tails.
-pub fn pose(request: &str) -> Result<String, Error> {
-    let declaration: PoseRequest = serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
-    let (skeleton, mut pose, _) = evaluate(&declaration.skeleton)?;
-    let clamped = if declaration.clamp { pose.clamp(&skeleton) } else { Vec::new() };
+/// One joint after a pose, in skeleton space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PosedJoint {
+    /// Joint name.
+    pub name: String,
+    /// Posed head in rest space millimetres.
+    pub head: Vec3,
+    /// Posed tail in rest space millimetres.
+    pub tail: Vec3,
+    /// Bone length in millimetres.
+    pub length: f32,
+}
+
+/// Result of posing a declared skeleton.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoseResult {
+    /// Posed joints in declaration order.
+    pub joints: Vec<PosedJoint>,
+    /// Names of joints a hinge limited.
+    pub clamped: Vec<String>,
+}
+
+/// Result of deforming positions under a declared pose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeformResult {
+    /// Deformed positions in the same space, in input order.
+    pub positions: Vec<Vec3>,
+}
+
+/// One two-bone solve request.
+#[derive(Debug, Clone, Copy)]
+pub struct InverseKinematicsRequest {
+    /// Start of the first bone.
+    pub head: Vec3,
+    /// Middle joint of the chain.
+    pub joint: Vec3,
+    /// Far end of the second bone.
+    pub end: Vec3,
+    /// Point the far end should reach.
+    pub target: Vec3,
+    /// Side the middle joint bends towards.
+    pub pole: Vec3,
+}
+
+/// Result of a two-bone solve.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InverseKinematicsSolution {
+    /// Solved middle joint.
+    pub elbow: Vec3,
+    /// Reached end of the second bone.
+    pub effector: Vec3,
+    /// Whether the target was reached.
+    pub reached: bool,
+    /// Shortfall in millimetres, zero when reached.
+    pub residual: f32,
+}
+
+/// Poses a declared skeleton and answers every joint's head and tail.
+pub fn pose_typed(declaration: &SkeletonDeclaration, clamp: bool) -> Result<PoseResult, Error> {
+    let (skeleton, mut pose, _) = evaluate(declaration)?;
+    let limited = if clamp { pose.clamp(&skeleton) } else { Vec::new() };
     let world = skeleton.world(&pose)?;
     let ends = skeleton.endpoints(&world);
-    let joints: Vec<Value> = skeleton
+    let joints = skeleton
         .joints()
         .iter()
         .zip(&ends)
-        .map(|(joint, end)| {
-            json!({
-                "name": joint.name,
-                "head": end.head,
-                "tail": end.tail,
-                "length": joint.length(),
-            })
+        .map(|(joint, end)| PosedJoint {
+            name: joint.name.clone(),
+            head: end.head,
+            tail: end.tail,
+            length: joint.length(),
         })
         .collect();
-    let limited: Vec<&str> = clamped.iter().filter_map(|id| skeleton.joint(*id).map(|joint| joint.name.as_str())).collect();
-    Ok(json!({ "joints": joints, "clamped": limited }).to_string())
+    let clamped = limited.iter().filter_map(|id| skeleton.joint(*id).map(|joint| joint.name.clone())).collect();
+    Ok(PoseResult { joints, clamped })
+}
+
+/// Poses a declared skeleton and answers its joints' heads and tails.
+pub fn pose(request: &str) -> Result<String, Error> {
+    let request: PoseRequest = serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
+    let result = pose_typed(&request.skeleton, request.clamp)?;
+    let joints: Vec<Value> = result
+        .joints
+        .iter()
+        .map(|joint| json!({ "name": joint.name, "head": joint.head, "tail": joint.tail, "length": joint.length }))
+        .collect();
+    Ok(json!({ "joints": joints, "clamped": result.clamped }).to_string())
 }
 
 /// Deforms positions with linear blend skinning under one declared pose.
-pub fn deform(request: &str) -> Result<String, Error> {
-    let request: DeformRequest =
-        serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
-    let (skeleton, mut pose, ids) = evaluate(&request.skeleton)?;
-    if request.clamp {
+pub fn deform_typed(
+    declaration: &SkeletonDeclaration,
+    clamp: bool,
+    node: crate::doc::Trs,
+    positions: &[Vec3],
+    influences: &[Vec<InfluenceDeclaration>],
+) -> Result<DeformResult, Error> {
+    let (skeleton, mut pose, ids) = evaluate(declaration)?;
+    if clamp {
         pose.clamp(&skeleton);
     }
-    let node = request.node.affine()?;
+    let node = node.affine()?;
     let skin = Skin::bind(&skeleton, node)?;
-    let mut influences = Vec::with_capacity(request.influences.len());
-    for (index, links) in request.influences.iter().enumerate() {
+    let mut resolved_input = Vec::with_capacity(influences.len());
+    for (index, links) in influences.iter().enumerate() {
         let mut resolved = Vec::with_capacity(links.len());
         for link in links {
             let joint = *ids
@@ -278,17 +350,37 @@ pub fn deform(request: &str) -> Result<String, Error> {
                 .ok_or_else(|| Error::invalid_input(format!("vertex {index} names the unknown joint `{}`", link.joint)))?;
             resolved.push(Influence { joint, weight: link.weight });
         }
-        influences.push(resolved);
+        resolved_input.push(resolved);
     }
     let world = skeleton.world(&pose)?;
-    let moved = skin.deform(&request.positions, &influences, &world, &node)?;
-    Ok(json!({ "positions": moved }).to_string())
+    let moved = skin.deform(positions, &resolved_input, &world, &node)?;
+    Ok(DeformResult { positions: moved })
+}
+
+/// Deforms positions with linear blend skinning under one declared pose.
+pub fn deform(request: &str) -> Result<String, Error> {
+    let request: DeformRequest =
+        serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
+    let result = deform_typed(&request.skeleton, request.clamp, request.node, &request.positions, &request.influences)?;
+    Ok(json!({ "positions": result.positions }).to_string())
+}
+
+/// Solves a two-bone chain and reports what it could not reach.
+pub fn ik_typed(request: &InverseKinematicsRequest) -> Result<InverseKinematicsSolution, Error> {
+    let solution = solve_two_bone(request.head, request.joint, request.end, request.target, request.pole)?;
+    Ok(InverseKinematicsSolution {
+        elbow: solution.elbow,
+        effector: solution.effector,
+        reached: solution.reached,
+        residual: solution.residual,
+    })
 }
 
 /// Solves a two-bone chain and reports what it could not reach.
 pub fn ik(request: &str) -> Result<String, Error> {
     let request: IkRequest = serde_json::from_str(request).map_err(|error| Error::invalid_input(format!("request: {error}")))?;
-    let solution = solve_two_bone(request.head, request.joint, request.end, request.target, request.pole)?;
+    let solution =
+        ik_typed(&InverseKinematicsRequest { head: request.head, joint: request.joint, end: request.end, target: request.target, pole: request.pole })?;
     Ok(json!({
         "elbow": solution.elbow,
         "effector": solution.effector,
