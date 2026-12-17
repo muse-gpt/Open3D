@@ -31,7 +31,7 @@ use open3d::command::{
     Influence, JointRecord, JointRole, Modifier, Morph, ProfileRow, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove,
     VertexOffset, UvSample as CoreUvSample, WeightedVertex,
 };
-use open3d::{Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
+use open3d::{audio, Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
 use wae_napi::{Bytes, Nullable, NullableField, Result, function, object, register_module};
 
 /// Library version used by `@wae/open-3d`.
@@ -410,6 +410,37 @@ enum CommandDto {
     TextureAssign { slot: u16, texture: Nullable<u16>, usage: Option<String> },
     ClipAdd { clip: ClipDto },
     ClipRemove { name: String },
+    ConfigureAudio { numerator: u32, denominator: u32, sample_rate: u32, duration_frames: u32 },
+    AudioAssetAdd { id: String, revision: Option<u32>, media_type: Option<String>, data: String },
+    AudioAssetRemove { id: String },
+    AudioTrackAdd { id: String, name: String, track_kind: String, gain: Option<f32>, muted: Option<bool> },
+    AudioTrackUpdate { id: String, name: Option<String>, gain: Option<f32>, muted: Option<bool> },
+    AudioTrackRemove { id: String },
+    AudioClipAdd {
+        track: String,
+        id: String,
+        asset: String,
+        start_frame: u32,
+        source_in: usize,
+        source_out: usize,
+        gain: Option<f32>,
+        fade_in: Option<u32>,
+        fade_out: Option<u32>,
+        locked: Option<bool>,
+    },
+    AudioClipUpdate {
+        track: String,
+        clip: String,
+        gain: Option<f32>,
+        fade_in: Option<u32>,
+        fade_out: Option<u32>,
+        locked: Option<bool>,
+    },
+    AudioClipMove { track: String, clip: String, start_frame: u32 },
+    AudioClipTrim { track: String, clip: String, start_frame: Option<u32>, source_in: Option<usize>, source_out: Option<usize> },
+    AudioClipSplit { track: String, clip: String, at_frame: u32, new_clip: String },
+    AudioClipRemove { track: String, clip: String },
+    AudioInsertFrames { at_frame: u32, frames: u32 },
     AssignMaterial {
         definition: u32,
         point: Option<[f32; 3]>,
@@ -735,6 +766,57 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
         }
         CommandDto::ClipAdd { clip } => CoreCommand::ClipAdd { clip: clip_into_core(clip)? },
         CommandDto::ClipRemove { name } => CoreCommand::ClipRemove { name },
+        CommandDto::ConfigureAudio { numerator, denominator, sample_rate, duration_frames } => {
+            CoreCommand::ConfigureAudio { numerator, denominator, sample_rate, duration_frames }
+        }
+        CommandDto::AudioAssetAdd { id, revision, media_type, data } => {
+            CoreCommand::AudioAssetAdd { id, revision, media_type, data }
+        }
+        CommandDto::AudioAssetRemove { id } => CoreCommand::AudioAssetRemove { id },
+        CommandDto::AudioTrackAdd { id, name, track_kind, gain, muted } => {
+            CoreCommand::AudioTrackAdd { id, name, kind: track_kind, gain, muted }
+        }
+        CommandDto::AudioTrackUpdate { id, name, gain, muted } => {
+            CoreCommand::AudioTrackUpdate { id, name, gain, muted }
+        }
+        CommandDto::AudioTrackRemove { id } => CoreCommand::AudioTrackRemove { id },
+        CommandDto::AudioClipAdd {
+            track,
+            id,
+            asset,
+            start_frame,
+            source_in,
+            source_out,
+            gain,
+            fade_in,
+            fade_out,
+            locked,
+        } => CoreCommand::AudioClipAdd {
+            track,
+            id,
+            asset,
+            start_frame,
+            source_in,
+            source_out,
+            gain,
+            fade_in,
+            fade_out,
+            locked,
+        },
+        CommandDto::AudioClipUpdate { track, clip, gain, fade_in, fade_out, locked } => {
+            CoreCommand::AudioClipUpdate { track, clip, gain, fade_in, fade_out, locked }
+        }
+        CommandDto::AudioClipMove { track, clip, start_frame } => {
+            CoreCommand::AudioClipMove { track, clip, start_frame }
+        }
+        CommandDto::AudioClipTrim { track, clip, start_frame, source_in, source_out } => {
+            CoreCommand::AudioClipTrim { track, clip, start_frame, source_in, source_out }
+        }
+        CommandDto::AudioClipSplit { track, clip, at_frame, new_clip } => {
+            CoreCommand::AudioClipSplit { track, clip, at_frame, new_clip }
+        }
+        CommandDto::AudioClipRemove { track, clip } => CoreCommand::AudioClipRemove { track, clip },
+        CommandDto::AudioInsertFrames { at_frame, frames } => CoreCommand::AudioInsertFrames { at_frame, frames },
         CommandDto::AssignMaterial { definition, point, by, slot, tolerance } => CoreCommand::AssignMaterial {
             definition,
             point,
@@ -1231,6 +1313,164 @@ fn doc_import_asset(format: String, bytes: Bytes) -> Result<ImportAssetAnswer> {
     })
 }
 
+/// One embedded audio asset and its measured shape.
+#[object]
+struct AudioAssetStateDto {
+    id: String,
+    revision: u32,
+    media_type: String,
+    bytes: usize,
+    digest: String,
+    sample_rate: u32,
+    frames: usize,
+}
+
+/// One audio track with its clips.
+#[object]
+struct AudioTrackStateDto {
+    id: String,
+    name: String,
+    track_kind: String,
+    gain: f32,
+    muted: bool,
+    clips: Vec<AudioClipDto>,
+}
+
+/// Complete timeline audio state, or `state: null` before any timeline exists.
+#[object]
+struct AudioStateAnswer {
+    state: Option<AudioStateDto>,
+}
+
+/// Timeline clock, embedded assets and tracks.
+#[object]
+struct AudioStateDto {
+    numerator: u32,
+    denominator: u32,
+    sample_rate: u32,
+    duration_frames: u32,
+    total_samples: usize,
+    assets: Vec<AudioAssetStateDto>,
+    tracks: Vec<AudioTrackStateDto>,
+}
+
+/// Mix window and temporary monitoring overrides.
+#[object(deny_unknown_fields)]
+struct AudioMixRequestDto {
+    start_frame: Option<u32>,
+    end_frame: Option<u32>,
+    monitor_gain: Option<f32>,
+    solo_tracks: Option<Vec<String>>,
+}
+
+/// One mixed window of interleaved stereo samples.
+#[object]
+struct AudioMixResultDto {
+    sample_rate: u32,
+    start_sample: usize,
+    end_sample: usize,
+    channels: u16,
+    samples: Vec<f32>,
+}
+
+/// Peak bins of one embedded audio asset.
+#[object]
+struct AudioWaveformDto {
+    sample_rate: u32,
+    frames: usize,
+    peaks: Vec<f32>,
+}
+
+/// Exported WAV bytes and their length.
+#[object]
+struct AudioExportDto {
+    bytes: usize,
+    wav: Bytes,
+}
+
+/// Reads the timeline audio state; answers `{ state: null }` before configuration.
+#[function(js_name = "audioState")]
+fn audio_state(document: String) -> Result<AudioStateAnswer> {
+    let state = audio::audio_state_typed(&document).map_err(native_error)?;
+    Ok(AudioStateAnswer {
+        state: state.map(|state| AudioStateDto {
+            numerator: state.numerator,
+            denominator: state.denominator,
+            sample_rate: state.sample_rate,
+            duration_frames: state.duration_frames,
+            total_samples: state.total_samples,
+            assets: state
+                .assets
+                .into_iter()
+                .map(|asset| AudioAssetStateDto {
+                    id: asset.id,
+                    revision: asset.revision,
+                    media_type: asset.media_type,
+                    bytes: asset.bytes,
+                    digest: asset.digest,
+                    sample_rate: asset.sample_rate,
+                    frames: asset.frames,
+                })
+                .collect(),
+            tracks: state
+                .tracks
+                .into_iter()
+                .map(|track| AudioTrackStateDto {
+                    id: track.id,
+                    name: track.name,
+                    track_kind: track.track_kind.as_str().to_owned(),
+                    gain: track.gain,
+                    muted: track.muted,
+                    clips: track.clips.into_iter().map(audio_clip_dto).collect(),
+                })
+                .collect(),
+        }),
+    })
+}
+
+/// Mixes a project frame window into interleaved stereo samples.
+#[function(js_name = "audioMix")]
+fn audio_mix(document: String, request: Option<AudioMixRequestDto>) -> Result<AudioMixResultDto> {
+    let request = request.unwrap_or(AudioMixRequestDto {
+        start_frame: None,
+        end_frame: None,
+        monitor_gain: None,
+        solo_tracks: None,
+    });
+    let typed = audio::AudioMixRequest {
+        start_frame: request.start_frame,
+        end_frame: request.end_frame,
+        monitor_gain: request.monitor_gain,
+        solo_tracks: request.solo_tracks.unwrap_or_default(),
+    };
+    let result = audio::mix_audio_typed(&document, &typed).map_err(native_error)?;
+    Ok(AudioMixResultDto {
+        sample_rate: result.sample_rate,
+        start_sample: result.start_sample,
+        end_sample: result.end_sample,
+        channels: result.channels,
+        samples: result.samples,
+    })
+}
+
+/// Exports the timeline audio with persistent mute, gain and fades as PCM16 WAV.
+#[function(js_name = "audioExportWav")]
+fn audio_export_wav(document: String) -> Result<AudioExportDto> {
+    let wav = audio::export_audio_wav_typed(&document).map_err(native_error)?;
+    Ok(AudioExportDto { bytes: wav.len(), wav: Bytes(wav) })
+}
+
+/// Summarizes one embedded asset's waveform into fixed peak bins.
+#[function(js_name = "audioWaveform")]
+fn audio_waveform(document: String, asset: String, bins: u32) -> Result<AudioWaveformDto> {
+    let waveform = audio::audio_waveform_typed(&document, &asset, bins as usize).map_err(native_error)?;
+    Ok(AudioWaveformDto {
+        sample_rate: waveform.sample_rate,
+        frames: waveform.frames,
+        peaks: waveform.peaks,
+    })
+}
+
 /// Surfaces a domain failure with its stable code and structured facts.
 fn native_error(error: Error) -> wae_napi::Error {
     wae_napi::Error::new(core::failure(&error)).code(error.code().to_owned())
@@ -1298,6 +1538,47 @@ struct CommandResultDto {
     smoothed: Option<usize>,
     iterations: Option<u32>,
     deleted: Option<usize>,
+    numerator: Option<u32>,
+    denominator: Option<u32>,
+    sample_rate: Option<u32>,
+    duration_frames: Option<u32>,
+    total_samples: Option<usize>,
+    id: Option<String>,
+    revision: Option<u32>,
+    frames: Option<usize>,
+    digest: Option<String>,
+    assets: Option<usize>,
+    track: Option<String>,
+    track_kind: Option<String>,
+    gain: Option<f32>,
+    muted: Option<bool>,
+    asset: Option<String>,
+    start_frame: Option<u32>,
+    start_sample: Option<usize>,
+    source_in: Option<usize>,
+    source_out: Option<usize>,
+    fade_in: Option<u32>,
+    fade_out: Option<u32>,
+    #[js_name = "locked"]
+    locked_flag: Option<bool>,
+    left: Option<AudioClipDto>,
+    right: Option<AudioClipDto>,
+    tracks: Option<usize>,
+}
+
+#[object]
+struct AudioClipDto {
+    track: String,
+    id: String,
+    asset: String,
+    start_frame: u32,
+    start_sample: usize,
+    source_in: usize,
+    source_out: usize,
+    gain: f32,
+    fade_in: u32,
+    fade_out: u32,
+    locked: bool,
 }
 
 #[object]
@@ -1347,6 +1628,50 @@ fn definition_result_dto(kind: &str, result: open3d::command::DefinitionResult) 
         kind: kind.to_owned(),
         definition: Some(result.definition),
         preview: Some(summary_dto(result.preview)),
+        ..CommandResultDto::default()
+    }
+}
+
+fn audio_clip_dto(clip: open3d::command::AudioClipResult) -> AudioClipDto {
+    AudioClipDto {
+        track: clip.track,
+        id: clip.id,
+        asset: clip.asset,
+        start_frame: clip.start_frame,
+        start_sample: clip.start_sample,
+        source_in: clip.source_in,
+        source_out: clip.source_out,
+        gain: clip.gain,
+        fade_in: clip.fade_in,
+        fade_out: clip.fade_out,
+        locked: clip.locked,
+    }
+}
+
+fn fill_audio_clip_result(out: &mut CommandResultDto, kind: &str, clip: open3d::command::AudioClipResult) {
+    out.kind = kind.to_owned();
+    out.track = Some(clip.track.clone());
+    out.id = Some(clip.id.clone());
+    out.asset = Some(clip.asset.clone());
+    out.start_frame = Some(clip.start_frame);
+    out.start_sample = Some(clip.start_sample);
+    out.source_in = Some(clip.source_in);
+    out.source_out = Some(clip.source_out);
+    out.gain = Some(clip.gain);
+    out.fade_in = Some(clip.fade_in);
+    out.fade_out = Some(clip.fade_out);
+    out.locked_flag = Some(clip.locked);
+}
+
+fn audio_track_result_dto(kind: &str, track: open3d::command::AudioTrackResult) -> CommandResultDto {
+    CommandResultDto {
+        kind: kind.to_owned(),
+        id: Some(track.id),
+        name: Some(track.name),
+        track_kind: Some(track.track_kind.as_str().to_owned()),
+        gain: Some(track.gain),
+        muted: Some(track.muted),
+        clips: Some(track.clips),
         ..CommandResultDto::default()
     }
 }
@@ -1532,6 +1857,58 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             out.kind = "clip-remove".to_owned();
             out.removed_name = Some(r.removed);
             out.clips = Some(r.clips);
+        }
+        CommandResult::ConfigureAudio(r) => {
+            out.kind = "configure-audio".to_owned();
+            out.numerator = Some(r.numerator);
+            out.denominator = Some(r.denominator);
+            out.sample_rate = Some(r.sample_rate);
+            out.duration_frames = Some(r.duration_frames);
+            out.total_samples = Some(r.total_samples);
+        }
+        CommandResult::AudioAssetAdd(r) => {
+            out.kind = "audio-asset-add".to_owned();
+            out.id = Some(r.id);
+            out.revision = Some(r.revision);
+            out.bytes = Some(r.bytes);
+            out.sample_rate = Some(r.sample_rate);
+            out.frames = Some(r.frames);
+            out.digest = Some(r.digest);
+            out.assets = Some(r.assets);
+        }
+        CommandResult::AudioAssetRemove(r) => {
+            out.kind = "audio-asset-remove".to_owned();
+            out.removed_name = Some(r.removed);
+            out.assets = Some(r.assets);
+        }
+        CommandResult::AudioTrackAdd(r) => return audio_track_result_dto("audio-track-add", r),
+        CommandResult::AudioTrackUpdate(r) => return audio_track_result_dto("audio-track-update", r),
+        CommandResult::AudioTrackRemove(r) => {
+            out.kind = "audio-track-remove".to_owned();
+            out.removed_name = Some(r.removed);
+            out.tracks = Some(r.tracks);
+        }
+        CommandResult::AudioClipAdd(r) => fill_audio_clip_result(&mut out, "audio-clip-add", r),
+        CommandResult::AudioClipUpdate(r) => fill_audio_clip_result(&mut out, "audio-clip-update", r),
+        CommandResult::AudioClipMove(r) => fill_audio_clip_result(&mut out, "audio-clip-move", r),
+        CommandResult::AudioClipTrim(r) => fill_audio_clip_result(&mut out, "audio-clip-trim", r),
+        CommandResult::AudioClipSplit(r) => {
+            out.kind = "audio-clip-split".to_owned();
+            out.track = Some(r.track);
+            out.left = Some(audio_clip_dto(r.left));
+            out.right = Some(audio_clip_dto(r.right));
+        }
+        CommandResult::AudioClipRemove(r) => {
+            out.kind = "audio-clip-remove".to_owned();
+            out.track = Some(r.track);
+            out.removed_name = Some(r.removed);
+            out.clips = Some(r.clips);
+        }
+        CommandResult::AudioInsertFrames(r) => {
+            out.kind = "audio-insert-frames".to_owned();
+            out.duration_frames = Some(r.duration_frames);
+            out.total_samples = Some(r.total_samples);
+            out.moved = Some(r.moved);
         }
         CommandResult::AssignMaterial(r) => {
             out.kind = "assign-material".to_owned();
@@ -2762,5 +3139,9 @@ register_module![
     skeletal_animation_inverse_kinematics,
     skeletal_animation_sample,
     doc_export_glb,
-    doc_import_asset
+    doc_import_asset,
+    audio_state,
+    audio_mix,
+    audio_export_wav,
+    audio_waveform
 ];

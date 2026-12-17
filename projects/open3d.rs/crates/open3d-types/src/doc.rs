@@ -1221,6 +1221,82 @@ fn run(document: &mut MeshDocument, command: &Command) -> Result<CommandResult, 
             document.remove_clip(name)?;
             Ok(CommandResult::ClipRemove(ClipRemoveResult { removed: name.clone(), clips: document.clips().len() }))
         }
+        Command::ConfigureAudio { numerator, denominator, sample_rate, duration_frames } => {
+            let result =
+                crate::audio::configure_audio(document, *numerator, *denominator, *sample_rate, *duration_frames)?;
+            Ok(CommandResult::ConfigureAudio(result))
+        }
+        Command::AudioAssetAdd { id, revision, media_type, data } => {
+            let result = crate::audio::audio_asset_add(document, id.clone(), *revision, media_type.clone(), data)?;
+            Ok(CommandResult::AudioAssetAdd(result))
+        }
+        Command::AudioAssetRemove { id } => {
+            Ok(CommandResult::AudioAssetRemove(crate::audio::audio_asset_remove(document, id.clone())?))
+        }
+        Command::AudioTrackAdd { id, name, kind, gain, muted } => {
+            let result = crate::audio::audio_track_add(document, id.clone(), name.clone(), kind.clone(), *gain, *muted)?;
+            Ok(CommandResult::AudioTrackAdd(result))
+        }
+        Command::AudioTrackUpdate { id, name, gain, muted } => {
+            let result = crate::audio::audio_track_update(document, id.clone(), name.clone(), *gain, *muted)?;
+            Ok(CommandResult::AudioTrackUpdate(result))
+        }
+        Command::AudioTrackRemove { id } => {
+            Ok(CommandResult::AudioTrackRemove(crate::audio::audio_track_remove(document, id.clone())?))
+        }
+        Command::AudioClipAdd {
+            track,
+            id,
+            asset,
+            start_frame,
+            source_in,
+            source_out,
+            gain,
+            fade_in,
+            fade_out,
+            locked,
+        } => {
+            let result = crate::audio::audio_clip_add(
+                document,
+                track.clone(),
+                id.clone(),
+                asset.clone(),
+                *start_frame,
+                *source_in,
+                *source_out,
+                *gain,
+                *fade_in,
+                *fade_out,
+                *locked,
+            )?;
+            Ok(CommandResult::AudioClipAdd(result))
+        }
+        Command::AudioClipUpdate { track, clip, gain, fade_in, fade_out, locked } => {
+            let result =
+                crate::audio::audio_clip_update(document, track.clone(), clip.clone(), *gain, *fade_in, *fade_out, *locked)?;
+            Ok(CommandResult::AudioClipUpdate(result))
+        }
+        Command::AudioClipMove { track, clip, start_frame } => {
+            let result = crate::audio::audio_clip_move(document, track.clone(), clip.clone(), *start_frame)?;
+            Ok(CommandResult::AudioClipMove(result))
+        }
+        Command::AudioClipTrim { track, clip, start_frame, source_in, source_out } => {
+            let result =
+                crate::audio::audio_clip_trim(document, track.clone(), clip.clone(), *start_frame, *source_in, *source_out)?;
+            Ok(CommandResult::AudioClipTrim(result))
+        }
+        Command::AudioClipSplit { track, clip, at_frame, new_clip } => {
+            let result = crate::audio::audio_clip_split(document, track.clone(), clip.clone(), *at_frame, new_clip.clone())?;
+            Ok(CommandResult::AudioClipSplit(result))
+        }
+        Command::AudioClipRemove { track, clip } => {
+            let result = crate::audio::audio_clip_remove(document, track.clone(), clip.clone())?;
+            Ok(CommandResult::AudioClipRemove(result))
+        }
+        Command::AudioInsertFrames { at_frame, frames } => {
+            let result = crate::audio::audio_insert_frames(document, *at_frame, *frames)?;
+            Ok(CommandResult::AudioInsertFrames(result))
+        }
         Command::OverrideMaterial { object, slot, material } => {
             let id = ObjectId(*object);
             let material = document.set_material_override(id, *slot, *material)?;
