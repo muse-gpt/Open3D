@@ -119,31 +119,15 @@ pub fn diff_typed(before: &str, after: &str) -> Result<media_mesh::ChangeSet, Er
     Ok(later.changes_since(&earlier))
 }
 
-/// Reports what changed between two revisions of a document.
-///
-/// Both texts must be readable documents. The answer is the same change set
-/// `apply` attaches to a batch, so undo, redo and comparisons across a reload
-/// use one definition of "what changed".
-pub fn diff(before: &str, after: &str) -> Result<String, Error> {
-    let changes = diff_typed(before, after)?;
-    serde_json::to_string(&changes).map_err(|error| Error::invalid_input(format!("changes: {error}")))
-}
-
-/// Gives restored content a newer revision and returns the canonical text.
-pub fn stamp_typed(document: &str, revision: u32) -> Result<String, Error> {
-    let mut document = decode_document(document)?;
-    document.stamp(revision)?;
-    document.to_json()
-}
-
 /// Gives restored content a newer revision and returns the canonical text.
 ///
 /// An undo or a redo swaps the body back but the result is a new state, so the
 /// revision moves forward instead of being reused. A revision that is not
 /// strictly newer is refused as `stale_revision`.
-pub fn stamp(document: &str, request: &str) -> Result<String, Error> {
-    let request: StampRequest = decode_request(request)?;
-    stamp_typed(document, request.revision)
+pub fn stamp_typed(document: &str, revision: u32) -> Result<String, Error> {
+    let mut document = decode_document(document)?;
+    document.stamp(revision)?;
+    document.to_json()
 }
 
 /// An axis-aligned bounding box in millimetres.
@@ -2185,51 +2169,6 @@ impl RigidFrame {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RigidTransformRequest {
-    frame: RigidFrame,
-    #[serde(default)]
-    points: Vec<Vec3>,
-    #[serde(default)]
-    vectors: Vec<Vec3>,
-}
-
-/// Transforms a batch of points and directions by one rigid frame.
-///
-/// Directions ignore translation. The whole batch crosses the boundary once, so
-/// a model that assembles hundreds of joints does not pay one call per point.
-pub fn transform_rigid(input: &str) -> Result<String, Error> {
-    let request: RigidTransformRequest =
-        serde_json::from_str(input).map_err(|error| Error::invalid_input(format!("transform request: {error}")))?;
-    let typed = crate::rigid::TransformRequest { frame: request.frame, points: request.points, vectors: request.vectors };
-    let result = crate::rigid::transform(&typed)?;
-    Ok(json!({ "points": result.points, "vectors": result.vectors }).to_string())
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ComposeRigidRequest {
-    outer: RigidFrame,
-    #[serde(default)]
-    inners: Vec<RigidFrame>,
-}
-
-/// Composes an outer rigid frame with a batch of inner frames.
-///
-/// The result applies the inner frame first, then the outer one: translation is
-/// `outer.rotation * inner.translation + outer.translation`, and the rotation is
-/// `outer.rotation * inner.rotation`.
-pub fn compose_rigid(input: &str) -> Result<String, Error> {
-    let request: ComposeRigidRequest =
-        serde_json::from_str(input).map_err(|error| Error::invalid_input(format!("compose request: {error}")))?;
-    let typed = crate::rigid::ComposeRequest { outer: request.outer, inners: request.inners };
-    let result = crate::rigid::compose(&typed)?;
-    let frames: Vec<Value> =
-        result.frames.iter().map(|frame| json!({ "translation": frame.translation, "rotation": frame.rotation })).collect();
-    Ok(json!({ "frames": frames }).to_string())
-}
-
 /// A local transform: translation, pivot, rotation and scale.
 ///
 /// The pivot form is the one the authoring contract states:
@@ -2762,13 +2701,6 @@ struct DiagnoseRequest {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-struct StampRequest {
-    /// Revision the restored content claims.
-    revision: u32,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
 struct ExportRequest {
     definition: Option<u32>,
     name: Option<String>,
@@ -3103,7 +3035,7 @@ mod tests {
         assert_eq!(bevel_envelope["changes"]["affected"], serde_json::json!([0, 1]));
         assert_eq!(bevel_envelope["changes"]["objects"], serde_json::json!([]));
 
-        let diffed: Value = serde_json::from_str(&diff(&after, &bevel_envelope["document"].to_string()).expect("diff")).expect("json");
+        let diffed = serde_json::to_value(diff_typed(&after, &bevel_envelope["document"].to_string()).expect("diff")).expect("json");
         assert_eq!(diffed, bevel_envelope["changes"]);
     }
 
@@ -3563,35 +3495,46 @@ mod tests {
 
     #[test]
     fn a_rigid_batch_rotates_points_and_only_turns_directions() {
-        let request = json!({
-            "frame": { "translation": [10.0, 20.0, 30.0], "rotation": [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2] },
-            "points": [[1.0, 0.0, 0.0]],
-            "vectors": [[1.0, 0.0, 0.0]],
+        let frame = RigidFrame {
+            translation: [10.0, 20.0, 30.0],
+            rotation: [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2],
+        };
+        let answer = crate::rigid::transform(&crate::rigid::TransformRequest {
+            frame,
+            points: vec![[1.0, 0.0, 0.0]],
+            vectors: vec![[1.0, 0.0, 0.0]],
+        })
+        .expect("a batch");
+        let point = answer.points[0];
+        assert!((point[0] - 10.0).abs() < 1e-4, "{point:?}");
+        assert!((point[1] - 21.0).abs() < 1e-4, "{point:?}");
+        assert!((point[2] - 30.0).abs() < 1e-4, "{point:?}");
+        let vector = answer.vectors[0];
+        assert!(vector[0].abs() < 1e-4, "a direction ignores translation");
+        assert!((vector[1] - 1.0).abs() < 1e-4);
+        let zero = crate::rigid::transform(&crate::rigid::TransformRequest {
+            frame: RigidFrame { translation: [0.0; 3], rotation: [0.0; 4] },
+            points: vec![[0.0; 3]],
+            vectors: Vec::new(),
         });
-        let answer: Value = serde_json::from_str(&transform_rigid(&request.to_string()).expect("a batch")).expect("json");
-        let point = answer["points"][0].as_array().expect("a point");
-        assert!((point[0].as_f64().unwrap() - 10.0).abs() < 1e-4);
-        assert!((point[1].as_f64().unwrap() - 21.0).abs() < 1e-4);
-        assert!((point[2].as_f64().unwrap() - 30.0).abs() < 1e-4);
-        let vector = answer["vectors"][0].as_array().expect("a vector");
-        assert!(vector[0].as_f64().unwrap().abs() < 1e-4, "a direction ignores translation");
-        assert!((vector[1].as_f64().unwrap() - 1.0).abs() < 1e-4);
-        let refused = transform_rigid(r#"{"frame":{"translation":[0,0,0],"rotation":[0,0,0,0]},"points":[[0,0,0]]}"#);
-        assert!(refused.is_ok(), "a zero quaternion normalises away instead of failing");
+        assert!(zero.is_ok(), "a zero quaternion normalises away instead of failing");
     }
 
     #[test]
     fn composing_a_batch_applies_the_outer_frame_last() {
-        let request = json!({
-            "outer": { "translation": [100.0, 0.0, 0.0], "rotation": [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2] },
-            "inners": [{ "translation": [10.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] }],
-        });
-        let answer: Value = serde_json::from_str(&compose_rigid(&request.to_string()).expect("composed")).expect("json");
-        let frame = &answer["frames"][0];
-        let translation = frame["translation"].as_array().expect("translation");
-        assert!((translation[0].as_f64().unwrap() - 100.0).abs() < 1e-4);
-        assert!((translation[1].as_f64().unwrap() - 10.0).abs() < 1e-4);
-        let rotation = frame["rotation"].as_array().expect("rotation");
-        assert!((rotation[3].as_f64().unwrap() - f64::from(std::f32::consts::FRAC_1_SQRT_2)).abs() < 1e-4, "the outer turn survives");
+        let outer = RigidFrame {
+            translation: [100.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2],
+        };
+        let inner = RigidFrame { translation: [10.0, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0] };
+        let answer = crate::rigid::compose(&crate::rigid::ComposeRequest { outer, inners: vec![inner] }).expect("composed");
+        let frame = answer.frames[0];
+        assert!((frame.translation[0] - 100.0).abs() < 1e-4, "{:?}", frame.translation);
+        assert!((frame.translation[1] - 10.0).abs() < 1e-4, "{:?}", frame.translation);
+        assert!(
+            (frame.rotation[3] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4,
+            "the outer turn survives: {:?}",
+            frame.rotation
+        );
     }
 }
