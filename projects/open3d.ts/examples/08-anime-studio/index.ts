@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { AnimeSoftHead, build, Project, type RenderCamera, type RenderImage, type RenderOptions, type RenderPass, type Vec3 } from '@wae/open-3d';
+import { AnimeHairBob, AnimeHairLong, AnimeSoftHead, build, Project, type RenderCamera, type RenderImage, type RenderOptions, type RenderPass, type Vec3 } from '@wae/open-3d';
 
 /**
  * 08-anime-studio: one reusable anime character presented as a studio piece.
@@ -38,6 +38,7 @@ function sample(options: {
     browHeight?: number;
     mouthCorner?: number;
     irisColor?: string;
+    hairStyle?: 'long' | 'bob';
 } = {}) {
     const project = Project.create();
     const head = project.model.place(AnimeSoftHead, {
@@ -53,9 +54,15 @@ function sample(options: {
             mouthCorner: options.mouthCorner ?? 1,
             irisColor: options.irisColor ?? '#666773',
             include: 1,
+            withHair: 0,
         },
     });
     assert.equal(head.path, 'head');
+    const hairDefinition = options.hairStyle === 'bob' ? AnimeHairBob : AnimeHairLong;
+    project.model.place(hairDefinition, {
+        key: 'hair',
+        params: options.hairLength === undefined ? {} : { hairLength: options.hairLength },
+    });
     return project;
 }
 
@@ -231,7 +238,7 @@ const slot = (index: number) => baseMaterials + index;
 const fullBounds = { kind: 'bounds' as const, min: [-2000, -2000, -2000] as Vec3, max: [2000, 2000, 2000] as Vec3 };
 const names = (pattern: (name: string) => boolean) => summary.previews.filter((preview) => pattern(preview.name));
 const skinNames = ['head/face', 'head/ear.L', 'head/ear.R', 'head/neck', 'head/bust'];
-const hairNames = names((name) => name.startsWith('head/hair.')).map((preview) => preview.name);
+const hairNames = names((name) => name.startsWith('hair/')).map((preview) => preview.name);
 const inkNames = ['head/pupil.L', 'head/pupil.R', 'head/lash.L', 'head/lash.R', 'head/brow.L', 'head/brow.R'];
 doc = doc.edit([
     ...skinNames.map((name) => ({ kind: 'assign-material' as const, definition: previewOf(name).definition, by: fullBounds, slot: slot(0) })),
@@ -293,8 +300,10 @@ const blend = (definition: number, low: string, high: string, fromY: number, toY
 });
 doc = doc.edit([{ kind: 'skeleton-set', joints }]).document;
 const headParts = names((name) => name.startsWith('head/') && !['head/neck', 'head/bust'].includes(name));
+const hairParts = names((name) => name.startsWith('hair/'));
 doc = doc.edit([
     ...headParts.map((preview) => rigid(preview.definition, 'head')),
+    ...hairParts.map((preview) => rigid(preview.definition, 'head')),
     rigid(previewOf('head/neck').definition, 'neck'),
     rigid(previewOf('head/bust').definition, 'chest'),
     rigid(dressDefinition, 'spine'),
@@ -504,8 +513,8 @@ assert.ok(Math.abs(widthOf(doc) - widthOf(variantDoc)) > 1, 'the face width para
 variant.close();
 
 // --- replaceable environments ---------------------------------------------
-function environment(name: 'studio' | 'valley') {
-    const copy = Project.open(doc.text);
+function environment(name: 'studio' | 'valley', sourceText = doc.text) {
+    const copy = Project.open(sourceText);
     let scene = copy.current();
     const add = (box: string, size: Vec3, atPoint: Vec3, color: string) => {
         const added = scene.edit([{ kind: 'add-boxy', name: box, size }]);
@@ -554,6 +563,72 @@ for (const sceneName of ['studio', 'valley'] as const) {
     scene.project.close();
 }
 
+// --- P0c playable flow: preset face, hair swap, valley, undo, reopen ------
+const p0c = Project.open(doc.text);
+const p0cOptions: RenderOptions = {
+    camera: breathingCamera,
+    width: 720,
+    height: 900,
+    passes: ['clay', 'material', 'toon'],
+    shade: { background: [242, 242, 244] },
+    clip: { name: 'idle', frame: 36 },
+};
+const p0cFace = p0c.model.reconfigure('head', {
+    params: {
+        faceWidth: 0.94,
+        chinLength: 0.92,
+        eyeSize: 1.06,
+        hairLength: 1,
+        eyeSpacing: 1.03,
+        eyeCornerTilt: 4,
+        browHeight: 2,
+        mouthCorner: 1.08,
+        irisColor: '#5b8fd8',
+        include: 1,
+        withHair: 0,
+    },
+    preserve: true,
+});
+assert.equal(p0cFace.path, 'head');
+assert.ok(p0c.current().check().ok, 'the face preset keeps the rig healthy');
+const faceOptions: RenderOptions = { ...p0cOptions, passes: ['material', 'toon'] };
+const faceRender = p0c.current().render(faceOptions);
+for (const pass of ['material', 'toon'] as const) saveImage(`p0c-face-${pass}.png`, faceRender, pass, 'p0c-face', faceOptions);
+const bob = p0c.replaceModel('hair', AnimeHairBob, { preserve: true });
+assert.equal(bob.path, 'hair');
+assert.equal(bob.definitionKey, 'hair/anime-bob');
+const bobRender = p0c.current().render(faceOptions);
+assert.notDeepEqual(Buffer.from(bobRender.png('material')), Buffer.from(faceRender.png('material')), 'the bob changes the silhouette');
+for (const pass of ['material', 'toon'] as const) saveImage(`p0c-hair-bob-${pass}.png`, bobRender, pass, 'p0c-hair', faceOptions);
+const blinkAfterSwap = p0c.evaluate({ clip: { name: 'blink', frame: 43 } });
+assert.ok(
+    blinkAfterSwap.morphs.some((morph) => morph.morph === 'blink' && morph.weight > 0.99),
+    'face and hair edits keep the blink clip working',
+);
+const valleyBob = environment('valley', p0c.current().text);
+const p0cSceneCamera: RenderCamera = { eye: [1900, -520, 1900], target: [0, -640, 0], projection: { kind: 'orthographic', verticalSize: 1900 } };
+const p0cSceneOptions: RenderOptions = { camera: p0cSceneCamera, width: 1280, height: 720, passes: ['material', 'toon'], shade: { background: [190, 215, 235] } };
+const valleyBobRender = valleyBob.document.render(p0cSceneOptions);
+for (const pass of ['material', 'toon'] as const) saveImage(`p0c-valley-bob-${pass}.png`, valleyBobRender, pass, 'p0c-valley', p0cSceneOptions);
+valleyBob.project.close();
+p0c.undo();
+const undoneHair = p0c.inspectModel('hair');
+assert.ok(undoneHair, 'the hair instance survives undo');
+assert.equal(undoneHair.definitionKey, 'hair/anime-long', 'one undo restores the previous hair definition');
+const undoneShot = p0c.current().render(faceOptions);
+assert.deepEqual(Buffer.from(undoneShot.png('material')), Buffer.from(faceRender.png('material')), 'undoing the hair swap keeps the face preset');
+const p0cText = p0c.current().text;
+writeFileSync(resolve(out, 'anime-studio-p0c.json'), p0cText);
+const p0cReopened = Project.open(p0cText);
+const reopenedHead = p0cReopened.inspectModel('head');
+assert.ok(reopenedHead, 'the reopened project keeps the head model record');
+assert.ok(Math.abs(Number(reopenedHead.params.faceWidth) - 0.94) < 1e-4, 'reopen keeps the face preset parameters');
+const reopenedP0cImage = p0cReopened.current().render(faceOptions);
+assert.deepEqual(Buffer.from(reopenedP0cImage.png('material')), Buffer.from(undoneShot.png('material')), 'the reopened project renders the same idle frame');
+artifacts.push({ file: 'anime-studio-p0c.json', kind: 'project', branch: 'p0c', revision: p0cReopened.revision });
+p0cReopened.close();
+p0c.close();
+
 // --- save and reopen -------------------------------------------------------
 const finalText = doc.text;
 const savedPath = resolve(out, 'anime-studio.json');
@@ -581,7 +656,7 @@ writeFileSync(resolve(out, 'report.json'), JSON.stringify({
     objects: reopened.current().summary().counts.objects,
     renders: renderCount,
     artifacts,
-    files: ['anime-studio.json', 'anime-studio.glb', 'anime-studio.obj'],
+    files: ['anime-studio.json', 'anime-studio.glb', 'anime-studio.obj', 'anime-studio-p0c.json'],
 }, null, 2));
 console.log(JSON.stringify({
     objects: reopened.current().summary().counts.objects,

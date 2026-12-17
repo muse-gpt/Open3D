@@ -183,7 +183,7 @@ export type {
     ParamValues,
 } from './model.js';
 export { defineModel, modelInspect, modelInstances, modelPlace, param, reconfigureModel, replaceModel } from './model.js';
-export { AnimeSoftHead, DragonHorn, DragonWing } from './models/index.js';
+export { AnimeHairBob, AnimeHairLong, AnimeSoftHead, DragonHorn, DragonWing } from './models/index.js';
 export type { WorkbenchOpenOptions, WorkbenchOpenResult, WorkbenchSessionOptions } from './gui.js';
 export { WorkbenchSession, activeWorkbenchSession, closeWorkbench, isWorkbenchOpen, openWorkbench, pumpWorkbenchEvents, workbenchContentDir } from './gui.js';
 
