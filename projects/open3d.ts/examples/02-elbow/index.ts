@@ -11,6 +11,9 @@ import {
     type Command,
     type JointDeclaration,
     type JointRotation,
+    type RenderCamera,
+    type RenderOptions,
+    type RenderPass,
     type Vec3,
 } from '@wae/open-3d';
 
@@ -200,21 +203,107 @@ for (const vertex of elbowRing) {
     assert.ok(distance(moved, vertex.position) > 1, `the elbow ring follows the bend: ${vertex.id}`);
     assert.ok(distance(moved, vertex.position) < 400, `the elbow ring stays near the joint: ${vertex.id}`);
 }
+// Seam continuity: the upper arm ends with a ring at y = 300 and the forearm
+// starts with the same ring. Pair every upper elbow-ring corner with its nearest
+// forearm rest corner, then measure how far the pair separates under the bend.
+const forearmRest = view.evaluate().objects.find((object) => object.name === 'forearm')!.vertices!;
+const forearmBent = evaluation.objects.find((object) => object.name === 'forearm')!.vertices!;
+const pairToForearm = elbowRing.map((vertex) => {
+    let best = forearmRest[0]!;
+    for (const candidate of forearmRest) {
+        if (distance(vertex.position, candidate.position) < distance(vertex.position, best.position)) best = candidate;
+    }
+    return { upper: vertex.id, forearm: best.id, restGap: distance(vertex.position, best.position) };
+});
+const seamGapRest = Math.max(...pairToForearm.map((pair) => pair.restGap));
+assert.ok(seamGapRest < 1e-3, `the two rings start on the same seam: ${seamGapRest}`);
+const seamGapBent = Math.max(...pairToForearm.map((pair) => {
+    const upper = upperBent.find((entry) => entry.id === pair.upper)!.position;
+    const lower = forearmBent.find((entry) => entry.id === pair.forearm)!.position;
+    return distance(upper, lower);
+}));
+assert.ok(seamGapBent < 5, `the seam stays closed through the bend: ${seamGapBent} mm`);
+// Girth: edge lengths of the elbow ring before and after the bend show whether
+// the joint collapses or balloons instead of keeping its volume.
+const ringLengths = (vertices: readonly { id: number; position: Vec3 }[]) => {
+    const ordered = elbowRing.map((vertex) => vertices.find((entry) => entry.id === vertex.id)!.position);
+    return ordered.map((point, index) => distance(point, ordered[(index + 1) % ordered.length]!));
+};
+const restGirth = ringLengths(upperRest);
+const bentGirth = ringLengths(upperBent);
+const girthRatios = restGirth.map((length, index) => bentGirth[index]! / length);
+const girthMin = Math.min(...girthRatios);
+const girthMax = Math.max(...girthRatios);
+assert.ok(girthMin > 0.75 && girthMax < 1.35, `the elbow ring keeps its girth: ${girthMin}..${girthMax}`);
+
 // Pictures and exports from the reopened revision.
-const camera = { eye: [700, 300, 900], target: [0, 280, 0] as Vec3, projection: { kind: 'orthographic' as const, verticalSize: 760 } };
+const camera: RenderCamera = { eye: [700, 300, 900], target: [0, 280, 0], projection: { kind: 'orthographic', verticalSize: 760 } };
+interface RenderRecord {
+    readonly file: string;
+    readonly branch: 'rest' | 'bent';
+    readonly revision: number;
+    readonly pass: RenderPass;
+    readonly width: number;
+    readonly height: number;
+    readonly camera: RenderCamera;
+    readonly action: string | null;
+    readonly frame: number | null;
+    readonly options: { readonly passes: readonly RenderPass[]; readonly clip?: { readonly name: string; readonly frame: number } };
+}
+const renderLog: RenderRecord[] = [];
+const shot = (name: string, branch: 'rest' | 'bent', options: RenderOptions): Uint8Array => {
+    const image = view.render(options);
+    const pass = options.passes?.[0] ?? 'clay';
+    const bytes = image.png(pass);
+    writeFileSync(resolve(out, `${name}.png`), bytes);
+    renderLog.push({
+        file: `${name}.png`,
+        branch,
+        revision: image.revision,
+        pass,
+        width: image.width,
+        height: image.height,
+        camera: options.camera,
+        action: options.clip?.name ?? null,
+        frame: options.clip?.frame ?? null,
+        options: { passes: options.passes ?? ['clay'], ...(options.clip ? { clip: options.clip } : {}) },
+    });
+    return bytes;
+};
+const restOptions: RenderOptions = { camera, width: 640, height: 640, passes: ['clay'] };
+const bentClayOptions: RenderOptions = { camera, width: 640, height: 640, passes: ['clay'], clip: { name: 'bend', frame: 12 } };
+const bentWireOptions: RenderOptions = { camera, width: 640, height: 640, passes: ['wire'], clip: { name: 'bend', frame: 12 } };
+const restMaterialOptions: RenderOptions = { camera, width: 640, height: 640, passes: ['material'] };
 const images: Record<string, Uint8Array> = {
-    'elbow-rest-clay': view.render({ camera, width: 640, height: 640, passes: ['clay'] }).png('clay'),
-    'elbow-bent-clay': view.render({ camera, width: 640, height: 640, passes: ['clay'], clip: { name: 'bend', frame: 12 } }).png('clay'),
-    'elbow-bent-wire': view.render({ camera, width: 640, height: 640, passes: ['wire'], clip: { name: 'bend', frame: 12 } }).png('wire'),
-    'elbow-rest-material': view.render({ camera, width: 640, height: 640, passes: ['material'] }).png('material'),
+    'elbow-rest-clay': shot('elbow-rest-clay', 'rest', restOptions),
+    'elbow-bent-clay': shot('elbow-bent-clay', 'bent', bentClayOptions),
+    'elbow-bent-wire': shot('elbow-bent-wire', 'bent', bentWireOptions),
+    'elbow-rest-material': shot('elbow-rest-material', 'rest', restMaterialOptions),
 };
 assert.notDeepEqual(images['elbow-bent-clay'], images['elbow-rest-clay'], 'the bend reaches the picture');
-for (const [name, bytes] of Object.entries(images)) {
-    writeFileSync(resolve(out, `${name}.png`), bytes);
-}
 const glb = view.exportGlb({ generator: 'open3d-elbow', clips: ['bend'] });
 writeFileSync(resolve(out, 'elbow.glb'), glb);
 writeFileSync(resolve(out, 'elbow.obj'), view.exportObj({ name: 'elbow' }));
+const report = {
+    example: '02-elbow',
+    native: build(),
+    revisions: { saved: document.revision, reopened: view.revision },
+    measurements: {
+        residual: far.residual,
+        difference: shifted.positions[0],
+        elbowRing: elbowRing.length,
+        elbowBlended,
+        seamGapRest,
+        seamGapBent,
+        girthMin,
+        girthMax,
+        fkIkResidual: distance(matched.effector, effector),
+    },
+    renders: renderLog,
+    files: ['elbow.json', 'elbow.glb', 'elbow.obj'],
+};
+writeFileSync(resolve(out, 'report.json'), JSON.stringify(report, null, 2));
+assert.equal(renderLog.length, 4, 'four pictures are recorded with their revision and camera');
 reopened.close();
 console.log(
     JSON.stringify(
@@ -223,7 +312,10 @@ console.log(
             residual: far.residual,
             difference: shifted.positions[0],
             elbowRing: elbowRing.length,
+            seamGapBent,
+            girth: [girthMin, girthMax],
             glbBytes: glb.length,
+            report: 'report.json',
             outputs: Object.keys(images).concat(['elbow.glb', 'elbow.obj', 'elbow.json']),
         },
         null,

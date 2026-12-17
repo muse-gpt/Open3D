@@ -1,7 +1,21 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { build, deformSkin, poseSkeleton, Project, sampleClip, solveTwoBone, type DocumentSummary, type UnwrapResult, type Vec3 } from '@wae/open-3d';
+import {
+    build,
+    deformSkin,
+    poseSkeleton,
+    Project,
+    sampleClip,
+    solveTwoBone,
+    type DocumentSummary,
+    type RenderCamera,
+    type RenderImage,
+    type RenderOptions,
+    type RenderPass,
+    type UnwrapResult,
+    type Vec3,
+} from '@wae/open-3d';
 import { boneFor, buildBlockout, jawHinge, openJaw, smileOffsets, type BlockoutOptions } from './character-blockout.model.ts';
 
 const distance = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -30,6 +44,46 @@ assert.equal(base.summary.counts.visibleObjects, PART_COUNT);
 const out = resolve(process.argv[2] ?? 'out');
 mkdirSync(out, { recursive: true });
 const path = resolve(out, 'character-blockout.json');
+const wrote: string[] = [];
+interface ArtifactRecord {
+    readonly file: string;
+    readonly kind: 'render' | 'export' | 'project';
+    readonly branch: string;
+    readonly revision?: number;
+    readonly pass?: RenderPass;
+    readonly width?: number;
+    readonly height?: number;
+    readonly coveredPixels?: number;
+    readonly camera?: RenderCamera;
+    readonly action?: string | null;
+    readonly frame?: number | null;
+    readonly options?: Readonly<Record<string, unknown>>;
+}
+const artifacts: ArtifactRecord[] = [];
+function saveImage(file: string, image: RenderImage, pass: RenderPass, branch: string, options: RenderOptions, action: string | null = null, frame: number | null = null): void {
+    writeFileSync(resolve(out, file), image.png(pass));
+    wrote.push(file);
+    artifacts.push({
+        file,
+        kind: 'render',
+        branch,
+        revision: image.revision,
+        pass,
+        width: image.width,
+        height: image.height,
+        coveredPixels: image.coveredPixels,
+        camera: options.camera,
+        action,
+        frame,
+        options: {
+            passes: options.passes ?? ['clay'],
+            ...(options.clip ? { clip: options.clip } : {}),
+            ...(options.pose ? { pose: 'explicit' } : {}),
+            ...(options.weightJoint !== undefined ? { weightJoint: options.weightJoint } : {}),
+            ...(options.bones ? { bones: options.bones.length } : {}),
+        },
+    });
+}
 
 const wide = sample({ wingReach: 1.25 });
 const chest = sample({ chestOffsetMm: [0, 20, 0] });
@@ -188,35 +242,30 @@ const views: readonly (readonly [string, Vec3, Vec3, number])[] = [
     ['low', [0, eyeHeight - 1100, 4800], middle, 2000],
     ['wing-root', [roots[0] + 1500, roots[1] + 620, roots[2] - 1700], roots, 900],
 ];
-const wrote: string[] = [];
 for (const [name, eye, target, verticalSize] of views) {
-    const image = project.render({
+    const options: RenderOptions = {
         camera: { eye, target, projection: { kind: 'orthographic', verticalSize } },
         width: 1000,
         height: 1000,
         passes: ['clay', 'wire'],
-    });
+    };
+    const image = project.render(options);
     assert.ok(image.coveredPixels > 0, `${name}: the blockout is in frame`);
-    for (const pass of image.passes()) {
-        const file = resolve(out, `${name}-${pass}.png`);
-        writeFileSync(file, image.png(pass));
-        wrote.push(file);
-    }
+    for (const pass of image.passes()) saveImage(`${name}-${pass}.png`, image, pass, 'draft-views', options);
 }
 // The rig over the same revision: the four orthogonal views with every declared
 // bone drawn through the body, so a bone that leaves its part reads immediately.
 const declared = base.bones.map((bone) => ({ head: bone.head, tail: bone.tail }));
 for (const [name, eye, target, verticalSize] of views.slice(0, 4)) {
-    const image = project.render({
+    const options: RenderOptions = {
         camera: { eye, target, projection: { kind: 'orthographic', verticalSize } },
         width: 1000,
         height: 1000,
         passes: ['bones'],
         bones: declared,
-    });
-    const file = resolve(out, `${name}-bones.png`);
-    writeFileSync(file, image.png('bones'));
-    wrote.push(file);
+    };
+    const image = project.render(options);
+    saveImage(`${name}-bones.png`, image, 'bones', 'draft-bones', options);
 }
 // The rig on the same revision: joints, chains and blended weights. Limbs,
 // sleeves, the wing membrane, wing cuffs and the tail chain carry two-bone hat
@@ -365,24 +414,21 @@ for (const [index, vertex] of objectView(foldedWing, 'wing.membrane.L').vertices
     foldTravel = Math.max(foldTravel, distance(vertex.position, objectView(evaluatedRest, 'wing.membrane.L').vertices![index]!.position));
 }
 assert.ok(foldTravel > 5 && foldTravel < 60 * 20, `folding the wing moves the membrane: ${foldTravel} mm`);
-const frontCamera = { eye: [0, eyeHeight, 5000] as Vec3, target: middle, projection: { kind: 'orthographic' as const, verticalSize: 2000 } };
-const raised = rigged.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['clay', 'bones'], bones: posedBones, pose: { joints: base.bones, rotations: raise } });
-const restFront = rigged.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['clay'] });
+const frontCamera: RenderCamera = { eye: [0, eyeHeight, 5000], target: middle, projection: { kind: 'orthographic', verticalSize: 2000 } };
+const raisedOptions: RenderOptions = { camera: frontCamera, width: 1000, height: 1000, passes: ['clay', 'bones'], bones: posedBones, pose: { joints: base.bones, rotations: raise } };
+const restFrontOptions: RenderOptions = { camera: frontCamera, width: 1000, height: 1000, passes: ['clay'] };
+const raised = rigged.render(raisedOptions);
+const restFront = rigged.render(restFrontOptions);
 assert.notDeepEqual(raised.png('clay'), restFront.png('clay'), 'the raised arm reaches the picture');
-for (const pass of raised.passes()) {
-    const file = resolve(out, `front-posed-${pass}.png`);
-    writeFileSync(file, raised.png(pass));
-    wrote.push(file);
-}
+for (const pass of raised.passes()) saveImage(`front-posed-${pass}.png`, raised, pass, 'rigged-raised', raisedOptions);
 // The binding as a picture: the spine is joint zero, so every part it carries
 // reads white, every part another bone carries reads black, and a part that was
 // never bound would read neutral grey.
 const spine = boneIndex.get('spine');
 assert.ok(spine !== undefined, 'the spine is joint zero');
-const weights = rigged.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['weights'], weightJoint: spine });
-const weightsFile = resolve(out, 'front-weights.png');
-writeFileSync(weightsFile, weights.png('weights'));
-wrote.push(weightsFile);
+const weightsOptions: RenderOptions = { camera: frontCamera, width: 1000, height: 1000, passes: ['weights'], weightJoint: spine };
+const weights = rigged.render(weightsOptions);
+saveImage('front-weights.png', weights, 'weights', 'rigged-weights', weightsOptions);
 // D3: the mouth. The jaw is a closed tube bound to the head, so one shape key is
 // enough. Every jaw vertex turns about a transverse hinge in front of the ear
 // line, which drops the chin while the hinge line itself keeps its height, and a
@@ -449,10 +495,10 @@ const headTarget: Vec3 = [
     (headLow + cranium.max[1]) / 2,
     (cranium.min[2] + cranium.max[2]) / 2,
 ];
-const headCamera = {
-    eye: [headTarget[0] + 1100, headTarget[1] + 120, headTarget[2] + 1100] as Vec3,
+const headCamera: RenderCamera = {
+    eye: [headTarget[0] + 1100, headTarget[1] + 120, headTarget[2] + 1100],
     target: headTarget,
-    projection: { kind: 'orthographic' as const, verticalSize: (cranium.max[1] - headLow) * 1.65 },
+    projection: { kind: 'orthographic', verticalSize: (cranium.max[1] - headLow) * 1.65 },
 };
 const mouths: readonly (readonly [string, typeof opened])[] = [
     ['head-rest', rigged],
@@ -461,13 +507,10 @@ const mouths: readonly (readonly [string, typeof opened])[] = [
     ['head-smile', smiled],
 ];
 for (const [name, document] of mouths) {
-    const image = document.render({ camera: headCamera, width: 1000, height: 1000, passes: ['clay', 'wire'] });
+    const options: RenderOptions = { camera: headCamera, width: 1000, height: 1000, passes: ['clay', 'wire'] };
+    const image = document.render(options);
     assert.ok(image.coveredPixels > 0, `${name}: the head is in frame`);
-    for (const pass of image.passes()) {
-        const file = resolve(out, `${name}-${pass}.png`);
-        writeFileSync(file, image.png(pass));
-        wrote.push(file);
-    }
+    for (const pass of image.passes()) saveImage(`${name}-${pass}.png`, image, pass, 'head-shapes', options);
 }
 // D3 again, now the eyelid: each lid is its own part on the head bone, so a
 // blink keys only that lid and the eye below it must not move. The key is a
@@ -501,13 +544,10 @@ assert.deepEqual(bounds(leftOnly.summary(), 'eyelid.R'), bounds(sleeping.summary
 assert.deepEqual(bounds(leftOnly.summary(), 'eye.R'), bounds(base.summary, 'eye.R'), 'the right eye stays uncovered');
 for (const name of ['head-blink-rest', 'head-blink-shut'] as const) {
     const document = name === 'head-blink-rest' ? rigged : blinking;
-    const image = document.render({ camera: headCamera, width: 1000, height: 1000, passes: ['clay', 'wire'] });
+    const options: RenderOptions = { camera: headCamera, width: 1000, height: 1000, passes: ['clay', 'wire'] };
+    const image = document.render(options);
     assert.ok(image.coveredPixels > 0, `${name}: the head is in frame`);
-    for (const pass of image.passes()) {
-        const file = resolve(out, `${name}-${pass}.png`);
-        writeFileSync(file, image.png(pass));
-        wrote.push(file);
-    }
+    for (const pass of image.passes()) saveImage(`${name}-${pass}.png`, image, pass, 'head-blink', options);
 }
 // D4 on the clock: a twenty-four frame wave, keyed once and sampled per frame.
 // The clip is data, so a strip of poses costs one sample each and no second
@@ -582,19 +622,16 @@ assert.deepEqual(shutTip, restTip, 'frame eighteen returns the hand to where it 
 // once more in wire.
 const waveFigures: readonly number[] = [0, 6, 12, 18];
 for (const frame of waveFigures) {
-    const image = rigged.render({
+    const options: RenderOptions = {
         camera: frontCamera,
         width: 1000,
         height: 1000,
         passes: frame === 6 ? ['clay', 'wire'] : ['clay'],
         pose: { joints: base.bones, rotations: sampled.get(frame)!.rotations },
-    });
+    };
+    const image = rigged.render(options);
     assert.ok(image.coveredPixels > 0, `wave frame ${frame}: the figure is in frame`);
-    for (const pass of image.passes()) {
-        const file = resolve(out, `wave-${String(frame).padStart(2, '0')}-${pass}.png`);
-        writeFileSync(file, image.png(pass));
-        wrote.push(file);
-    }
+    for (const pass of image.passes()) saveImage(`wave-${String(frame).padStart(2, '0')}-${pass}.png`, image, pass, `wave-pose-${frame}`, options, 'pose', frame);
 }
 assert.equal(rigged.summary().revision, restSummary.revision, 'a sampled frame never edits the document');
 // The whole asset leaves the document: every visible placement as a node, the rig
@@ -648,18 +685,12 @@ assert.equal(finalDoc.summary().counts.joints, base.bones.length, 'the reopened 
 // A stored clip is also a picture source: frame six through the clip must reach
 // the same pixels the explicit pose reaches on the same reopened revision, so
 // the export and the viewport share one evaluation path.
-const fromClip = finalDoc.render({ camera: frontCamera, width: 1000, height: 1000, passes: ['clay'], clip: { name: 'wave', frame: 6 } });
-const fromPose = finalDoc.render({
-    camera: frontCamera,
-    width: 1000,
-    height: 1000,
-    passes: ['clay'],
-    pose: { joints: base.bones, rotations: sampled.get(6)!.rotations },
-});
+const fromClipOptions: RenderOptions = { camera: frontCamera, width: 1000, height: 1000, passes: ['clay'], clip: { name: 'wave', frame: 6 } };
+const fromPoseOptions: RenderOptions = { camera: frontCamera, width: 1000, height: 1000, passes: ['clay'], pose: { joints: base.bones, rotations: sampled.get(6)!.rotations } };
+const fromClip = finalDoc.render(fromClipOptions);
+const fromPose = finalDoc.render(fromPoseOptions);
 assert.deepEqual(Buffer.from(fromClip.png('clay')), Buffer.from(fromPose.png('clay')), 'the stored clip reproduces the sampled pose');
-const clipFigure = resolve(out, 'wave-06-from-clip.png');
-writeFileSync(clipFigure, fromClip.png('clay'));
-wrote.push(clipFigure);
+saveImage('wave-06-from-clip.png', fromClip, 'clay', 'saved-clip', fromClipOptions, 'wave', 6);
 // The complete state of the reopened revision: one entry per joint with its
 // world transform, and deformed world vertices for every visible placement.
 const evaluated = finalDoc.evaluate({ clip: { name: 'hop', frame: 12 }, fps: 24 });
@@ -671,22 +702,21 @@ assert.equal(evaluated.morphs.find((entry) => entry.morph === 'smile')?.weight, 
 assert.equal(evaluated.revision, finalDoc.revision);
 // The four review views again, this time from the reopened final revision.
 for (const [name, eye, target, verticalSize] of views) {
-    const image = finalDoc.render({
+    const options: RenderOptions = {
         camera: { eye, target, projection: { kind: 'orthographic', verticalSize } },
         width: 1000,
         height: 1000,
         passes: ['clay', 'wire'],
-    });
+    };
+    const image = finalDoc.render(options);
     assert.ok(image.coveredPixels > 0, `${name}: the reopened revision is in frame`);
-    for (const pass of image.passes()) {
-        const file = resolve(out, `saved-${name}-${pass}.png`);
-        writeFileSync(file, image.png(pass));
-        wrote.push(file);
-    }
+    for (const pass of image.passes()) saveImage(`saved-${name}-${pass}.png`, image, pass, 'saved-views', options);
 }
 const glb = finalDoc.exportGlb({ generator: 'open3d-character-blockout', fps: 24, clips: ['wave', 'hop'] });
 const glbPath = resolve(out, 'character-blockout.glb');
 writeFileSync(glbPath, glb);
+artifacts.push({ file: 'character-blockout.json', kind: 'project', branch: 'saved', revision: finalDoc.revision });
+artifacts.push({ file: 'character-blockout.glb', kind: 'export', branch: 'saved', revision: finalDoc.revision, options: { generator: 'open3d-character-blockout', fps: 24, clips: ['wave', 'hop'] } });
 assert.equal(String.fromCharCode(...glb.subarray(0, 4)), 'glTF', 'the export is a binary glTF');
 const glbView = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
 const glbHeader = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + glbView.getUint32(12, true)))) as {
@@ -726,20 +756,29 @@ assert.equal(glbHeader.materials[headSlot]?.pbrMetallicRoughness.baseColorTextur
 // The map is drawn, not just carried: the material pass samples the baked PNG
 // at each pixel's atlas uv, so the same revision paints two different pictures
 // before and after the assignment.
-const plainMap = finalDoc.edit([{ kind: 'texture-assign', slot: headSlot, texture: null }]).document
-    .render({ camera: headCamera, width: 640, height: 640, passes: ['material'] });
-const texturedMap = finalDoc.render({ camera: headCamera, width: 640, height: 640, passes: ['material'] });
+const mapOptions: RenderOptions = { camera: headCamera, width: 640, height: 640, passes: ['material'] };
+const plainMap = finalDoc.edit([{ kind: 'texture-assign', slot: headSlot, texture: null }]).document.render(mapOptions);
+const texturedMap = finalDoc.render(mapOptions);
 assert.ok(texturedMap.coveredPixels > 0, 'the head is in frame for the material pass');
 assert.notDeepEqual(plainMap.png('material'), texturedMap.png('material'), 'the base-colour map reaches the picture');
-for (const [name, image] of [['head-material-colour', plainMap], ['head-material-textured', texturedMap]] as const) {
-    const file = resolve(out, `${name}.png`);
-    writeFileSync(file, image.png('material'));
-    wrote.push(file);
-}
-wrote.push(glbPath);
+saveImage('head-material-colour.png', plainMap, 'material', 'material-plain', mapOptions);
+saveImage('head-material-textured.png', texturedMap, 'material', 'material-textured', mapOptions);
+wrote.push('character-blockout.glb', 'character-blockout.json');
+const renderCount = artifacts.filter((artifact) => artifact.kind === 'render').length;
+assert.ok(renderCount > 30, `every rendered picture is recorded, got ${renderCount}`);
+const report = {
+    example: '05-character',
+    native: build(),
+    revision: finalDoc.revision,
+    counts: base.summary.counts,
+    renders: renderCount,
+    artifacts,
+    files: wrote,
+};
+writeFileSync(resolve(out, 'report.json'), JSON.stringify(report, null, 2));
 reopened.close();
 project.close();
 
 console.log(JSON.stringify({ path, native: build(), objects: base.summary.counts.visibleObjects,
     revision: finalDoc.revision, worldBoundsMm: base.summary.worldBounds,
-    wingSpanMm: [span(base.summary), span(wide.summary)], roundTrip: true, glb: glbPath, glbBytes: glb.length, renders: wrote }, null, 2));
+    wingSpanMm: [span(base.summary), span(wide.summary)], roundTrip: true, glb: glbPath, glbBytes: glb.length, renders: renderCount, report: 'report.json' }, null, 2));

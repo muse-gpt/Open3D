@@ -9,6 +9,8 @@ import {
     type DocumentSummary,
     type JointDeclaration,
     type Quaternion,
+    type RenderCamera,
+    type RenderPass,
     type Vec3,
 } from '@wae/open-3d';
 
@@ -316,7 +318,7 @@ const faceNormals = (vertices: readonly { id: number; position: Vec3 }[], row: n
     const n = cross(sub(b, a), sub(c, a));
     const n2 = cross(sub(c, a), sub(d, a));
     const area = (length(n) + length(n2)) * 0.5;
-    const normal = length(add(n, n2)) > 1e-9 ? [n[0] + n2[0], n[1] + n2[1], n[2] + n2[2]] : n;
+    const normal: Vec3 = length(add(n, n2)) > 1e-9 ? [n[0] + n2[0], n[1] + n2[1], n[2] + n2[2]] : n;
     return { normal, area };
 };
 const frameReport = (frame: number) => {
@@ -356,13 +358,31 @@ const frameReport = (frame: number) => {
     }
     return report;
 };
-const strain: ReturnType<typeof frameReport>[] = [];
-for (let frame = 0; frame <= 12; frame += 1) strain.push(frameReport(frame));
-assert.ok(strain.every((entry) => entry.flips === 0), 'no membrane face flips during the flutter');
-assert.ok(strain.every((entry) => entry.minArea > 1e-2), 'no membrane face collapses to zero area');
-assert.ok(strain.some((entry) => entry.maxStretch > 1.05), 'the flutter strains the membrane measurably');
-assert.ok(strain.every((entry) => entry.maxStretch < 2.5), 'the flutter never stretches the membrane past its budget');
-const worst = strain.reduce((best, entry) => (entry.maxStretch > best.maxStretch ? entry : best));
+// Health-check every frame through the SDK: real face/edge connectivity, a
+// co-moving bone reference per triangle and signed areas, so a large rigid turn
+// is not mistaken for a flip.
+const checks = Array.from({ length: 13 }, (_, frame) => {
+    const report = document.check({ clip: { name: 'flutter', frame } });
+    return {
+        frame,
+        ok: report.ok,
+        maxStretch: report.strain.maxStretch,
+        minStretch: report.strain.minStretch,
+        maxStretchObject: report.strain.maxStretchObject,
+        minAreaMm2: report.strain.minAreaMm2,
+        flippedFaces: report.strain.flippedFaces,
+        degenerateFaces: report.strain.degenerateFaces,
+        findings: report.findings.map((finding) => finding.code),
+    };
+});
+assert.ok(checks.every((entry) => entry.ok), `every sampled frame passes the health check: ${JSON.stringify(checks.filter((entry) => !entry.ok))}`);
+assert.ok(checks.every((entry) => entry.flippedFaces === 0), 'no face flips during the flutter');
+assert.ok(checks.every((entry) => entry.degenerateFaces === 0), 'no face collapses to zero area');
+assert.ok(checks.some((entry) => entry.maxStretch > 1.05), 'the flutter strains the membrane measurably');
+assert.ok(checks.every((entry) => entry.maxStretch < 2.5), 'the flutter never stretches the surface past its budget');
+const worst = checks.reduce((best, entry) => (entry.maxStretch > best.maxStretch ? entry : best));
+const strain = Array.from({ length: 13 }, (_, frame) => frameReport(frame));
+assert.ok(strain.every((entry) => entry.flips === 0), 'the authored membrane grid agrees: no triangle reverses');
 
 // Save, reopen, render three frames and export the asset from the reopened copy.
 const out = resolve(process.argv[2] ?? 'out');
@@ -372,23 +392,46 @@ project.close();
 const reopened = Project.open(document.text);
 const view = reopened.current();
 assert.deepEqual(view.summary(), document.summary(), 'the saved rig reopens identically');
-const camera = { eye: [260, 380, 700], target: [0, 120, -90] as Vec3, projection: { kind: 'orthographic' as const, verticalSize: 620 } };
-const wrote: string[] = [];
+const camera: RenderCamera = { eye: [260, 380, 700], target: [0, 120, -90], projection: { kind: 'orthographic', verticalSize: 620 } };
+interface RenderRecord {
+    readonly file: string;
+    readonly revision: number;
+    readonly pass: RenderPass;
+    readonly width: number;
+    readonly height: number;
+    readonly camera: RenderCamera;
+    readonly action: string;
+    readonly frame: number;
+    readonly options: { readonly passes: readonly RenderPass[]; readonly clip: { readonly name: string; readonly frame: number } };
+}
+const renders: RenderRecord[] = [];
 for (const frame of [0, 6, 12]) {
-    const image = view.render({ camera, width: 800, height: 640, passes: ['clay', 'wire'], clip: { name: 'flutter', frame } });
+    const passes = ['clay', 'wire'] as const;
+    const options = { camera, width: 800, height: 640, passes, clip: { name: 'flutter', frame } };
+    const image = view.render(options);
+    assert.equal(image.revision, view.revision);
     assert.ok(image.coveredPixels > 0, `frame ${frame} is in frame`);
     for (const pass of image.passes()) {
-        const file = resolve(out, `flutter-${String(frame).padStart(2, '0')}-${pass}.png`);
-        writeFileSync(file, image.png(pass));
-        wrote.push(file);
+        const file = `flutter-${String(frame).padStart(2, '0')}-${pass}.png`;
+        writeFileSync(resolve(out, file), image.png(pass));
+        renders.push({ file, revision: image.revision, pass, width: image.width, height: image.height, camera, action: 'flutter', frame, options: { passes, clip: options.clip } });
     }
 }
 const reportPath = resolve(out, 'wing-tail-strain.json');
-writeFileSync(reportPath, JSON.stringify({ clip: 'flutter', fps: 24, frames: strain, worst }, null, 2));
-wrote.push(reportPath);
+writeFileSync(reportPath, JSON.stringify({ clip: 'flutter', fps: 24, revision: view.revision, frames: strain, checks, worst }, null, 2));
 const glbPath = resolve(out, 'wing-tail.glb');
 writeFileSync(glbPath, view.exportGlb({ generator: 'open3d-wing-tail', clips: ['flutter'] }));
 const objPath = resolve(out, 'wing-tail.obj');
 writeFileSync(objPath, view.exportObj({ name: 'wing-tail' }));
+const report = {
+    example: '04-wing-tail',
+    native: build(),
+    revisions: { saved: document.revision, reopened: view.revision },
+    measurements: { multiBone, worst, checks },
+    renders,
+    files: ['wing-tail.json', 'wing-tail-strain.json', 'wing-tail.glb', 'wing-tail.obj'],
+};
+writeFileSync(resolve(out, 'report.json'), JSON.stringify(report, null, 2));
+assert.equal(renders.length, 6, 'three frames times two passes');
 reopened.close();
-console.log(JSON.stringify({ native: build(), multiBone, worst, renders: wrote.concat(['wing-tail.glb', 'wing-tail.obj']) }, null, 2));
+console.log(JSON.stringify({ native: build(), multiBone, worst, renders: renders.map((entry) => entry.file).concat(['wing-tail.glb', 'wing-tail.obj', 'wing-tail-strain.json', 'report.json']) }, null, 2));

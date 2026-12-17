@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { build, Project, type Bounds, type Command, type DocumentSummary, type Vec3 } from '@wae/open-3d';
+import { build, Project, type Bounds, type Command, type DocumentSummary, type RenderCamera, type RenderOptions, type RenderPass, type Vec3 } from '@wae/open-3d';
 
 const close = (actual: number, expected: number, message: string, tolerance = 1e-3) => {
     assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: ${actual} vs ${expected}`);
@@ -55,14 +55,14 @@ const built = project.edit([
         capEnds: true,
     },
     { kind: 'place', name: 'face', definition: 0 },
-    orb('eye.L', [34, 15, 78], 12),
-    { kind: 'place', name: 'eye.L', definition: 1, transform: { translation: [34, 15, 78], rotation: [Math.SQRT1_2, 0, 0, Math.SQRT1_2] } },
-    orb('eye.R', [-34, 15, 78], 12),
-    { kind: 'place', name: 'eye.R', definition: 2, transform: { translation: [-34, 15, 78], rotation: [Math.SQRT1_2, 0, 0, Math.SQRT1_2] } },
-    { kind: 'add-boxy', name: 'eyelid.L', size: [34, 8, 12] },
-    { kind: 'place', name: 'eyelid.L', definition: 3, transform: { translation: [34, 34, 82] } },
-    { kind: 'add-boxy', name: 'eyelid.R', size: [34, 8, 12] },
-    { kind: 'place', name: 'eyelid.R', definition: 4, transform: { translation: [-34, 34, 82] } },
+    orb('eye.L', [34, 15, 74], 12),
+    { kind: 'place', name: 'eye.L', definition: 1, transform: { translation: [34, 15, 74], rotation: [Math.SQRT1_2, 0, 0, Math.SQRT1_2] } },
+    orb('eye.R', [-34, 15, 74], 12),
+    { kind: 'place', name: 'eye.R', definition: 2, transform: { translation: [-34, 15, 74], rotation: [Math.SQRT1_2, 0, 0, Math.SQRT1_2] } },
+    { kind: 'add-boxy', name: 'eyelid.L', size: [34, 34, 12] },
+    { kind: 'place', name: 'eyelid.L', definition: 3, transform: { translation: [34, 44, 82] } },
+    { kind: 'add-boxy', name: 'eyelid.R', size: [34, 34, 12] },
+    { kind: 'place', name: 'eyelid.R', definition: 4, transform: { translation: [-34, 44, 82] } },
     { kind: 'add-boxy', name: 'mouth', size: [90, 24, 22] },
     { kind: 'place', name: 'mouth', definition: 5, transform: { translation: [0, -58, 76] } },
 ] satisfies Command[]);
@@ -179,7 +179,6 @@ assert.equal(deleted.summary().previews.find((preview) => preview.name === 'patc
 // keys still act on the same ids and only the nose vertex moves.
 const out = resolve(process.argv[2] ?? 'out');
 mkdirSync(out, { recursive: true });
-writeFileSync(resolve(out, 'expression.json'), mouthKeyed.text);
 const reopened = Project.open(mouthKeyed.text);
 const base = reopened.current();
 assert.deepEqual(base.summary(), mouthKeyed.summary(), 'the saved document reopens identically');
@@ -201,26 +200,101 @@ for (const vertex of beforeFace) {
 assert.equal(changedVertices, 1, 'editing the nose moves one base vertex');
 const stillKeys = changed.edit([{ kind: 'morph-weight', definition: mouthDef, name: 'open', weight: 0.6 }]).document;
 close(mouthRest.min[1] - boundsOf(stillKeys.summary(), 'mouth').min[1], 8.4, 'the key still drives the moved base cage', 1e-3);
-// Head pictures at the same camera: rest, one eye closed, and jaw open + smile.
-const camera = { eye: [420, 70, 900], target: [0, 0, 0] as Vec3, projection: { kind: 'orthographic' as const, verticalSize: 260 } };
-const wrote: string[] = [];
-const shots: [string, typeof mouthKeyed][] = [
-    ['head-rest', mouthKeyed],
-    ['head-wink', leftOnly],
-    ['head-composed', composed],
-];
-for (const [name, document] of shots) {
-    const image = document.render({ camera, width: 800, height: 800, passes: ['clay', 'wire'] });
-    assert.ok(image.coveredPixels > 0, `${name} is in frame`);
-    for (const pass of image.passes()) {
-        const file = resolve(out, `${name}-${pass}.png`);
-        writeFileSync(file, image.png(pass));
-        wrote.push(file);
-    }
+
+// Lip line: the top of the mouth is the upper lip. Opening the jaw never moves
+// it, smiling lifts its corners, and the keys still drive the moved base cage.
+const mouthLine = (source: typeof mouthKeyed) => source.evaluate().objects.find((object) => object.name === 'mouth')!.vertices!;
+const baseMouth = mouthLine(mouthKeyed);
+assert.deepEqual(at(mouthLine(opened), mouthTop.id), at(baseMouth, mouthTop.id), 'the upper lip line holds under the open jaw');
+for (const corner of mouthCorners) {
+    const rest = at(baseMouth, corner.id);
+    const lifted = at(mouthLine(smiled), corner.id);
+    close(lifted[1] - rest[1], 4, `the smile lifts lip line corner ${corner.id}`, 1e-4);
+    assert.deepEqual(at(mouthLine(composed), corner.id), lifted, 'opening the jaw leaves the lifted upper lip corner alone');
 }
+
+// Every picture and the OBJ below come from one saved revision: save the
+// nose-edited document, reopen it, and derive the wink and composed shots from
+// that reopened base.
+const finalText = changed.text;
+const savedPath = resolve(out, 'expression.json');
+writeFileSync(savedPath, finalText);
+const finalProject = Project.open(finalText);
+const finalDoc = finalProject.current();
+assert.deepEqual(finalDoc.summary(), changed.summary(), 'the exported revision reopens identically');
+const finalWink = finalDoc.edit([{ kind: 'morph-weight', definition: eyelidDefinitions.L, name: 'blink', weight: 1 }]).document;
+const finalComposed = finalDoc
+    .edit([
+        { kind: 'morph-weight', definition: mouthDef, name: 'open', weight: 1 },
+        { kind: 'morph-weight', definition: mouthDef, name: 'smile', weight: 1 },
+    ])
+    .document;
+assert.equal(finalDoc.revision, changed.revision);
+assert.ok(finalWink.revision > finalDoc.revision && finalComposed.revision > finalDoc.revision);
+// Eye closure: with the left lid shut, the lid covers the eyeball in x, y and z
+// while the eyeball itself stays exactly where it was.
+const closedLid = boundsOf(finalWink.summary(), 'eyelid.L');
+const coveredEye = boundsOf(finalWink.summary(), 'eye.L');
+assert.deepEqual(coveredEye, boundsOf(finalDoc.summary(), 'eye.L'), 'the eyeball stays still while the lid closes');
+assert.ok(closedLid.min[1] <= coveredEye.min[1] + 1e-3 && closedLid.max[1] >= coveredEye.max[1] - 1e-3, `the shut lid spans the eye vertically: ${JSON.stringify(closedLid)} vs ${JSON.stringify(coveredEye)}`);
+assert.ok(closedLid.min[0] <= coveredEye.min[0] + 1e-3 && closedLid.max[0] >= coveredEye.max[0] - 1e-3, 'the shut lid spans the eye horizontally');
+assert.ok(closedLid.max[2] > coveredEye.max[2], `the shut lid sits in front of the eyeball: ${closedLid.max[2]} vs ${coveredEye.max[2]}`);
+assert.deepEqual(boundsOf(finalWink.summary(), 'eyelid.R'), boundsOf(finalDoc.summary(), 'eyelid.R'), 'the right lid stays open');
+
+// Head pictures at the same camera: rest, one eye closed, and jaw open + smile.
+const camera: RenderCamera = { eye: [420, 70, 900], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 260 } };
+interface RenderRecord {
+    readonly file: string;
+    readonly branch: string;
+    readonly revision: number;
+    readonly pass: RenderPass;
+    readonly width: number;
+    readonly height: number;
+    readonly camera: RenderCamera;
+    readonly action: string | null;
+    readonly frame: number | null;
+    readonly options: { readonly passes: readonly RenderPass[] };
+}
+const renders: RenderRecord[] = [];
+const renderShots = (prefix: string, branch: string, source: typeof mouthKeyed, passes: readonly RenderPass[]) => {
+    const options = { camera, width: 800, height: 800, passes } satisfies RenderOptions;
+    const image = source.render(options);
+    assert.equal(image.revision, source.revision, `${prefix}: the picture names its revision`);
+    assert.ok(image.coveredPixels > 0, `${prefix} is in frame`);
+    for (const pass of image.passes()) {
+        const file = `${prefix}-${pass}.png`;
+        writeFileSync(resolve(out, file), image.png(pass));
+        renders.push({ file, branch, revision: source.revision, pass, width: image.width, height: image.height, camera, action: null, frame: null, options: { passes } });
+    }
+    return image;
+};
+renderShots('head-rest', 'final-rest', finalDoc, ['clay', 'wire']);
+renderShots('head-wink', 'final-wink', finalWink, ['clay', 'wire']);
+renderShots('head-composed', 'final-composed', finalComposed, ['clay', 'wire']);
+renderShots('head-before-nose', 'before-nose', base, ['clay']);
+const beforeAfterNose = renderShots('head-after-nose', 'after-nose', finalDoc, ['clay']);
+const beforeNoseImage = base.render({ camera, width: 800, height: 800, passes: ['clay'] });
+assert.notDeepEqual(beforeNoseImage.png('clay'), beforeAfterNose.png('clay'), 'the nose edit reaches the picture');
 const objPath = resolve(out, 'expression.obj');
-writeFileSync(objPath, changed.exportObj({ name: 'expression' }));
-wrote.push(objPath);
+writeFileSync(objPath, finalDoc.exportObj({ name: 'expression' }));
+const report = {
+    example: '03-expression',
+    native: build(),
+    revisions: { saved: finalDoc.revision, wink: finalWink.revision, composed: finalComposed.revision, beforeNose: base.revision },
+    measurements: {
+        mouthCorners: mouthCorners.length,
+        changedVertices,
+        lidDropMm: lidRestL.min[1] - closedLid.min[1],
+        eyeBounds: coveredEye,
+        closedLidBounds: closedLid,
+        lipLineTop: at(baseMouth, mouthTop.id),
+    },
+    renders,
+    files: ['expression.json', 'expression.obj'],
+};
+writeFileSync(resolve(out, 'report.json'), JSON.stringify(report, null, 2));
+assert.equal(renders.length, 8, 'rest, wink, composed, before and after nose');
 reopened.close();
 project.close();
-console.log(JSON.stringify({ native: build(), mouthCorners: mouthCorners.length, changedVertices, renders: wrote }, null, 2));
+finalProject.close();
+console.log(JSON.stringify({ native: build(), mouthCorners: mouthCorners.length, changedVertices, revision: finalDoc.revision, renders: renders.map((entry) => entry.file), report: 'report.json' }, null, 2));

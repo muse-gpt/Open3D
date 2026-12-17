@@ -41,6 +41,9 @@ jobs:
         run: pnpm run build
       - if: runner.os == 'Windows'
         run: pnpm run test
+      - name: strict typecheck and run all five examples
+        if: runner.os == 'Windows'
+        run: pnpm run check:examples
       - name: install the packed packages into an empty project
         if: runner.os == 'Windows'
         run: pnpm run test:install
