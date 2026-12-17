@@ -51,6 +51,14 @@ struct RotationDeclaration {
     degrees: f32,
 }
 
+/// One joint translation in its parent's local frame, in millimetres.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TranslationDeclaration {
+    joint: String,
+    offset: Vec3,
+}
+
 /// Joints plus the pose to solve.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -58,6 +66,8 @@ pub(crate) struct SkeletonDeclaration {
     joints: Vec<JointDeclaration>,
     #[serde(default)]
     rotations: Vec<RotationDeclaration>,
+    #[serde(default)]
+    translations: Vec<TranslationDeclaration>,
 }
 
 /// One vertex's link to a joint, named.
@@ -165,6 +175,12 @@ fn evaluate(declaration: &SkeletonDeclaration) -> Result<(Skeleton, Pose, BTreeM
         let turn = Quat::from_axis_angle(rotation.axis, rotation.degrees)
             .ok_or_else(|| Error::invalid_input(format!("rotation of `{}` has no axis", rotation.joint)))?;
         pose.rotate(id, turn)?;
+    }
+    for translation in &declaration.translations {
+        let id = *ids
+            .get(&translation.joint)
+            .ok_or_else(|| Error::invalid_input(format!("translation names the unknown joint `{}`", translation.joint)))?;
+        pose.translate(id, translation.offset)?;
     }
     Ok((skeleton, pose, ids))
 }
@@ -388,6 +404,34 @@ mod tests {
         )
         .expect("json");
         assert!((rest["joints"][0]["tail"][2].as_f64().expect("z") - 200.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_joint_translation_reaches_the_vertices_through_the_protocol() {
+        // Two joints stacked along +Y: the lower one slides 40 mm along +X in
+        // its parent frame. With a quarter weight it must move a vertex 10 mm.
+        let request = r#"{
+            "joints": [
+                {"name":"upper","head":[0,0,0],"tail":[0,300,0],"up":[0,0,1]},
+                {"name":"lower","parent":"upper","head":[0,300,0],"tail":[0,550,0],"up":[0,0,1]}
+            ],
+            "translations": [{"joint":"lower","offset":[40,0,0]}],
+            "positions": [[0,300,0]],
+            "influences": [[{"joint":"upper","weight":0.75},{"joint":"lower","weight":0.25}]]
+        }"#;
+        let answer: Value = serde_json::from_str(&deform(request).expect("a deform")).expect("json");
+        let moved = &answer["positions"][0];
+        assert!((moved[0].as_f64().expect("x") - 10.0).abs() < 1e-3, "a quarter of 40 mm: {moved}");
+        assert!((moved[1].as_f64().expect("y") - 300.0).abs() < 1e-3, "{moved}");
+        let posed: Value = serde_json::from_str(
+            &pose(r#"{"joints":[{"name":"upper","head":[0,0,0],"tail":[0,300,0],"up":[0,0,1]},{"name":"lower","parent":"upper","head":[0,300,0],"tail":[0,550,0],"up":[0,0,1]}],"translations":[{"joint":"lower","offset":[40,0,0]}]}"#)
+                .expect("a pose"),
+        )
+        .expect("json");
+        assert!((posed["joints"][1]["head"][0].as_f64().expect("x") - 40.0).abs() < 1e-3, "{posed}");
+        let error = pose(r#"{"joints":[{"name":"upper","head":[0,0,0],"tail":[0,300,0],"up":[0,0,1]}],"translations":[{"joint":"ghost","offset":[1,0,0]}]}"#)
+            .expect_err("no such joint");
+        assert!(error.message.contains("unknown joint"), "{}", error.message);
     }
 
     #[test]

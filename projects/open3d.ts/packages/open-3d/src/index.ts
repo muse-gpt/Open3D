@@ -85,6 +85,7 @@ export type {
     JointDeclaration,
     JointRotation,
     JointTrack,
+    JointTranslation,
     MorphTrack,
     ObjectKey,
     ObjectTrack,
