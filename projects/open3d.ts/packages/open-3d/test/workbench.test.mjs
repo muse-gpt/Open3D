@@ -434,6 +434,7 @@ test('the workbench answers audio state, mix, waveform and WAV export', async ()
 
         const waveform = ask(session, { type: 'audio.waveform', baseRevision: session.revision, asset: 'voice', bins: 8 });
         assert.equal(waveform.ok, true);
+        assert.equal(waveform.data.asset, 'voice');
         assert.equal(waveform.data.waveform.peaks.length, 8);
         assert.ok(waveform.data.waveform.peaks.every((peak) => Math.abs(peak - 0.5) < 1e-3));
 

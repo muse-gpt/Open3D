@@ -314,8 +314,39 @@
                                 <button class="btn" type="button" :data-audio-mute="track.id" :disabled="busy" @click="toggleAudioMute(track)">{{ track.muted ? "已静音" : "静音" }}</button>
                             </div>
                             <p class="hint" v-if="!track.clips.length">这条轨道没有片段。</p>
-                            <div class="audio-clip mono" v-for="clip in track.clips" :key="clip.id">
-                                {{ clip.id }} · 帧 {{ clip.startFrame }} · 源 {{ clip.sourceIn }}–{{ clip.sourceOut }}{{ clip.locked ? " · 锁定" : "" }}
+                            <div class="audio-clip" v-for="clip in track.clips" :key="clip.id">
+                                <div class="group timeline">
+                                    <span class="row-name mono">{{ clip.id }}</span>
+                                    <span class="row-tag mono">{{ clip.asset }} · {{ clip.startSample }} 采样</span>
+                                    <span class="pill mono" v-if="clip.locked">锁定</span>
+                                </div>
+                                <div class="wave" v-if="waveformOf(clip.asset).length">
+                                    <span
+                                        class="wave-bar"
+                                        v-for="(peak, peakIndex) in waveformOf(clip.asset)"
+                                        :key="peakIndex"
+                                        :style="'height:' + Math.max(4, Math.round(Number(peak) * 100)) + '%'"
+                                    ></span>
+                                </div>
+                                <div class="group timeline clip-fields">
+                                    <label class="field compact">起始帧
+                                        <input type="number" min="0" :max="audioState.durationFrames" step="1" :value="clip.startFrame" :data-track="track.id" :data-clip="clip.id" data-clip-field="start" @change="onAudioClipField" />
+                                    </label>
+                                    <label class="field compact">源入
+                                        <input type="number" min="0" step="1" :value="clip.sourceIn" :data-track="track.id" :data-clip="clip.id" data-clip-field="sourceIn" @change="onAudioClipField" />
+                                    </label>
+                                    <label class="field compact">源出
+                                        <input type="number" min="0" step="1" :value="clip.sourceOut" :data-track="track.id" :data-clip="clip.id" data-clip-field="sourceOut" @change="onAudioClipField" />
+                                    </label>
+                                    <label class="field compact">增益
+                                        <input type="number" min="0" max="4" step="0.05" :value="clip.gain" :data-track="track.id" :data-clip="clip.id" data-clip-field="gain" @change="onAudioClipField" />
+                                    </label>
+                                </div>
+                                <div class="group">
+                                    <button class="btn" type="button" :disabled="busy" :data-track="track.id" :data-clip="clip.id" data-clip-action="lock" @click="toggleAudioClipLock">{{ clip.locked ? "解锁" : "锁定" }}</button>
+                                    <button class="btn" type="button" :disabled="busy" :data-track="track.id" :data-clip="clip.id" data-clip-action="split" @click="splitAudioClip">在 {{ frame }} 帧拆分</button>
+                                    <button class="btn" type="button" :disabled="busy" :data-track="track.id" :data-clip="clip.id" data-clip-action="remove" @click="removeAudioClip">移除片段</button>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -672,6 +703,35 @@
     border-radius: 6px;
     background: var(--bg);
     color: var(--ink);
+}
+
+.clip-fields {
+    flex-wrap: wrap;
+}
+
+.field.compact {
+    margin: 2px 0;
+    font-size: 11px;
+}
+
+.field.compact input {
+    width: 4.5rem;
+}
+
+.wave {
+    display: flex;
+    align-items: flex-end;
+    gap: 1px;
+    height: 28px;
+    margin: 4px 0;
+}
+
+.wave-bar {
+    flex: 1 1 auto;
+    min-width: 2px;
+    border-radius: 1px 1px 0 0;
+    background: var(--accent, #5b8def);
+    opacity: 0.75;
 }
 
 .banner code {
@@ -1105,6 +1165,8 @@ export default class WorkbenchPage {
     joints = [];
     clips = [];
     audioState = null;
+    audioPeaks = {};
+    _clipSeq = 0;
     audioPlaybackState = "stopped";
     audioPositionFrame = 0;
     _audioTimer = null;
@@ -1234,6 +1296,7 @@ export default class WorkbenchPage {
         else if (kind === "preset.apply") this.applyMutation(data.data || {}, "已应用预设");
         else if (kind === "preset.save") this.applyPresetSaved(data.data || {});
         else if (kind === "preset.thumbnail") this.applyPresetThumbnail(data.data || {});
+        else if (kind === "audio.waveform") this.applyAudioWaveform(data.data || {});
     }
 
     applyPick(data) {
@@ -1289,6 +1352,8 @@ export default class WorkbenchPage {
         this.stopAudioPoll();
         this.audioPlaybackState = "stopped";
         this.audioPositionFrame = 0;
+        this.audioPeaks = {};
+        this._clipSeq = 0;
         this.presetName = "";
         this.presetHint = "";
         this.releasePresetThumbnails();
@@ -1576,6 +1641,81 @@ export default class WorkbenchPage {
     applyAudioState(data) {
         if (data.sessionId && this.sessionId && data.sessionId !== this.sessionId) return;
         this.audioState = data.audio || null;
+        const audio = this.audioState;
+        if (!audio) return;
+        for (const asset of audio.assets || []) {
+            if (!this.audioPeaks[asset.id]) this.post({ type: "audio.waveform", asset: asset.id, bins: 32 });
+        }
+    }
+
+    applyAudioWaveform(data) {
+        if (data.sessionId && this.sessionId && data.sessionId !== this.sessionId) return;
+        if (typeof data.revision === "number" && data.revision !== this.revision) return;
+        const asset = typeof data.asset === "string" ? data.asset : "";
+        if (!asset) return;
+        const raw = data.waveform && Array.isArray(data.waveform.peaks) ? data.waveform.peaks : [];
+        const peaks = raw.map((value) => Math.max(0, Math.min(1, Number(value) || 0)));
+        this.audioPeaks = { ...this.audioPeaks, [asset]: peaks };
+    }
+
+    waveformOf(asset) {
+        return this.audioPeaks[asset] || [];
+    }
+
+    findAudioClip(trackId, clipId) {
+        if (!this.audioState) return null;
+        const track = (this.audioState.tracks || []).find((entry) => entry.id === trackId);
+        if (!track) return null;
+        return (track.clips || []).find((entry) => entry.id === clipId) || null;
+    }
+
+    onAudioClipField(event) {
+        if (this.busy) return;
+        const target = event && event.target ? event.target : null;
+        const dataset = target && target.dataset ? target.dataset : {};
+        const track = dataset.track || "";
+        const clip = dataset.clip || "";
+        const field = dataset.clipField || "";
+        if (!track || !clip || !field) return;
+        const value = Number(target.value);
+        if (!Number.isFinite(value)) return;
+        let command;
+        if (field === "start") command = { kind: "audio-clip-move", track, clip, startFrame: Math.max(0, Math.round(value)) };
+        else if (field === "sourceIn" || field === "sourceOut") command = { kind: "audio-clip-trim", track, clip, [field]: Math.max(0, Math.round(value)) };
+        else if (field === "gain") command = { kind: "audio-clip-update", track, clip, gain: Math.max(0, Math.min(4, value)) };
+        else return;
+        this.submitCommands([command]);
+    }
+
+    toggleAudioClipLock(event) {
+        if (this.busy) return;
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        const clip = this.findAudioClip(dataset.track, dataset.clip);
+        if (!clip) return;
+        this.submitCommands([{ kind: "audio-clip-update", track: dataset.track, clip: dataset.clip, locked: !clip.locked }]);
+    }
+
+    splitAudioClip(event) {
+        if (this.busy) return;
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        const clip = this.findAudioClip(dataset.track, dataset.clip);
+        if (!clip) return;
+        this._clipSeq += 1;
+        this.submitCommands([
+            {
+                kind: "audio-clip-split",
+                track: dataset.track,
+                clip: dataset.clip,
+                atFrame: Math.max(0, Math.floor(Number(this.frame) || 0)),
+                newClip: `${clip.id}-b${this._clipSeq}`,
+            },
+        ]);
+    }
+
+    removeAudioClip(event) {
+        if (this.busy) return;
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        this.submitCommands([{ kind: "audio-clip-remove", track: dataset.track, clip: dataset.clip }]);
     }
 
     applyAudioPlayback(data) {

@@ -799,6 +799,7 @@ export class WorkbenchSession {
                 return {
                     sessionId: this.sessionId,
                     revision: this.project.revision,
+                    asset: request.asset,
                     waveform: this.project.current().audioWaveform(request.asset, bins),
                 };
             }
