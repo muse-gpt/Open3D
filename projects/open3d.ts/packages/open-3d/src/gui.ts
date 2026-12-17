@@ -434,8 +434,22 @@ export class WorkbenchSession {
                 if (typeof request.fps === 'number') evaluate.fps = request.fps;
                 return { sessionId: this.sessionId, revision: this.project.revision, evaluation: this.project.current().evaluate(evaluate as EvaluateRequest) };
             }
-            case 'view.pick':
-                throw new Error('not_implemented: viewport picking is not wired yet; select from the object tree');
+            case 'view.pick': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const payload: Record<string, unknown> = {};
+                for (const key of ['camera', 'width', 'height', 'x', 'y', 'pose', 'clip']) {
+                    if (request[key] !== undefined && request[key] !== null) payload[key] = request[key];
+                }
+                const answer = JSON.parse(native.docPick(this.project.current().text, JSON.stringify(payload))) as Record<string, unknown>;
+                return {
+                    sessionId: this.sessionId,
+                    revision: this.project.revision,
+                    viewId: request.viewId ?? null,
+                    requestId: request.requestId ?? null,
+                    ...answer,
+                };
+            }
             case 'task.cancel':
                 return { cancelled: false };
             default:

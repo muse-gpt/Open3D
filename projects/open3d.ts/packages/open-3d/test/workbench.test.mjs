@@ -66,6 +66,30 @@ test('a workbench session answers its project info and renders the current revis
     const wrongSession = session.handle({ id: 99, sessionId: 'other', type: 'session.open' });
     assert.equal(wrongSession.ok, false);
     assert.equal(wrongSession.error.code, 'stale_session');
+
+    const picked = ask(session, { type: 'view.pick', viewId: 'main', requestId: 8, baseRevision: 1, camera, width: 320, height: 240, x: 160, y: 150 });
+    assert.equal(picked.ok, true);
+    assert.equal(picked.data.requestId, 8);
+    assert.equal(picked.data.revision, 1);
+    assert.ok(picked.data.hit, 'the selected pixel hits the hinge prop');
+    const hit = picked.data.hit;
+    assert.ok([0, 1, 2].includes(hit.object));
+    assert.equal(hit.name, session.project.current().summary().objects.find((object) => object.id === hit.object).name);
+    assert.ok(hit.depthMm > 0, 'the hit carries depth in millimetres');
+    const empty = ask(session, { type: 'view.pick', baseRevision: 1, camera, width: 320, height: 240, x: 2, y: 2 });
+    assert.equal(empty.ok, true);
+    assert.equal(empty.data.hit, null, 'an empty corner pixel has no hit');
+    const hidden = ask(session, { type: 'edit.commit', baseRevision: 1, commands: [{ kind: 'show-object', object: hit.object, visible: false }] });
+    assert.equal(hidden.ok, true);
+    const afterHide = ask(session, { type: 'view.pick', baseRevision: 2, camera, width: 320, height: 240, x: 160, y: 150 });
+    assert.equal(afterHide.ok, true);
+    assert.ok(!afterHide.data.hit || afterHide.data.hit.object !== hit.object, 'hiding the hit placement removes it from picking');
+    const stalePick = ask(session, { type: 'view.pick', baseRevision: 1, camera, width: 32, height: 32, x: 1, y: 1 });
+    assert.equal(stalePick.ok, false);
+    assert.equal(stalePick.error.code, 'stale_revision');
+    const outside = ask(session, { type: 'view.pick', baseRevision: 2, camera, width: 32, height: 32, x: 32, y: 0 });
+    assert.equal(outside.ok, false);
+    assert.equal(outside.error.code, 'invalid_input');
 });
 
 test('commit, undo and redo report invalidation and stay on one project', () => {

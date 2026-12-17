@@ -130,7 +130,7 @@
                 </div>
 
                 <div class="viewport">
-                    <img v-if="imageUrl" :src="imageUrl" alt="viewport render" data-testid="viewport-image" />
+                    <img v-if="imageUrl" :src="imageUrl" alt="viewport render" data-testid="viewport-image" @click="pickAt" />
                     <div class="vp-empty" v-else>
                         <p>正在读取视口…</p>
                     </div>
@@ -697,6 +697,7 @@
     max-height: 100%;
     object-fit: contain;
     display: block;
+    cursor: crosshair;
 }
 
 .vp-empty {
@@ -906,6 +907,9 @@ export default class WorkbenchPage {
     playing = false;
     weightJoint = 0;
     _playTimer = null;
+    lastCamera = null;
+    renderW = 1080;
+    renderH = 760;
     nextId = 1;
     requestSeq = 0;
     renderStarted = 0;
@@ -985,6 +989,47 @@ export default class WorkbenchPage {
         else if (kind === "edit.redo") this.applyMutation(data.data || {}, "已重做");
         else if (kind === "project.save") this.applySave(data.data || {});
         else if (kind === "export.start") this.applyExport(data.data || {});
+        else if (kind === "view.pick") this.applyPick(data.data || {});
+    }
+
+    applyPick(data) {
+        if (data.sessionId !== this.sessionId || data.revision !== this.revision || data.requestId !== this.activeRequest) return;
+        const hit = data.hit;
+        if (!hit) {
+            this.statusText = "视口点击未命中";
+            return;
+        }
+        const object = this.objects.find((entry) => entry.id === hit.object);
+        if (object) {
+            this.selectKey("object:" + object.id);
+            this.statusText = `已选中 ${object.name} · 深度 ${Number(hit.depthMm).toFixed(1)} mm`;
+        }
+        else {
+            this.statusText = `命中对象 #${hit.object}`;
+        }
+    }
+
+    pickAt(event) {
+        if (!this.session || !this.bridgeReady || !this.imageUrl || !this.lastCamera) return;
+        const target = event && event.currentTarget ? event.currentTarget : null;
+        if (!target || !target.getBoundingClientRect) return;
+        const rect = target.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const x = Math.floor(((event.clientX - rect.left) / rect.width) * this.renderW);
+        const y = Math.floor(((event.clientY - rect.top) / rect.height) * this.renderH);
+        if (x < 0 || y < 0 || x >= this.renderW || y >= this.renderH) return;
+        const request = {
+            type: "view.pick",
+            viewId: "main",
+            requestId: this.activeRequest,
+            camera: this.lastCamera,
+            width: this.renderW,
+            height: this.renderH,
+            x,
+            y,
+        };
+        if (this.clipName) request.clip = { name: this.clipName, frame: Number(this.frame) };
+        this.post(request);
     }
 
     applyOpened(data, label) {
@@ -1536,13 +1581,14 @@ export default class WorkbenchPage {
         this.activeRequest = this.requestSeq;
         this.renderStarted = globalThis.performance ? globalThis.performance.now() : Date.now();
         const { camera } = this.sceneCamera();
+        this.lastCamera = camera;
         const request = {
             type: "view.render",
             viewId: "main",
             requestId: this.activeRequest,
             camera,
-            width: 1080,
-            height: 760,
+            width: this.renderW,
+            height: this.renderH,
             passes: [this.pass],
         };
         if (this.clipName) request.clip = { name: this.clipName, frame: Number(this.frame) };
