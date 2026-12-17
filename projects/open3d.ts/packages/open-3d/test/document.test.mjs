@@ -1098,6 +1098,120 @@ test('vertices move by a shared delta and dropping referenced vertices is refuse
     assert.throws(() => trimmed.document.edit([{ kind: 'move-vertices', definition: 0, vertices: [top[0]], delta: [0, 1, 0] }]), /does not exist/);
 });
 
+test('a windowed clip with a single-lid blink is stable across seek order, seams, save and pose entry', () => {
+    const empty = createDocument();
+    const base = empty.edit([
+        { kind: 'add-boxy', name: 'body', size: [100, 100, 100] },
+        { kind: 'place', name: 'body', definition: 0, transform: { translation: [200, 0, 0], rotation: [Math.sin(Math.PI / 12), 0, 0, Math.cos(Math.PI / 12)] } },
+        { kind: 'add-boxy', name: 'lid.L', size: [20, 8, 4] },
+        { kind: 'place', name: 'lid.L', definition: 1, transform: { translation: [220, 24, 52] } },
+        { kind: 'add-boxy', name: 'lid.R', size: [20, 8, 4] },
+        { kind: 'place', name: 'lid.R', definition: 2, transform: { translation: [180, 24, 52] } },
+        {
+            kind: 'skeleton-set',
+            joints: [{ name: 'root', head: [0, 0, 0], tail: [0, 100, 0], up: [0, 0, 1] }],
+        },
+    ]).document;
+    const verticesOf = (definition) => base.vertices(definition).map((vertex) => ({ vertex: vertex.id, influences: [{ joint: 0, weight: 1 }] }));
+    const lidL = base.vertices(1);
+    const rigged = base.edit([
+        { kind: 'set-weights', definition: 0, weights: verticesOf(0) },
+        { kind: 'set-weights', definition: 1, weights: verticesOf(1) },
+        { kind: 'set-weights', definition: 2, weights: verticesOf(2) },
+        { kind: 'morph-add', definition: 1, morph: { name: 'blink', weight: 0, offsets: lidL.map((vertex) => ({ vertex: vertex.id, offset: [0, -10, 0] })) } },
+        { kind: 'morph-add', definition: 2, morph: { name: 'blink', weight: 0, offsets: base.vertices(2).map((vertex) => ({ vertex: vertex.id, offset: [0, -10, 0] })) } },
+        {
+            kind: 'clip-add',
+            clip: {
+                name: 'wink', length: 8, loopMode: 'once', window: { start: 12, len: 8, loopMode: 'once' },
+                tracks: [{ joint: 'root', keys: [{ at: 0, axis: [0, 0, 1], degrees: 0 }, { at: 8, axis: [0, 0, 1], degrees: 40 }] }],
+                translations: [{ joint: 'root', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 8, offset: [0, 0, 30] }] }],
+                morphs: [{ definition: 1, morph: 'blink', keys: [{ at: 0, weight: 0 }, { at: 8, weight: 1 }] }],
+            },
+        },
+    ]).document;
+    // Sequential playback over the window and a scrambled seek order agree bit for bit.
+    const sequential = new Map();
+    for (let frame = 12; frame < 20; frame += 1) sequential.set(frame, JSON.stringify(rigged.evaluate({ clip: { name: 'wink', frame }, fps: 24 })));
+    for (const frame of [17, 12, 19, 15, 13, 18, 14, 16]) {
+        assert.equal(JSON.stringify(rigged.evaluate({ clip: { name: 'wink', frame }, fps: 24 })), sequential.get(frame), `seek ${frame} matches sequential playback`);
+    }
+    // Only the left lid's key runs; the right lid's weight stays zero all the way.
+    for (const frame of [12, 16, 19]) {
+        const evaluation = JSON.parse(sequential.get(frame));
+        const weights = new Map(evaluation.morphs.map((entry) => [entry.definition, entry.weight]));
+        assert.equal(weights.get(2), 0, `the right lid stays open at ${frame}`);
+        assert.ok(Math.abs(weights.get(1) - (frame - 12) / 8) < 1e-4, `the left lid follows the key at ${frame}`);
+        assert.equal(evaluation.frame, frame);
+        assert.ok(Math.abs(evaluation.timeSeconds - frame / 24) < 1e-6, `time ${frame}/24`);
+    }
+    assert.equal(rigged.revision, base.revision + 1, 'sampling never edits the document');
+    // Loop seams: repeat returns to the first key, ping-pong retraces.
+    const seamClip = (name, loopMode) => ({
+        name, length: 8, loopMode,
+        tracks: [{ joint: 'root', keys: [{ at: 0, axis: [0, 0, 1], degrees: 0 }, { at: 8, axis: [0, 0, 1], degrees: 90 }] }],
+        morphs: [{ definition: 1, morph: 'blink', keys: [{ at: 0, weight: 0 }, { at: 8, weight: 1 }] }],
+    });
+    const looped = rigged.edit([
+        { kind: 'clip-add', clip: seamClip('loop', 'repeat') },
+        { kind: 'clip-add', clip: seamClip('ping', 'ping-pong') },
+    ]).document;
+    const substance = (evaluation) => ({ joints: evaluation.joints, morphs: evaluation.morphs, objects: evaluation.objects });
+    assert.deepEqual(substance(looped.evaluate({ clip: { name: 'loop', frame: 8 } })), substance(looped.evaluate({ clip: { name: 'loop', frame: 0 } })), 'the repeat seam equals the first key');
+    assert.deepEqual(substance(looped.evaluate({ clip: { name: 'loop', frame: 12 } })), substance(looped.evaluate({ clip: { name: 'loop', frame: 4 } })), 'a repeat wraps by the clip length');
+    assert.deepEqual(substance(looped.evaluate({ clip: { name: 'ping', frame: 16 } })), substance(looped.evaluate({ clip: { name: 'ping', frame: 0 } })), 'a full ping-pong cycle returns to rest');
+    assert.deepEqual(substance(looped.evaluate({ clip: { name: 'ping', frame: 12 } })), substance(looped.evaluate({ clip: { name: 'ping', frame: 4 } })), 'ping-pong retraces the forward frame');
+    assert.notDeepEqual(looped.evaluate({ clip: { name: 'ping', frame: 8 } }).joints, looped.evaluate({ clip: { name: 'ping', frame: 0 } }).joints, 'the ping-pong end is the far key');
+    // Save and reopen produce the same evaluation and the same pixels.
+    const saved = looped.text;
+    const reopened = ModelDocument.open(saved);
+    const camera = { eye: [200, 60, 600], target: [200, 10, 0], projection: { kind: 'orthographic', verticalSize: 200 } };
+    const byClip = looped.render({ camera, width: 64, height: 64, passes: ['clay'], clip: { name: 'wink', frame: 15 } });
+    const replay = reopened.render({ camera, width: 64, height: 64, passes: ['clay'], clip: { name: 'wink', frame: 15 } });
+    const reopenedEvaluation = reopened.evaluate({ clip: { name: 'wink', frame: 15 } });
+    const savedEvaluation = JSON.parse(sequential.get(15));
+    assert.deepEqual(
+        substance(reopenedEvaluation),
+        { joints: savedEvaluation.joints, morphs: savedEvaluation.morphs, objects: savedEvaluation.objects },
+        'reopen evaluation is identical',
+    );
+    assert.deepEqual(replay.png('clay'), byClip.png('clay'), 'reopen render is byte-identical');
+    // The explicit pose entry (turn + translation) reaches the same picture as a
+    // rotation and translation clip without a morph channel.
+    const turnClip = {
+        name: 'turn', length: 4, loopMode: 'once',
+        tracks: [{ joint: 'root', keys: [{ at: 0, axis: [0, 0, 1], degrees: 0 }, { at: 4, axis: [0, 0, 1], degrees: 30 }] }],
+        translations: [{ joint: 'root', keys: [{ at: 0, offset: [0, 0, 0] }, { at: 4, offset: [0, 0, 20] }] }],
+    };
+    const turned = reopened.edit([{ kind: 'clip-add', clip: turnClip }]).document;
+    const turnedPng = turned.render({ camera, width: 64, height: 64, passes: ['clay'], clip: { name: 'turn', frame: 2 } });
+    const posePng = turned.render({
+        camera, width: 64, height: 64, passes: ['clay'],
+        pose: {
+            joints: [{ name: 'root', head: [0, 0, 0], tail: [0, 100, 0], up: [0, 0, 1] }],
+            rotations: [{ joint: 'root', axis: [0, 0, 1], degrees: 15 }],
+            translations: [{ joint: 'root', offset: [0, 0, 10] }],
+        },
+    });
+    assert.deepEqual(posedBytes(turnedPng), posedBytes(posePng), 'clip and pose entries share one evaluation');
+    // Refusals leave the document and the successful outputs untouched.
+    const before = turned.text;
+    assert.throws(() => turned.evaluate({ clip: { name: 'wink', frame: 11 } }), /outside the window/);
+    assert.throws(() => turned.edit([{ kind: 'delete-vertices', definition: 1, vertices: [0] }]), /not alive|moves vertex/);
+    assert.throws(() => turned.edit([{ kind: 'add-material', name: 'x', color: '#000' }], { base: reopened.revision - 1 }), /stale_revision/);
+    assert.equal(turned.text, before, 'a refused call never rewrites the document');
+    const intact = turned.evaluate({ clip: { name: 'wink', frame: 15 } });
+    assert.deepEqual(
+        substance(intact),
+        { joints: savedEvaluation.joints, morphs: savedEvaluation.morphs, objects: savedEvaluation.objects },
+        'the last good evaluation is intact',
+    );
+    assert.deepEqual(posedBytes(turned.render({ camera, width: 64, height: 64, passes: ['clay'], clip: { name: 'turn', frame: 2 } })), posedBytes(turnedPng), 'the last good picture is intact');
+    function posedBytes(image) {
+        return Buffer.from(image.png('clay'));
+    }
+});
+
 test('a check reports rest reconstruction, strain, hinge limits and anchor slide', () => {
     const empty = createDocument();
     const base = empty.edit([
