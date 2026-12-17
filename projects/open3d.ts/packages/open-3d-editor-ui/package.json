@@ -1,5 +1,5 @@
 {
-    "name": "@wae/open-3d-ui",
+    "name": "@wae/open-3d-editor-ui",
     "version": "0.0.1",
     "private": true,
     "type": "module",

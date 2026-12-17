@@ -32,10 +32,10 @@ export default {
     ],
     build: {
         ts: { packages: ['@wae/open-3d'] },
-        ui: { package: '@wae/open-3d-ui' },
+        ui: { package: '@wae/open-3d-editor-ui' },
         stage: [
             {
-                from: 'projects/open3d.ts/packages/open-3d-ui/dist/static',
+                from: 'projects/open3d.ts/packages/open-3d-editor-ui/dist/static',
                 to: 'projects/open3d.ts/packages/open-3d/dist/gui',
                 clean: true,
             },

@@ -69,7 +69,7 @@ importers:
         specifier: workspace:*
         version: link:../../platforms/open-3d-win32-x64
 
-  projects/open3d.ts/packages/open-3d-ui:
+  projects/open3d.ts/packages/open-3d-editor-ui:
     dependencies:
       '@vmz/core':
         specifier: 0.3.17
@@ -88,6 +88,8 @@ importers:
       '@vmz/vmz':
         specifier: 0.3.17
         version: 0.3.17(typescript@5.9.3)
+
+  projects/open3d.ts/platforms/open-3d-unknown-wasm32: {}
 
   projects/open3d.ts/platforms/open-3d-win32-x64: {}
 
