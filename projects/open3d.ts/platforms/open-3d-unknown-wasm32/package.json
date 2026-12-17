@@ -1,10 +1,16 @@
 {
-    "name": "@wae/open-3d-win32-x64",
+    "name": "@wae/open-3d-unknown-wasm32",
     "version": "0.0.1",
-    "description": "Open3D native addon for Windows x64",
+    "description": "Open3D WebAssembly bindings for browsers and wasm32 hosts",
+    "type": "module",
     "license": "Apache-2.0",
-    "os": ["win32"],
-    "cpu": ["x64"],
-    "main": "./open-3d.win32-x64.node",
-    "files": ["open-3d.win32-x64.node", "README.md", "License.md"]
+    "main": "./index.js",
+    "types": "./lib/open3d_wasm.d.ts",
+    "cpu": ["wasm32"],
+    "files": ["index.js", "lib", "readme.md", "License.md"],
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/muse-gpt/Open3D.git",
+        "directory": "projects/open3d.ts/platforms/open-3d-unknown-wasm32"
+    }
 }

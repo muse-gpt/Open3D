@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Open3D wasm smoke</title></head>
+<body>
+<pre id="result">running</pre>
+<script type="module">
+import init, * as wasm from "./wasm/open3d_wasm.js";
+const lines = {};
+try {
+    await init(new URL("./wasm/open3d_wasm_bg.wasm", import.meta.url));
+    lines.version = wasm.version();
+    lines.rev = wasm.build().sourceRev;
+    const document = wasm.docNew();
+    const applied = wasm.docApply(document, JSON.stringify([
+        { kind: "add-boxy", name: "crate", size: [100, 100, 100] },
+        { kind: "place", name: "crate", definition: 0 },
+        { kind: "add-material", name: "brass", color: "#c8a24a" },
+    ]));
+    lines.revision = applied.revision;
+    const documentText = JSON.stringify(applied.document);
+    lines.docLen = documentText.length;
+    const summary = wasm.docSummary(documentText);
+    lines.objects = summary.counts.objects;
+    lines.materials = summary.counts.materials;
+    const image = wasm.docRender(documentText, JSON.stringify({
+        camera: { eye: [0, 0, 500], target: [0, 0, 0], projection: { kind: "orthographic", verticalSize: 300 } },
+        width: 64,
+        height: 64,
+        passes: ["clay", "toon"],
+    }));
+    lines.covered = image.coveredPixels;
+    lines.passes = Object.keys(image.images).sort();
+    lines.png = image.images.clay.slice(0, 12);
+    const glb = wasm.docExportGlb(documentText, JSON.stringify({ generator: "open3d-wasm-smoke" }));
+    lines.glbBytes = JSON.parse(glb).bytes;
+    lines.ok = true;
+}
+catch (error) {
+    lines.error = String(error && error.stack ? error.stack : error);
+}
+document.getElementById("result").textContent = JSON.stringify(lines);
+</script>
+</body>
+</html>
