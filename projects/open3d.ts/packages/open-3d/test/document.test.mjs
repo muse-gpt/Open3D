@@ -1282,6 +1282,66 @@ test('a check reports rest reconstruction, strain, hinge limits and anchor slide
     assert.throws(() => rigged.check({ anchors: [{ name: 'x', object: 'ghost', vertex: 0 }] }), /missing placement/);
 });
 
+test('an instance material override repaints only that placement in views and GLB', () => {
+    const placed = crate().edit([
+        { kind: 'place', name: 'crate-b', definition: 0, transform: { translation: [300, 0, 0] } },
+        { kind: 'add-material', name: 'ember', color: '#ff0000' },
+    ]).document;
+    const { document: overridden, results } = placed.edit([{ kind: 'override-material', object: 1, slot: 0, material: 1 }]);
+    assert.deepEqual(results[0], { object: 1, slot: 0, material: 1 });
+    assert.deepEqual(overridden.summary().objects[0].materialOverrides, []);
+    assert.deepEqual(overridden.summary().objects[1].materialOverrides, [{ slot: 0, material: 1 }]);
+    const camera = { eye: [150, 0, 5000], target: [150, 0, 0], projection: { kind: 'orthographic', verticalSize: 200 } };
+    const rendered = overridden.render({ camera, width: 128, height: 64, passes: ['material', 'objectId'] });
+    const png = decodePng(rendered.png('material'));
+    const left = png.pixel(16, 32);
+    const right = png.pixel(112, 32);
+    assert.ok(Math.abs(left[0] - left[1]) < 20 && Math.abs(left[1] - left[2]) < 20, `the first crate stays neutral grey: ${left}`);
+    assert.ok(right[0] > right[1] + 40 && right[0] > right[2] + 40, `the second crate takes the ember override: ${right}`);
+    // Picking still names the original placement ids.
+    const ids = decodePng(rendered.png('objectId'));
+    assert.deepEqual(ids.pixel(16, 32).slice(0, 3), objectIdColor(0));
+    assert.deepEqual(ids.pixel(112, 32).slice(0, 3), objectIdColor(1));
+    // Clearing the override restores the shared grey material.
+    const cleared = overridden.edit([{ kind: 'override-material', object: 1, slot: 0 }]);
+    assert.deepEqual(cleared.results[0], { object: 1, slot: 0, material: null });
+    const grey = decodePng(cleared.document.render({ camera, width: 128, height: 64, passes: ['material'] }).png('material'));
+    const restored = grey.pixel(112, 32);
+    assert.ok(Math.abs(restored[0] - restored[1]) < 20 && Math.abs(restored[1] - restored[2]) < 20, `the override is cleared: ${restored}`);
+    assert.throws(() => placed.edit([{ kind: 'override-material', object: 1, slot: 0, material: 9 }]), /material slot 9 does not exist/);
+    assert.throws(() => placed.edit([{ kind: 'override-material', object: 7, slot: 0, material: 1 }]), /object 7 does not exist/);
+    // Save and reload keep the per-placement override.
+    const reopened = ModelDocument.open(overridden.text);
+    assert.deepEqual(reopened.summary().objects[1].materialOverrides, [{ slot: 0, material: 1 }]);
+    const reloaded = decodePng(reopened.render({ camera, width: 128, height: 64, passes: ['material'] }).png('material')).pixel(112, 32);
+    assert.ok(reloaded[0] > reloaded[1] + 40, 'the reopened render keeps the override');
+    // The GLB writes a material variant mesh for the overridden placement.
+    const glb = overridden.exportGlb();
+    const json = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString('utf8'));
+    assert.equal(json.meshes.length, 2, 'one mesh variant per distinct material set');
+    const nodes = json.nodes.filter((node) => node.mesh !== undefined);
+    assert.notEqual(nodes[0].mesh, nodes[1].mesh);
+    assert.equal(json.meshes[nodes[0].mesh].primitives[0].material, 0);
+    assert.equal(json.meshes[nodes[1].mesh].primitives[0].material, 1);
+    // A pose render keeps the override through the evaluated view.
+    const posed = overridden.render({
+        camera, width: 128, height: 64, passes: ['material', 'objectId'],
+        pose: {
+            joints: [{ name: 'root', head: [0, 0, 0], tail: [0, 100, 0], up: [0, 0, 1] }],
+            rotations: [{ joint: 'root', axis: [0, 0, 1], degrees: 20 }],
+        },
+    });
+    const posedPng = decodePng(posed.png('material'));
+    const colored = [];
+    for (let y = 0; y < posedPng.height; y += 1) {
+        for (let x = 0; x < posedPng.width; x += 1) {
+            const pixel = posedPng.pixel(x, y);
+            if (pixel[0] > pixel[1] + 40) colored.push(pixel);
+        }
+    }
+    assert.ok(colored.length > 20, 'the rotated ember crate is painted in the pose render');
+});
+
 test('assign-material fills a face selection and reports the faces', () => {
     const document = crate();
     const { document: withSlot } = document.edit([{ kind: 'add-material', name: 'brass', color: '#cc9933' }]);

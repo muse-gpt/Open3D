@@ -87,6 +87,11 @@ pub fn summary(document: &str) -> Result<String, Error> {
             "name": object.name,
             "definition": object.definition.0,
             "visible": object.visible,
+            "materialOverrides": object
+                .material_overrides
+                .iter()
+                .map(|(slot, material)| json!({ "slot": slot, "material": material }))
+                .collect::<Vec<_>>(),
             "worldBounds": document.evaluated_object_bounds(object.id)?,
         }));
     }
@@ -212,7 +217,25 @@ pub fn render(document: &str, request: &str) -> Result<String, Error> {
         (Some(_), Some(_)) => return Err(Error::invalid_input("a render takes a pose or a clip, not both")),
         (Some(pose), None) => Some(pose_document(&document, pose)?),
         (None, Some(clip)) => Some(clip_document(&document, clip)?),
-        (None, None) => None,
+        (None, None) => {
+            // A per-placement material override lives on the placement, so a
+            // rest render bakes it through the evaluated view just like a posed
+            // one does.
+            if document.objects().iter().any(|object| !object.material_overrides.is_empty()) {
+                let skeleton = document.skeleton().cloned();
+                let pose = skeleton.as_ref().map_or_else(media_rig::Pose::default, media_rig::Pose::rest);
+                let state = media_mesh::EvaluatedState {
+                    skeleton,
+                    pose,
+                    object_offsets: BTreeMap::new(),
+                    morph_weights: BTreeMap::new(),
+                };
+                Some(document.evaluated_view(&state)?)
+            }
+            else {
+                None
+            }
+        }
     };
     let subject = posed.as_ref().unwrap_or(&document);
     let review = media_viewport::review(subject, &request.camera, request.width, request.height, &request.options)?;
@@ -751,6 +774,12 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             document.remove_clip(&command.name)?;
             Ok(json!({ "removed": command.name, "clips": document.clips().len() }))
         }
+        "override-material" => {
+            let command: OverrideMaterial = decode(command)?;
+            let id = ObjectId(command.object);
+            let material = document.set_material_override(id, command.slot, command.material)?;
+            Ok(json!({ "object": id.0, "slot": command.slot, "material": material }))
+        }
         "assign-material" => {
             let command: AssignMaterial = decode(command)?;
             let id = DefinitionId(command.definition);
@@ -911,6 +940,7 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "clip-add" => &["kind", "clip"],
         "clip-remove" => &["kind", "name"],
         "assign-material" => &["kind", "definition", "point", "by", "slot", "tolerance"],
+        "override-material" => &["kind", "object", "slot", "material"],
         "select-faces" => &["kind", "definition", "by"],
         "group-faces" => &["kind", "definition", "name", "by"],
         "ungroup-faces" => &["kind", "definition", "name"],
@@ -1421,6 +1451,16 @@ struct AssignMaterial {
     slot: u16,
     #[serde(default)]
     tolerance: Option<f32>,
+}
+
+/// One per-placement material override; `material: null` clears it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OverrideMaterial {
+    object: u32,
+    slot: u16,
+    #[serde(default)]
+    material: Option<u16>,
 }
 
 #[derive(Deserialize)]

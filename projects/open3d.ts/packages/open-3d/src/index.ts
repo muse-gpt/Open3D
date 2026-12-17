@@ -45,6 +45,7 @@ export type {
     FaceSelection,
     GlbOptions,
     LimitCheck,
+    MaterialOverrideResult,
     MaterialResult,
     MeshDiagnosis,
     MeshPreview,
