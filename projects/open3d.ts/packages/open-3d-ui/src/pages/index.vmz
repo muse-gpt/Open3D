@@ -29,7 +29,7 @@
         </div>
 
         <div class="banner" v-if="!bridgeReady">
-            原生桥不可用。这个页面只在 <code>open-3d gui &lt;project.json&gt;</code> 打开的 WAE WebView 中工作；浏览器里不会加载假项目或假画面。
+            原生桥不可用。这个页面只在 <code>open-3d editor &lt;project.json&gt;</code> 打开的 WAE WebView 中工作；浏览器里不会加载假项目或假画面。
         </div>
         <div class="banner bad" v-if="error" data-testid="error">{{ error }}</div>
 
@@ -946,6 +946,7 @@ export default class WorkbenchPage {
     weightJoint = 0;
     _playTimer = null;
     lastCamera = null;
+    customCamera = null;
     renderW = 1080;
     renderH = 760;
     nextId = 1;
@@ -1116,6 +1117,12 @@ export default class WorkbenchPage {
         this.projectPath = data.projectPath || "";
         if (this.projectPath) this.filePath = this.projectPath;
         this.session = { revision: this.revision, sessionId: this.sessionId, build: data.build || {}, capabilities: data.capabilities || {} };
+        const initial = data.initial;
+        if (initial && initial.clip && typeof initial.clip.name === "string") {
+            this.clipName = initial.clip.name;
+            this.frame = Math.max(0, Number(initial.frame === undefined ? initial.clip.frame : initial.frame) || 0);
+        }
+        if (initial && initial.camera) this.customCamera = initial.camera;
         this.applyScene(data.summary, data.details, data.joints || []);
         const build = data.build || {};
         this.buildInfo = `build ${build.version || "?"} · ${build.sourceRev || "?"}${build.dirty ? "*" : ""} · ${build.profile || "?"}`;
@@ -1172,7 +1179,7 @@ export default class WorkbenchPage {
         else {
             this.continueAfterSave = null;
             this.saveInfo = "";
-            this.error = "save_failed: 当前会话没有工程路径，请用 open-3d gui <project.json> 打开工程后再保存";
+            this.error = "save_failed: 当前会话没有工程路径，请用 open-3d editor <project.json> 打开工程后再保存";
         }
     }
 
@@ -1577,6 +1584,7 @@ export default class WorkbenchPage {
         const id = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset.view : "";
         if (!id) return;
         this.viewId = id;
+        this.customCamera = null;
         this.requestRender();
     }
 
@@ -1594,6 +1602,9 @@ export default class WorkbenchPage {
     }
 
     sceneCamera() {
+        if (this.customCamera) {
+            return { center: [0, 0, 0], extent: 200, camera: this.customCamera };
+        }
         const bounds = this.summary.worldBounds;
         let center = [0, 0, 0];
         let extent = 200;

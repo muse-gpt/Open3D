@@ -39,10 +39,16 @@ export default {
                 to: 'projects/open3d.ts/packages/open-3d/dist/gui',
                 clean: true,
             },
+            {
+                from: 'projects/open3d.ts/packages/open-3d-viewer-ui/dist/static',
+                to: 'projects/open3d.ts/packages/open-3d/dist/gui-viewer',
+                clean: true,
+            },
         ],
         outputs: [
             'projects/open3d.ts/packages/open-3d/dist/cli.js',
             'projects/open3d.ts/packages/open-3d/dist/gui/index.html',
+            'projects/open3d.ts/packages/open-3d/dist/gui-viewer/index.html',
         ],
     },
     window: { mode: 'single', secondLaunch: 'reject' },

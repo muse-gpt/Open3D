@@ -15,14 +15,28 @@ import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions
 import { native } from './native.js';
 import { Project } from './project.js';
 
+/** Which desktop entry the host starts: the read-only viewer or the editor. */
+export type WorkbenchMode = 'editor' | 'viewer';
+
+/** Camera and clip carried from the viewer when it hands a file to the editor. */
+export interface WorkbenchInitialView {
+    readonly camera?: unknown;
+    readonly clip?: unknown;
+    readonly frame?: number;
+}
+
 /** What the workbench opens on: a project, document, saved text or file path. */
 export interface WorkbenchOpenOptions {
     readonly project?: Project | ModelDocument | string;
     /** File the session was opened from; `project.save` writes back here. */
     readonly projectPath?: string;
     readonly title?: string;
-    /** Explicit staged static UI directory; defaults to env then `dist/gui`. */
+    /** Explicit staged static UI directory; defaults to env then the shipped mode directory. */
     readonly contentDir?: string;
+    /** `viewer` refuses every write; defaults to `editor`. */
+    readonly mode?: WorkbenchMode;
+    /** A view carried over from the viewer, reported once in `session.open`. */
+    readonly initial?: WorkbenchInitialView;
 }
 
 /** The native host's answer to one open request. */
@@ -36,14 +50,9 @@ export interface WorkbenchOpenResult {
 export interface WorkbenchSessionOptions {
     readonly sessionId?: string;
     readonly projectPath?: string;
-}
-
-interface WorkbenchReply {
-    readonly type: 'reply';
-    readonly id: unknown;
-    readonly ok: boolean;
-    readonly data?: unknown;
-    readonly error?: { readonly code: string; readonly message: string };
+    /** `viewer` refuses every write; defaults to `editor`. */
+    readonly mode?: WorkbenchMode;
+    readonly initial?: WorkbenchInitialView;
 }
 
 const RENDER_KEYS = [
@@ -64,13 +73,14 @@ const RENDER_KEYS = [
 ] as const;
 
 /**
- * Locates the staged VMZ workbench build.
+ * Locates the staged VMZ build for one desktop entry.
  *
- * Explicit argument wins over `OPEN3D_GUI`, then the `dist/gui` shipped next to
- * this module. A missing build is reported with the path tried, never replaced
- * by a development server or an empty page.
+ * Explicit argument wins over `OPEN3D_GUI` / `OPEN3D_VIEWER_GUI`, then the
+ * `dist/gui` (editor) or `dist/gui-viewer` (viewer) shipped next to this module.
+ * A missing build is reported with the path tried, never replaced by a
+ * development server or an empty page.
  */
-export function workbenchContentDir(explicit?: string): string {
+export function workbenchContentDir(explicit?: string, mode: WorkbenchMode = 'editor'): string {
     const require = (directory: string, source: string): string => {
         const resolved = resolve(directory);
         if (!existsSync(join(resolved, 'index.html'))) {
@@ -79,10 +89,10 @@ export function workbenchContentDir(explicit?: string): string {
         return resolved;
     };
     if (explicit !== undefined) return require(explicit, 'the explicit contentDir');
-    const configured = process.env.OPEN3D_GUI;
-    if (configured) return require(configured, 'OPEN3D_GUI');
+    const configured = mode === 'viewer' ? process.env.OPEN3D_VIEWER_GUI : process.env.OPEN3D_GUI;
+    if (configured) return require(configured, mode === 'viewer' ? 'OPEN3D_VIEWER_GUI' : 'OPEN3D_GUI');
     const here = dirname(fileURLToPath(import.meta.url));
-    return require(resolve(here, 'gui'), 'the shipped workbench UI');
+    return require(resolve(here, mode === 'viewer' ? 'gui-viewer' : 'gui'), `the shipped ${mode} UI`);
 }
 
 /** Splits an SDK error message like `invalid_input: ...` into code and text. */
@@ -129,6 +139,8 @@ function renderAnswer(image: RenderImage): { width: number; height: number; cove
 export class WorkbenchSession {
     private currentProject: Project;
     readonly sessionId: string;
+    readonly mode: WorkbenchMode;
+    private readonly initial: WorkbenchInitialView | undefined;
     private projectPath: string | undefined;
     private savedText: string;
     private diskText: string | null;
@@ -136,6 +148,8 @@ export class WorkbenchSession {
     constructor(project: Project, options: WorkbenchSessionOptions = {}) {
         this.currentProject = project;
         this.sessionId = options.sessionId ?? `workbench-${process.pid}-${Date.now()}`;
+        this.mode = options.mode ?? 'editor';
+        this.initial = options.initial;
         this.projectPath = options.projectPath === undefined ? undefined : resolve(options.projectPath);
         this.savedText = project.current().text;
         this.diskText = null;
@@ -147,6 +161,11 @@ export class WorkbenchSession {
     /** The single live Project behind the window; opening another file replaces it. */
     get project(): Project {
         return this.currentProject;
+    }
+
+    /** The file the live project came from, if it has one. */
+    get openedPath(): string | undefined {
+        return this.projectPath;
     }
 
     get revision(): number {
@@ -249,9 +268,11 @@ export class WorkbenchSession {
     }
 
     private sessionInfo(): Record<string, unknown> {
+        const readOnly = this.mode === 'viewer';
         return {
             protocol: 'open-3d.gui/v0',
             sessionId: this.sessionId,
+            mode: this.mode,
             revision: this.project.revision,
             dirty: this.dirty,
             canUndo: this.canUndo,
@@ -259,11 +280,14 @@ export class WorkbenchSession {
             projectPath: this.projectPath ?? null,
             build: native.build(),
             capabilities: {
-                readOnly: false,
+                readOnly,
                 passes: ['clay', 'wire', 'normals', 'depth', 'objectId', 'material', 'bones', 'weights'],
-                formats: ['obj', 'glb'],
-                editing: ['transform', 'modifiers', 'materials', 'visibility', 'undo-redo', 'save', 'export', 'open', 'reload'],
+                formats: readOnly ? [] : ['obj', 'glb'],
+                editing: readOnly
+                    ? []
+                    : ['transform', 'modifiers', 'materials', 'visibility', 'undo-redo', 'save', 'export', 'open', 'reload'],
             },
+            ...(this.initial === undefined ? {} : { initial: this.initial }),
             summary: this.project.current().summary(),
             details: this.details(),
             joints: this.joints(),
@@ -279,6 +303,18 @@ export class WorkbenchSession {
     }
 
     private dispatch(kind: string, request: Record<string, unknown>): unknown {
+        const writes = ['edit.commit', 'edit.undo', 'edit.redo', 'project.save', 'export.start'];
+        if (this.mode === 'viewer' && writes.includes(kind)) {
+            throw new Error(`read_only: the viewer refuses \`${kind}\`; open the file in \`open-3d editor\` to change it`);
+        }
+        if (kind === 'shell.openEditor') {
+            if (this.mode !== 'viewer') throw new Error('invalid_input: only the viewer hands a file to the editor');
+            const initial: WorkbenchInitialView = {};
+            if (request.camera !== undefined) (initial as { camera?: unknown }).camera = request.camera;
+            if (request.clip !== undefined) (initial as { clip?: unknown }).clip = request.clip;
+            if (typeof request.frame === 'number') (initial as { frame?: number }).frame = request.frame;
+            return { sessionId: this.sessionId, toEditor: true, initial };
+        }
         switch (kind) {
             case 'session.open':
             case 'session.info':
@@ -478,7 +514,8 @@ let active: { session: WorkbenchSession; canvas: { width: number; height: number
  * current window and session untouched.
  */
 export function openWorkbench(options: WorkbenchOpenOptions = {}): WorkbenchOpenResult {
-    const contentDir = workbenchContentDir(options.contentDir);
+    const mode = options.mode ?? 'editor';
+    const contentDir = workbenchContentDir(options.contentDir, mode);
     let project: Project;
     let projectPath = options.projectPath;
     if (options.project instanceof Project) {
@@ -501,12 +538,17 @@ export function openWorkbench(options: WorkbenchOpenOptions = {}): WorkbenchOpen
     const serial = ((globalThis as { __open3dWorkbenchSerial?: number }).__open3dWorkbenchSerial ?? 0) + 1;
     (globalThis as { __open3dWorkbenchSerial?: number }).__open3dWorkbenchSerial = serial;
     const sessionId = `workbench-${process.pid}-${serial}`;
-    const projectSession = new WorkbenchSession(project, { sessionId, ...(projectPath !== undefined ? { projectPath } : {}) });
-    const title = options.title ?? 'Open3D Workbench';
+    const projectSession = new WorkbenchSession(project, {
+        sessionId,
+        mode,
+        ...(projectPath !== undefined ? { projectPath } : {}),
+        ...(options.initial !== undefined ? { initial: options.initial } : {}),
+    });
+    const title = options.title ?? (mode === 'viewer' ? 'Open3D Viewer' : 'Open3D Editor');
     const raw = native.openGui(JSON.stringify({ contentDir, title, sessionId, revision: project.revision }));
     const result = JSON.parse(raw) as WorkbenchOpenResult;
     if (result.opened) {
-        active = { session: projectSession, canvas: { width: 1080, height: 760 } };
+        active = { session: projectSession, canvas: { width: mode === 'viewer' ? 1280 : 1080, height: 760 } };
     }
     return result;
 }
@@ -533,9 +575,27 @@ export function pumpWorkbenchEvents(): boolean {
         return native.isGuiOpen();
     }
     const session = active.session;
+    let handoff: { project: Project; projectPath?: string; initial?: WorkbenchInitialView } | null = null;
     for (const request of JSON.parse(requests) as Record<string, unknown>[]) {
-        const reply: WorkbenchReply = session.handle(request) as unknown as WorkbenchReply;
+        const reply = session.handle(request);
         native.guiReply(JSON.stringify(reply));
+        const answer = reply as { ok?: unknown; data?: { toEditor?: unknown; initial?: WorkbenchInitialView } };
+        if (answer.ok === true && answer.data?.toEditor === true) {
+            handoff = {
+                project: session.project,
+                ...(session.openedPath === undefined ? {} : { projectPath: session.openedPath }),
+                ...(answer.data.initial === undefined ? {} : { initial: answer.data.initial }),
+            };
+        }
+    }
+    if (handoff !== null) {
+        closeWorkbench();
+        try {
+            openWorkbench({ ...handoff, mode: 'editor' });
+        }
+        catch (error) {
+            console.error(`open-3d: could not open the editor (${error instanceof Error ? error.message : String(error)})`);
+        }
     }
     return native.isGuiOpen();
 }

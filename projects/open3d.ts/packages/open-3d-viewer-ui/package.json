@@ -1,0 +1,21 @@
+{
+    "name": "@wae/open-3d-viewer-ui",
+    "version": "0.0.1",
+    "private": true,
+    "type": "module",
+    "description": "Open3D read-only viewer: a compact VMZ page opened by the native WebView host",
+    "scripts": {
+        "check": "vmz check .",
+        "build": "vmz build . --profile static",
+        "stage": "node --experimental-strip-types scripts/stage-gui.ts",
+        "serve": "vmz serve . --profile static"
+    },
+    "dependencies": {
+        "@vmz/core": "0.3.17"
+    },
+    "devDependencies": {
+        "@vmz/vmz": "0.3.17"
+    },
+    "license": "Apache-2.0",
+    "repository": "https://github.com/muse-gpt/Open3D"
+}

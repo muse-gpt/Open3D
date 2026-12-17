@@ -4,9 +4,11 @@
  * keeps save/export atomic so a refused request never dirties the project.
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { Project, WorkbenchSession } from '../dist/index.js';
@@ -378,4 +380,50 @@ test('save writes atomically, detects external disk changes and exports derived 
     finally {
         rmSync(directory, { recursive: true, force: true });
     }
+});
+
+test('the viewer session refuses writes and hands its view to the editor', () => {
+    const project = hingeProject();
+    const session = new WorkbenchSession(project, { sessionId: 'viewer-1', mode: 'viewer' });
+    const info = ask(session, { type: 'session.open' });
+    assert.equal(info.ok, true);
+    assert.equal(info.data.mode, 'viewer');
+    assert.equal(info.data.capabilities.readOnly, true);
+    assert.deepEqual(info.data.capabilities.editing, []);
+    assert.deepEqual(info.data.capabilities.formats, []);
+
+    const revision = project.revision;
+    for (const type of ['edit.commit', 'edit.undo', 'edit.redo', 'project.save', 'export.start']) {
+        const refused = ask(session, { type, baseRevision: revision, commands: [] });
+        assert.equal(refused.ok, false, type + ' is refused in the viewer');
+        assert.equal(refused.error.code, 'read_only');
+    }
+    assert.equal(project.revision, revision, 'refused writes leave the revision alone');
+
+    const camera = { eye: [600, 300, 600], target: [60, 30, 60], projection: { kind: 'orthographic', verticalSize: 520 } };
+    const rendered = ask(session, { type: 'view.render', baseRevision: revision, camera, width: 96, height: 96, passes: ['clay'] });
+    assert.equal(rendered.ok, true, 'the viewer still renders');
+    assert.ok(rendered.data.frame.coveredPixels > 0);
+
+    const picked = ask(session, { type: 'view.pick', baseRevision: revision, camera, width: 96, height: 96, x: 48, y: 48 });
+    assert.equal(picked.ok, true, 'the viewer still picks');
+
+    const handoff = ask(session, { type: 'shell.openEditor', camera, clip: { name: 'wave', frame: 6 }, frame: 6 });
+    assert.equal(handoff.ok, true);
+    assert.equal(handoff.data.toEditor, true);
+    assert.deepEqual(handoff.data.initial.camera, camera);
+    assert.deepEqual(handoff.data.initial.clip, { name: 'wave', frame: 6 });
+    assert.equal(handoff.data.initial.frame, 6);
+});
+
+test('the removed gui command exits before opening a window', () => {
+    const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+    const answer = spawnSync(process.execPath, [cli, 'gui'], { encoding: 'utf8' });
+    assert.equal(answer.status, 2);
+    assert.match(answer.stderr, /gui.*removed/);
+    assert.equal(answer.stdout, '');
+    const usage = spawnSync(process.execPath, [cli], { encoding: 'utf8' });
+    assert.equal(usage.status, 2);
+    assert.match(usage.stderr, /open-3d viewer/);
+    assert.match(usage.stderr, /open-3d editor/);
 });

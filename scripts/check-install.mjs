@@ -25,7 +25,10 @@ import { join } from 'node:path';
 import { Project, WorkbenchSession, isWorkbenchOpen, native, workbenchContentDir } from '@wae/open-3d';
 
 const guiDir = workbenchContentDir();
-assert.ok(existsSync(join(guiDir, 'index.html')), 'the installed package ships its staged workbench UI');
+assert.ok(existsSync(join(guiDir, 'index.html')), 'the installed package ships its staged editor UI');
+const viewerDir = workbenchContentDir(undefined, 'viewer');
+assert.ok(existsSync(join(viewerDir, 'index.html')), 'the installed package ships its staged viewer UI');
+assert.notEqual(guiDir, viewerDir, 'the two desktop entries keep separate pages');
 assert.throws(() => workbenchContentDir('Z:/missing-open3d-ui'), /gui_missing/, 'a missing UI directory is refused');
 
 const build = native.build();
@@ -59,6 +62,17 @@ assert.equal(json.asset.generator, 'open-3d-install-probe', 'the generator survi
 
 const reopened = Project.open(project.current().text);
 assert.equal(reopened.revision, revision, 'a saved document reopens at its revision');
+
+const reader = new WorkbenchSession(reopened, { sessionId: 'probe-viewer', mode: 'viewer' });
+const opened = reader.handle({ type: 'session.open', id: 1 });
+assert.equal(opened.ok, true, 'the viewer opens the same project');
+assert.equal(opened.data.mode, 'viewer', 'the viewer reports its mode');
+assert.equal(opened.data.capabilities.readOnly, true, 'the viewer is read-only');
+assert.deepEqual(opened.data.capabilities.editing, [], 'the viewer advertises no editing command');
+const refused = reader.handle({ type: 'edit.commit', id: 2, baseRevision: revision, commands: [] });
+assert.equal(refused.ok, false, 'the viewer refuses a write');
+assert.equal(refused.error.code, 'read_only', 'the refusal names the read-only boundary');
+assert.equal(reopened.revision, revision, 'a refused viewer write leaves the revision alone');
 reopened.close();
 assert.equal(isWorkbenchOpen(), false, 'headless SDK use opens no workbench window');
 
@@ -218,6 +232,9 @@ try {
     }
     if (!existsSync(join(workspace, 'node_modules/@wae/open-3d/dist/gui/index.html'))) {
         throw new Error('the installed @wae/open-3d package is missing dist/gui/index.html');
+    }
+    if (!existsSync(join(workspace, 'node_modules/@wae/open-3d/dist/gui-viewer/index.html'))) {
+        throw new Error('the installed @wae/open-3d package is missing dist/gui-viewer/index.html');
     }
 
     // The probe imports the installed package, so a path override would hide a
