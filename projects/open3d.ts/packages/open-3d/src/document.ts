@@ -503,6 +503,116 @@ export interface Evaluation {
     readonly objects: readonly EvaluatedObject[];
 }
 
+/** A landmark vertex tracked by a health check, named by placement and vertex id. */
+export interface AnchorSpec {
+    readonly name: string;
+    /** Placement name, unique inside the document. */
+    readonly object: string;
+    /** Live vertex id inside the placement's definition. */
+    readonly vertex: number;
+}
+
+/** What to check: a declared pose, a stored clip at a project frame, or rest. */
+export interface CheckRequest {
+    readonly pose?: RenderPose;
+    readonly clip?: { readonly name: string; readonly frame: number };
+    readonly anchors?: readonly AnchorSpec[];
+    /** Allowed rest-pose binding drift in millimetres; defaults to 0.01. */
+    readonly restToleranceMm?: number;
+}
+
+/** One check finding; only `error` findings make a report fail. */
+export interface CheckFinding {
+    readonly code: string;
+    readonly severity: 'error' | 'warning';
+    readonly message: string;
+}
+
+/** Topology measurement of one definition cage. */
+export interface TopologyCheck {
+    readonly definition: number;
+    readonly name: string;
+    readonly closed: boolean;
+    readonly boundaryEdges: number;
+    readonly nonManifoldEdges: number;
+    readonly degenerateFaces: number;
+    readonly duplicateVertices: number;
+    readonly danglingFaces: number;
+    readonly surfaceArea: number;
+    readonly signedVolume: number;
+}
+
+/** Weight statistics over every binding. */
+export interface WeightsCheck {
+    readonly skinnedDefinitions: number;
+    readonly boundVertices: number;
+    readonly maxSumError: number;
+    readonly maxInfluences: number;
+    readonly valid: boolean;
+}
+
+/** One shape key's coverage and validity. */
+export interface MorphCheck {
+    readonly definition: number;
+    readonly name: string;
+    readonly weight: number;
+    readonly movedVertices: number;
+    readonly valid: boolean;
+}
+
+/** Rest-pose binding restoration error in world millimetres. */
+export interface RestCheck {
+    readonly toleranceMm: number;
+    readonly objects: number;
+    readonly maxErrorMm: number;
+    readonly maxErrorObject: string;
+    readonly maxErrorVertex: number;
+}
+
+/** One joint outside its hinge range. */
+export interface LimitCheck {
+    readonly joint: string;
+    readonly degrees: number;
+    readonly low: number;
+    readonly high: number;
+}
+
+/** Edge strain, face flips and collapsed faces in world millimetres. */
+export interface StrainCheck {
+    readonly objects: number;
+    readonly maxStretch: number;
+    readonly minStretch: number;
+    readonly maxStretchObject: string;
+    readonly maxStretchEdge: readonly [number, number];
+    readonly minAreaMm2: number;
+    readonly flippedFaces: number;
+    readonly degenerateFaces: number;
+}
+
+/** One tracked anchor before and after the evaluated pose. */
+export interface AnchorCheck {
+    readonly name: string;
+    readonly object: string;
+    readonly vertex: number;
+    readonly restMm: Vec3;
+    readonly posedMm: Vec3;
+    readonly displacementMm: number;
+}
+
+/** The health report of one revision at rest and at one instant. */
+export interface CheckReport {
+    readonly revision: number;
+    readonly ok: boolean;
+    readonly topology: readonly TopologyCheck[];
+    readonly weights: WeightsCheck;
+    readonly morphs: readonly MorphCheck[];
+    readonly rest: RestCheck;
+    readonly limits: readonly LimitCheck[];
+    readonly strain: StrainCheck;
+    readonly anchors: readonly AnchorCheck[];
+    readonly findings: readonly CheckFinding[];
+}
+
 /** The images one render produced; each pass is a PNG the host writes itself. */
 export class RenderImage {
     readonly width: number;
@@ -828,6 +938,15 @@ export class ModelDocument {
      */
     evaluate(options: EvaluateRequest = {}): Evaluation {
         return JSON.parse(native.docEvaluate(this.text, JSON.stringify(options))) as Evaluation;
+    }
+
+    /**
+     * Checks this revision at rest and at one instant: topology, weights,
+     * shape keys, rest binding restoration, hinge limits, edge strain, face
+     * flips and tracked anchor displacement.
+     */
+    check(options: CheckRequest = {}): CheckReport {
+        return JSON.parse(native.docCheck(this.text, JSON.stringify(options))) as CheckReport;
     }
 }
 

@@ -158,6 +158,15 @@ fn doc_evaluate(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
+/// Checks the document at rest and at one instant; answers the health report.
+#[function(js_name = "docCheck")]
+fn doc_check(ctx: CallContext) -> Result<JsValue> {
+    let document = ctx.arg(0)?.as_string()?;
+    let request = optional_argument(&ctx, 1)?;
+    let text = doc::check(&document, &request).map_err(native_error)?;
+    ctx.env().string(&text)
+}
+
 /// Renders the document through one camera and answers the passes as base64 PNG.
 ///
 /// The request carries the camera, the frame size and the passes to produce.
@@ -274,6 +283,7 @@ register_module![
     doc_vertices,
     doc_export_obj,
     doc_evaluate,
+    doc_check,
     doc_render,
     rig_pose,
     rig_deform,

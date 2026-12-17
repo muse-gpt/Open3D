@@ -5,7 +5,7 @@
 //! same one the Node surface forwards, so a green run here means the emitted
 //! addon performs the same edit, not a parallel implementation of it.
 
-use open3d_napi::doc::{apply, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary};
+use open3d_napi::doc::{apply, check, diagnose, evaluate, export_glb, export_obj, new_document, render, stamp, summary};
 use serde_json::Value;
 
 /// Runs a batch and returns the new document text plus the per-command results.
@@ -477,6 +477,41 @@ fn a_posed_view_keeps_material_slots_textures_and_object_ids() {
     assert!(picture.object_ids.iter().any(|id| *id == 1), "picked pixels name the original object id");
     assert!(picture.object_ids.iter().all(|id| *id != 0), "the crate turned and slid out of this tight frame");
     assert!(picture.materials.iter().any(|slot| *slot == 1), "drawn pixels keep the original material slot");
+}
+
+#[test]
+fn a_health_check_reports_rest_error_strain_and_anchor_slide() {
+    let document = staged_document();
+    let rest: Value = serde_json::from_str(
+        &check(&document, r#"{"anchors":[{"name":"corner","object":"part","vertex":0}]}"#).expect("a rest check"),
+    )
+    .expect("json");
+    assert_eq!(rest["ok"].as_bool(), Some(true), "rest findings: {:?}", rest["findings"]);
+    assert!(near(&rest["rest"]["maxErrorMm"], 0.0, 1e-3), "rest restores the placed cage: {}", rest["rest"]);
+    assert_eq!(rest["rest"]["objects"].as_u64(), Some(2));
+    assert_eq!(rest["weights"]["valid"].as_bool(), Some(true));
+    assert_eq!(rest["weights"]["boundVertices"].as_u64(), Some(8));
+    assert_eq!(rest["morphs"].as_array().map(Vec::len), Some(1));
+    assert!(near(&rest["strain"]["maxStretch"], 1.0, 1e-5), "rest has no strain");
+    assert_eq!(rest["strain"]["flippedFaces"].as_u64(), Some(0));
+    assert!(near(&rest["anchors"][0]["displacementMm"], 0.0, 1e-4), "the rest anchor does not move");
+    // Window frame 14 is local frame 4: the root turns 45 degrees, lifts 40 mm
+    // and the shape key opens halfway, so the anchor slides and edges stretch.
+    let posed: Value = serde_json::from_str(
+        &check(
+            &document,
+            r#"{"clip":{"name":"mix","frame":14},"anchors":[{"name":"corner","object":"part","vertex":0}]}"#,
+        )
+        .expect("a posed check"),
+    )
+    .expect("json");
+    assert_eq!(posed["ok"].as_bool(), Some(true), "a 45 degree free joint passes: {:?}", posed["findings"]);
+    assert!(posed["anchors"][0]["displacementMm"].as_f64().expect("slide") > 10.0, "anchor slide: {}", posed["anchors"][0]);
+    assert!(posed["strain"]["maxStretch"].as_f64().expect("stretch") > 1.0, "the morph strains edges: {}", posed["strain"]);
+    assert_eq!(posed["strain"]["degenerateFaces"].as_u64(), Some(0));
+    assert_eq!(posed["revision"].as_u64(), rest["revision"].as_u64());
+    assert!(check(&document, r#"{"anchors":[{"name":"x","object":"ghost","vertex":0}]}"#).is_err());
+    assert!(check(&document, r#"{"clip":{"name":"mix","frame":14},"pose":{"joints":[],"rotations":[]}}"#).is_err());
 }
 
 #[test]
