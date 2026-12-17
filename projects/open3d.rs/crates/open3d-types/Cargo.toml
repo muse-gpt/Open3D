@@ -10,7 +10,6 @@ description = "Open3D base library: authoring protocol, document operations and 
 
 [dependencies]
 geometry = { workspace = true }
-media-gltf = { workspace = true }
 media-mesh = { workspace = true }
 media-skeletal-animation = { workspace = true }
 media-types = { workspace = true }

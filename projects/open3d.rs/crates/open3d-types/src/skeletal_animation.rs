@@ -287,7 +287,7 @@ pub fn ik(request: &str) -> Result<String, Error> {
 /// Keys arrive as axis and angle in the joint's own rest space, which is the same
 /// convention the pose protocol uses; the file wants local quaternions, so the
 /// conversion happens here once and the evaluator stays untouched.
-pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>) -> Result<media_gltf::GlbAnimation, Error> {
+pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>) -> Result<media_mesh::model_exchange::BinaryGltfAnimation, Error> {
     if skeleton.is_none() && !(clip.tracks.is_empty() && clip.translations.is_empty()) {
         return Err(Error::invalid_input("glb: animations need a document skeleton"));
     }
@@ -299,7 +299,7 @@ pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>)
                 .ok_or_else(|| Error::invalid_input(format!("the key at frame {} of `{}` has no axis", key.at, track.joint)))?;
             keys.push(Key { at: key.at, value: rotation, ease: key.ease, curve: key.curve });
         }
-        tracks.push(media_gltf::GlbTrack { joint: track.joint.clone(), keys });
+        tracks.push(media_mesh::model_exchange::BinaryGltfJointRotation { joint: track.joint.clone(), keys });
     }
     let mut translations = Vec::with_capacity(clip.translations.len());
     for track in &clip.translations {
@@ -307,7 +307,7 @@ pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>)
         for key in &track.keys {
             keys.push(Key { at: key.at, value: key.offset, ease: key.ease, curve: key.curve });
         }
-        translations.push(media_gltf::GlbTranslation { joint: track.joint.clone(), keys });
+        translations.push(media_mesh::model_exchange::BinaryGltfJointTranslation { joint: track.joint.clone(), keys });
     }
     let mut objects = Vec::with_capacity(clip.objects.len());
     for track in &clip.objects {
@@ -315,7 +315,7 @@ pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>)
         for key in &track.keys {
             keys.push(Key { at: key.at, value: key.offset, ease: key.ease, curve: key.curve });
         }
-        objects.push(media_gltf::GlbObjectTranslation { object: track.object.clone(), keys });
+        objects.push(media_mesh::model_exchange::BinaryGltfObjectTranslation { object: track.object.clone(), keys });
     }
     let mut morphs = Vec::with_capacity(clip.morphs.len());
     for track in &clip.morphs {
@@ -323,16 +323,16 @@ pub(crate) fn glb_animation(clip: &ClipDeclaration, skeleton: Option<&Skeleton>)
         for key in &track.keys {
             keys.push(Key { at: key.at, value: key.weight, ease: key.ease, curve: key.curve });
         }
-        morphs.push(media_gltf::GlbMorphTrack { definition: track.definition, morph: track.morph.clone(), keys });
+        morphs.push(media_mesh::model_exchange::BinaryGltfMorphWeightTrack { definition: track.definition, morph: track.morph.clone(), keys });
     }
-    Ok(media_gltf::GlbAnimation {
+    Ok(media_mesh::model_exchange::BinaryGltfAnimation {
         name: clip.name.clone(),
-        length: clip.length,
+        length_in_frames: clip.length,
         loop_mode: clip.loop_mode,
-        tracks,
-        translations,
-        objects,
-        morphs,
+        joint_rotations: tracks,
+        joint_translations: translations,
+        object_translations: objects,
+        morph_weights: morphs,
     })
 }
 

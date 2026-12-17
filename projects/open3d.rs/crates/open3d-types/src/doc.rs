@@ -526,8 +526,12 @@ pub fn export_glb(document: &str, request: &str) -> Result<String, Error> {
     for clip in clips {
         animations.push(crate::skeletal_animation::glb_animation(clip, document.skeleton())?);
     }
-    let options = media_gltf::GlbOptions { generator: request.generator, fps: request.fps, animations };
-    let bytes = media_gltf::to_glb(&document, &options)?;
+    let options = media_mesh::model_exchange::BinaryGltfExportOptions {
+        generator: request.generator,
+        frames_per_second: request.fps,
+        animations,
+    };
+    let bytes = media_mesh::model_exchange::write_binary_gltf(&document, &options)?;
     Ok(json!({ "bytes": bytes.len(), "glb": base64(&bytes) }).to_string())
 }
 
