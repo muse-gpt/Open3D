@@ -17,6 +17,7 @@ export const docRender: (a: any, b: any) => [number, number, number];
 export const docStamp: (a: any, b: any) => [number, number, number];
 export const docSummary: (a: any) => [number, number, number];
 export const docVertices: (a: any, b: any) => [number, number, number];
+export const rotationFromAxisAngle: (a: any, b: any) => [number, number, number];
 export const skeletalAnimationDeform: (a: any) => [number, number, number];
 export const skeletalAnimationInverseKinematics: (a: any) => [number, number, number];
 export const skeletalAnimationPose: (a: any) => [number, number, number];

@@ -24,6 +24,16 @@ export interface Trs {
     readonly pivot?: Vec3;
 }
 
+/** Builds a unit quaternion from an axis and a turn in degrees, evaluated natively. */
+export function quaternionFromAxisAngle(axis: Vec3, degrees: number): Quaternion {
+    return native.rotationFromAxisAngle(axis, degrees);
+}
+
+/** Composes two unit quaternions applying `inner` first, evaluated natively. */
+export function composeQuaternions(outer: Quaternion, inner: Quaternion): Quaternion {
+    return native.composeRigid({ outer: { rotation: outer }, inners: [{ rotation: inner }] }).frames[0]!.rotation;
+}
+
 /** An axis-aligned box in the coordinate space it was asked in. */
 export interface Bounds {
     readonly min: Vec3;
@@ -324,6 +334,16 @@ export type Command =
           readonly name: string;
           readonly weight?: number;
           readonly fields: readonly GaussianField[];
+      }
+    | {
+          readonly kind: 'morph-rotate-add';
+          readonly definition: number;
+          readonly name: string;
+          readonly pivot: Vec3;
+          readonly axis: Vec3;
+          readonly degrees: number;
+          readonly weight?: number;
+          readonly mask?: ShapeFieldMask;
       };
 
 /** Commands that answer with the edited definition and its preview. */
@@ -820,6 +840,16 @@ export interface MorphFieldResult {
     readonly preview: MeshPreview;
 }
 
+/** A shape key baked from one rigid turn about a pivot. */
+export interface MorphRotateResult {
+    readonly kind: 'morph-rotate-add';
+    readonly definition: number;
+    readonly index: number;
+    /** Non-zero offsets stored in the key. */
+    readonly offsets: number;
+    readonly preview: MeshPreview;
+}
+
 export type CommandResult =
     | DefinitionResult
     | ObjectResult
@@ -838,7 +868,8 @@ export type CommandResult =
     | ClipResult
     | ClipRemoveResult
     | ShapeFieldResult
-    | MorphFieldResult;
+    | MorphFieldResult
+    | MorphRotateResult;
 
 /** One stored clip after it was added. */
 export interface ClipResult {
@@ -1137,6 +1168,7 @@ export interface CommandResultMap {
     'delete-vertices': DefinitionResult;
     'sculpt-field': ShapeFieldResult;
     'morph-field-add': MorphFieldResult;
+    'morph-rotate-add': MorphRotateResult;
 }
 
 /** The result shape one command kind answers with. */

@@ -203,6 +203,19 @@ export function docVertices(__wae_arg0, __wae_arg1) {
 
 /**
  * @param {any} __wae_arg0
+ * @param {any} __wae_arg1
+ * @returns {any}
+ */
+export function rotationFromAxisAngle(__wae_arg0, __wae_arg1) {
+    const ret = wasm.rotationFromAxisAngle(__wae_arg0, __wae_arg1);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
+ * @param {any} __wae_arg0
  * @returns {any}
  */
 export function skeletalAnimationDeform(__wae_arg0) {

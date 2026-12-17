@@ -332,6 +332,15 @@ enum CommandDto {
     DeleteVertices { definition: u32, vertices: Vec<u32> },
     SculptField { definition: u32, fields: Vec<GaussianFieldDto> },
     MorphFieldAdd { definition: u32, name: String, weight: Option<f32>, fields: Vec<GaussianFieldDto> },
+    MorphRotateAdd {
+        definition: u32,
+        name: String,
+        pivot: [f32; 3],
+        axis: [f32; 3],
+        degrees: f32,
+        weight: Option<f32>,
+        mask: Option<FieldMaskDto>,
+    },
 }
 
 fn axis_into_core(name: &str) -> Result<Axis> {
@@ -378,16 +387,20 @@ fn symmetry_into_core(name: Option<String>) -> Result<Symmetry> {
     }
 }
 
+fn field_mask_into_core(mask: FieldMaskDto) -> FieldMask {
+    match mask {
+        FieldMaskDto::All => FieldMask::All,
+        FieldMaskDto::Ids { ids } => FieldMask::Vertices { vertices: ids.into_iter().map(VertexId).collect() },
+        FieldMaskDto::Bounds { min, max } => FieldMask::Bounds { min, max },
+    }
+}
+
 fn gaussian_field_into_core(value: GaussianFieldDto) -> Result<GaussianField> {
     Ok(GaussianField {
         center: value.center,
         sigma: value.sigma,
         displacement: value.displacement,
-        mask: value.mask.map(|mask| match mask {
-            FieldMaskDto::All => FieldMask::All,
-            FieldMaskDto::Ids { ids } => FieldMask::Vertices { vertices: ids.into_iter().map(VertexId).collect() },
-            FieldMaskDto::Bounds { min, max } => FieldMask::Bounds { min, max },
-        }).unwrap_or(FieldMask::All),
+        mask: value.mask.map(field_mask_into_core).unwrap_or(FieldMask::All),
         basis: field_basis_into_core(value.basis)?,
         threshold: value.threshold.unwrap_or(0.0),
         symmetry: symmetry_into_core(value.symmetry)?,
@@ -577,6 +590,15 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             name,
             weight,
             fields: fields.into_iter().map(gaussian_field_into_core).collect::<Result<Vec<_>>>()?,
+        },
+        CommandDto::MorphRotateAdd { definition, name, pivot, axis, degrees, weight, mask } => CoreCommand::MorphRotateAdd {
+            definition,
+            name,
+            pivot,
+            axis,
+            degrees,
+            weight,
+            mask: mask.map(field_mask_into_core),
         },
     })
 }
@@ -926,6 +948,12 @@ fn transform_rigid(request: TransformRigidRequestDto) -> Result<TransformRigidRe
     };
     let result = rigid::transform(&typed).map_err(native_error)?;
     Ok(TransformRigidResultDto { points: result.points, vectors: result.vectors })
+}
+
+/// Builds a unit quaternion from an axis and a turn in degrees.
+#[function(js_name = "rotationFromAxisAngle")]
+fn rotation_from_axis_angle(axis: [f32; 3], degrees: f32) -> Result<[f32; 4]> {
+    rigid::rotation_from_axis_angle(axis, degrees).map_err(native_error)
 }
 
 /// Composes an outer rigid frame with a batch of inner frames.
@@ -2079,6 +2107,7 @@ register_module![
     doc_summary,
     doc_diagnose,
     transform_rigid,
+    rotation_from_axis_angle,
     compose_rigid,
     doc_vertices,
     doc_export_obj,

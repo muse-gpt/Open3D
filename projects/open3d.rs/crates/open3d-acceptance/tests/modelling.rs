@@ -654,6 +654,51 @@ fn a_gaussian_shape_field_uses_the_standard_kernel_and_masks() {
 }
 
 #[test]
+fn a_rotation_morph_bakes_a_rigid_turn_into_a_shape_key() {
+    let document = new_document().expect("an empty document");
+    let add = Command::AddMesh {
+        name: "lid".into(),
+        positions: vec![[10.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+        faces: vec![vec![0, 1, 2]],
+    };
+    let result = apply_commands(
+        &document,
+        &[
+            add,
+            Command::MorphRotateAdd {
+                definition: 0,
+                name: "blink".into(),
+                pivot: [0.0, 0.0, 0.0],
+                axis: [0.0, 0.0, 1.0],
+                degrees: 90.0,
+                weight: None,
+                mask: None,
+            },
+        ],
+        None,
+    )
+    .expect("a rotation morph");
+    assert_eq!(result.results[1]["index"].as_u64(), Some(0));
+    assert_eq!(result.results[1]["offsets"].as_u64(), Some(2), "the pivot vertex stays put");
+    assert_eq!(result.results[1]["preview"]["morphs"].as_u64(), Some(1));
+    let error = apply_commands(
+        &result.document,
+        &[Command::MorphRotateAdd {
+            definition: 0,
+            name: "bad".into(),
+            pivot: [0.0, 0.0, 0.0],
+            axis: [0.0, 0.0, 0.0],
+            degrees: 90.0,
+            weight: None,
+            mask: None,
+        }],
+        None,
+    )
+    .expect_err("a zero axis is refused");
+    assert!(error.message.contains("axis"), "{}", error.message);
+}
+
+#[test]
 fn a_stored_clip_exports_as_a_valid_glb_animation() {
     let document = staged_document();
     let answer: Value =

@@ -64,6 +64,7 @@ export type {
     Morph,
     MorphCheck,
     MorphFieldResult,
+    MorphRotateResult,
     ObjectChange,
     ObjectChangeReason,
     ObjectResult,
@@ -101,7 +102,7 @@ export type {
     VertexOffset,
     WorldPointResult,
 } from './document.js';
-export { ModelDocument, RenderImage, createDocument } from './document.js';
+export { ModelDocument, RenderImage, composeQuaternions, createDocument, quaternionFromAxisAngle } from './document.js';
 export type { ProjectCommit, Snapshot } from './project.js';
 export { Project } from './project.js';
 export type {

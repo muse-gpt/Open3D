@@ -33,6 +33,8 @@ export function docSummary(__wae_arg0: any): any;
 
 export function docVertices(__wae_arg0: any, __wae_arg1: any): any;
 
+export function rotationFromAxisAngle(__wae_arg0: any, __wae_arg1: any): any;
+
 export function skeletalAnimationDeform(__wae_arg0: any): any;
 
 export function skeletalAnimationInverseKinematics(__wae_arg0: any): any;
@@ -65,6 +67,7 @@ export interface InitOutput {
     readonly docStamp: (a: any, b: any) => [number, number, number];
     readonly docSummary: (a: any) => [number, number, number];
     readonly docVertices: (a: any, b: any) => [number, number, number];
+    readonly rotationFromAxisAngle: (a: any, b: any) => [number, number, number];
     readonly skeletalAnimationDeform: (a: any) => [number, number, number];
     readonly skeletalAnimationInverseKinematics: (a: any) => [number, number, number];
     readonly skeletalAnimationPose: (a: any) => [number, number, number];

@@ -6,7 +6,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inflateSync } from 'node:zlib';
 
-import { ModelDocument, Project, closeWorkbench, createDocument, defineModel, isWorkbenchOpen, param, workbenchContentDir } from '../dist/index.js';
+import {
+    ModelDocument,
+    Project,
+    closeWorkbench,
+    composeQuaternions,
+    createDocument,
+    defineModel,
+    isWorkbenchOpen,
+    param,
+    quaternionFromAxisAngle,
+    workbenchContentDir,
+} from '../dist/index.js';
 
 /** A document with one 100 mm crate placed at the origin. */
 function crate() {
@@ -1559,6 +1570,33 @@ test('sculpt-field applies the standard Gaussian kernel with masks, thresholds a
         () => added.document.edit([{ kind: 'sculpt-field', definition: 0, fields: [{ ...field, symmetry: 'mirror-y' }] }]),
         /unknown symmetry/,
     );
+});
+
+test('rotation morphs and axis-angle quaternions run natively', () => {
+    const base = createDocument();
+    const added = base.edit([
+        { kind: 'add-mesh', name: 'lid', positions: [[10, 0, 0], [0, 0, 0], [0, 10, 0]], faces: [[0, 1, 2]] },
+    ]);
+    const turned = added.document.edit([
+        { kind: 'morph-rotate-add', definition: 0, name: 'blink', pivot: [0, 0, 0], axis: [0, 0, 1], degrees: 90 },
+    ]);
+    assert.equal(turned.results[0].kind, 'morph-rotate-add');
+    assert.equal(turned.results[0].offsets, 2, 'the pivot vertex does not move');
+    assert.equal(turned.results[0].preview.morphs, 1);
+    assert.throws(
+        () => added.document.edit([
+            { kind: 'morph-rotate-add', definition: 0, name: 'bad', pivot: [0, 0, 0], axis: [0, 0, 0], degrees: 90 },
+        ]),
+        /non-zero/,
+    );
+    const quarter = quaternionFromAxisAngle([0, 0, 1], 90);
+    assert.ok(
+        Math.abs(quarter[2] - Math.SQRT1_2) < 1e-5 && Math.abs(quarter[3] - Math.SQRT1_2) < 1e-5,
+        `xyzw quarter turn: ${quarter}`,
+    );
+    const horn = composeQuaternions(quaternionFromAxisAngle([0, 0, 1], -26), quaternionFromAxisAngle([1, 0, 0], -18));
+    assert.ok(Math.abs(Math.hypot(...horn) - 1) < 1e-5, `composition stays unit length: ${horn}`);
+    assert.throws(() => quaternionFromAxisAngle([0, 0, 0], 90), /non-zero/);
 });
 
 test('the workbench adapter stays headless and refuses a missing UI directory', () => {

@@ -424,4 +424,21 @@ pub enum Command {
         /// Fields whose accumulated displacement becomes the shape key.
         fields: Vec<GaussianField>,
     },
+    /// Bakes one rigid turn about a pivot into a new shape key.
+    MorphRotateAdd {
+        /// Target definition.
+        definition: u32,
+        /// Shape key name.
+        name: String,
+        /// Pivot in local millimetres.
+        pivot: Vec3,
+        /// Turn axis in local space; must be non-zero.
+        axis: Vec3,
+        /// Turn angle in degrees, right-handed about the axis.
+        degrees: f32,
+        /// Initial weight; defaults to zero.
+        weight: Option<f32>,
+        /// Vertices the turn moves; absent moves all live vertices.
+        mask: Option<FieldMask>,
+    },
 }
