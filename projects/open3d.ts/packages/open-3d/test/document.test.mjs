@@ -1282,6 +1282,38 @@ test('a check reports rest reconstruction, strain, hinge limits and anchor slide
     assert.throws(() => rigged.check({ anchors: [{ name: 'x', object: 'ghost', vertex: 0 }] }), /missing placement/);
 });
 
+test('per-vertex strokes and smoothing sculpt a mesh while keeping vertex ids', () => {
+    const document = crate();
+    const vertices = document.vertices(0);
+    const top = vertices.filter((vertex) => vertex.position[1] > 0);
+    const stroked = document.edit([{
+        kind: 'move-vertices',
+        definition: 0,
+        moves: top.map((vertex, index) => ({ vertex: vertex.id, delta: [index * 2, 5, 0] })),
+    }]);
+    assert.equal(stroked.results[0].moved, 4);
+    const moved = stroked.document.vertices(0);
+    top.forEach((vertex, index) => {
+        const after = moved.find((entry) => entry.id === vertex.id).position;
+        assert.equal(after[0], vertex.position[0] + index * 2);
+        assert.equal(after[1], vertex.position[1] + 5);
+    });
+    assert.deepEqual(moved.map((vertex) => vertex.id), vertices.map((vertex) => vertex.id), 'ids never renumber');
+    assert.throws(() => document.edit([{ kind: 'move-vertices', definition: 0, delta: [0, 1, 0] }]), /no vertices to move/);
+    assert.throws(() => document.edit([{ kind: 'move-vertices', definition: 0, vertices: [0], delta: [0, 1, 0], moves: [{ vertex: 0, delta: [0, 1, 0] }] }]), /either `delta` or `moves`/);
+    // Smoothing only moves the selected vertex toward its ring average.
+    const smoothed = document.edit([{ kind: 'smooth-vertices', definition: 0, vertices: [0], iterations: 1, strength: 1 }]);
+    const smoothedCorner = smoothed.document.vertices(0).find((vertex) => vertex.id === 0).position;
+    const original = vertices.find((vertex) => vertex.id === 0).position;
+    assert.ok(smoothedCorner[0] > original[0] && smoothedCorner[1] > original[1] && smoothedCorner[2] > original[2], `corner relaxes inward: ${original} -> ${smoothedCorner}`);
+    const untouched = smoothed.document.vertices(0).filter((vertex) => vertex.id !== 0);
+    for (const vertex of untouched) {
+        assert.deepEqual(vertex.position, vertices.find((entry) => entry.id === vertex.id).position, 'only the selected vertex moves');
+    }
+    assert.throws(() => document.edit([{ kind: 'smooth-vertices', definition: 0, vertices: [0], strength: 2 }]), /outside \[0, 1\]/);
+    assert.throws(() => document.edit([{ kind: 'smooth-vertices', definition: 0, vertices: [99] }]), /does not exist/);
+});
+
 test('an instance material override repaints only that placement in views and GLB', () => {
     const placed = crate().edit([
         { kind: 'place', name: 'crate-b', definition: 0, transform: { translation: [300, 0, 0] } },

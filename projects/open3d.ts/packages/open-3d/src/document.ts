@@ -267,7 +267,22 @@ export type Command =
           readonly edgesOf?: FaceSelection;
       }
     | { readonly kind: 'world-point'; readonly object: number; readonly point: Vec3 }
-    | { readonly kind: 'move-vertices'; readonly definition: number; readonly vertices: readonly number[]; readonly delta: Vec3 }
+    | {
+          readonly kind: 'move-vertices';
+          readonly definition: number;
+          /** Live vertex ids moved by the shared `delta`. */
+          readonly vertices?: readonly number[];
+          /** Shared delta, or per-vertex strokes in `moves`; give exactly one. */
+          readonly delta?: Vec3;
+          readonly moves?: readonly { readonly vertex: number; readonly delta: Vec3 }[];
+      }
+    | {
+          readonly kind: 'smooth-vertices';
+          readonly definition: number;
+          readonly vertices: readonly number[];
+          readonly iterations?: number;
+          readonly strength?: number;
+      }
     | { readonly kind: 'delete-vertices'; readonly definition: number; readonly vertices: readonly number[] };
 
 /** A definition was created or edited. */

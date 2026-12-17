@@ -10,7 +10,7 @@
 //! quaternions, scale strictly positive, and a transform that composes as
 //! `translation · pivot · rotation · scale · -pivot`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use geometry::{Affine3, Mat3, Quat, Vec3};
 use media_mesh::{
@@ -837,22 +837,100 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
         }
         "move-vertices" => {
             let command: MoveVertices = decode(command)?;
-            if !command.delta.iter().all(|value| value.is_finite()) {
-                return Err(Error::invalid_input("move-vertices: the delta is not a finite vector"));
-            }
             let id = DefinitionId(command.definition);
-            let mut mesh = mesh_of(document, id)?.clone();
-            for vertex in &command.vertices {
+            let mesh = mesh_of(document, id)?.clone();
+            // Either one shared delta for the listed vertices or a per-vertex
+            // stroke list; giving both or neither is refused.
+            let moves: Vec<(VertexId, Vec3)> = match (&command.delta, &command.moves) {
+                (Some(delta), None) => {
+                    if !delta.iter().all(|value| value.is_finite()) {
+                        return Err(Error::invalid_input("move-vertices: the delta is not a finite vector"));
+                    }
+                    command.vertices.iter().map(|vertex| (VertexId(*vertex), *delta)).collect()
+                }
+                (None, Some(moves)) => {
+                    if moves.iter().any(|entry| !entry.delta.iter().all(|value| value.is_finite())) {
+                        return Err(Error::invalid_input("move-vertices: a move delta is not a finite vector"));
+                    }
+                    moves.iter().map(|entry| (VertexId(entry.vertex), entry.delta)).collect()
+                }
+                _ => return Err(Error::invalid_input("move-vertices takes either `delta` or `moves`, not both")),
+            };
+            if moves.is_empty() {
+                return Err(Error::invalid_input("move-vertices has no vertices to move"));
+            }
+            let mut mesh = mesh;
+            for (vertex, delta) in &moves {
                 let position = mesh
-                    .position(VertexId(*vertex))
-                    .ok_or_else(|| Error::invalid_input(format!("vertex {vertex} does not exist")))?;
-                mesh.set_position(
-                    VertexId(*vertex),
-                    [position[0] + command.delta[0], position[1] + command.delta[1], position[2] + command.delta[2]],
-                )?;
+                    .position(*vertex)
+                    .ok_or_else(|| Error::invalid_input(format!("vertex {} does not exist", vertex.0)))?;
+                mesh.set_position(*vertex, [position[0] + delta[0], position[1] + delta[1], position[2] + delta[2]])?;
             }
             document.set_definition_mesh(id, mesh)?;
-            Ok(json!({ "definition": id.0, "moved": command.vertices.len(), "preview": preview(document, id)? }))
+            Ok(json!({ "definition": id.0, "moved": moves.len(), "preview": preview(document, id)? }))
+        }
+        "smooth-vertices" => {
+            let command: SmoothVertices = decode(command)?;
+            let id = DefinitionId(command.definition);
+            let strength = command.strength.unwrap_or(0.5);
+            let iterations = command.iterations.unwrap_or(1);
+            if !(strength.is_finite() && (0.0..=1.0).contains(&strength)) {
+                return Err(Error::invalid_input(format!("smooth-vertices: strength {strength} is outside [0, 1]")));
+            }
+            if iterations == 0 || iterations > 64 {
+                return Err(Error::invalid_input(format!("smooth-vertices: {iterations} iterations is outside [1, 64]")));
+            }
+            let mut mesh = mesh_of(document, id)?.clone();
+            let selected: BTreeSet<u32> = command.vertices.iter().copied().collect();
+            for vertex in &selected {
+                if mesh.position(VertexId(*vertex)).is_none() {
+                    return Err(Error::invalid_input(format!("vertex {vertex} does not exist")));
+                }
+            }
+            let mut neighbours: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+            for face in mesh.faces() {
+                for index in 0..face.vertices.len() {
+                    let a = face.vertices[index].0;
+                    let b = face.vertices[(index + 1) % face.vertices.len()].0;
+                    neighbours.entry(a).or_default().insert(b);
+                    neighbours.entry(b).or_default().insert(a);
+                }
+            }
+            for _ in 0..iterations {
+                let mut updates = Vec::with_capacity(selected.len());
+                for vertex in &selected {
+                    let Some(ring) = neighbours.get(vertex)
+                    else {
+                        continue;
+                    };
+                    let ring: Vec<u32> = ring.iter().copied().filter(|other| mesh.position(VertexId(*other)).is_some()).collect();
+                    if ring.is_empty() {
+                        continue;
+                    }
+                    let mut sum = Vec3::default();
+                    for other in &ring {
+                        let position = mesh.position(VertexId(*other)).expect("live neighbour");
+                        sum[0] += position[0];
+                        sum[1] += position[1];
+                        sum[2] += position[2];
+                    }
+                    let count = ring.len() as f32;
+                    let position = mesh.position(VertexId(*vertex)).expect("live vertex");
+                    updates.push((
+                        VertexId(*vertex),
+                        [
+                            position[0] + (sum[0] / count - position[0]) * strength,
+                            position[1] + (sum[1] / count - position[1]) * strength,
+                            position[2] + (sum[2] / count - position[2]) * strength,
+                        ],
+                    ));
+                }
+                for (vertex, position) in updates {
+                    mesh.set_position(vertex, position)?;
+                }
+            }
+            document.set_definition_mesh(id, mesh)?;
+            Ok(json!({ "definition": id.0, "smoothed": selected.len(), "iterations": iterations, "preview": preview(document, id)? }))
         }
         "delete-vertices" => {
             let command: DeleteVertices = decode(command)?;
@@ -946,7 +1024,8 @@ fn members(kind: &str) -> Option<&'static [&'static str]> {
         "ungroup-faces" => &["kind", "definition", "name"],
         "bevel" => &["kind", "definition", "width", "segments", "edges", "edgesOf"],
         "world-point" => &["kind", "object", "point"],
-        "move-vertices" => &["kind", "definition", "vertices", "delta"],
+        "move-vertices" => &["kind", "definition", "vertices", "delta", "moves"],
+        "smooth-vertices" => &["kind", "definition", "vertices", "iterations", "strength"],
         "delete-vertices" => &["kind", "definition", "vertices"],
         _ => return None,
     })
@@ -1516,11 +1595,33 @@ struct WorldPoint {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct VertexMove {
+    vertex: u32,
+    delta: Vec3,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct MoveVertices {
     definition: u32,
-    /// Live vertex ids; every one moves by `delta`.
+    /// Live vertex ids; every one moves by `delta`, or by its own entry in `moves`.
+    #[serde(default)]
     vertices: Vec<u32>,
-    delta: Vec3,
+    #[serde(default)]
+    delta: Option<Vec3>,
+    #[serde(default)]
+    moves: Option<Vec<VertexMove>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SmoothVertices {
+    definition: u32,
+    vertices: Vec<u32>,
+    #[serde(default)]
+    iterations: Option<u32>,
+    #[serde(default)]
+    strength: Option<f32>,
 }
 
 #[derive(Deserialize)]
