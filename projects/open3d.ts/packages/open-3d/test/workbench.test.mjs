@@ -387,6 +387,73 @@ test('save writes atomically, detects external disk changes and exports derived 
     }
 });
 
+test('the workbench answers audio state, mix, waveform and WAV export', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'open3d-audio-session-'));
+    try {
+        const sampleRate = 48_000;
+        const frames = 48_000;
+        const samples = new Int16Array(frames * 2);
+        samples.fill(16_384);
+        const asset = Buffer.alloc(44 + samples.length * 2);
+        asset.write('RIFF', 0);
+        asset.writeUInt32LE(36 + samples.length * 2, 4);
+        asset.write('WAVE', 8);
+        asset.write('fmt ', 12);
+        asset.writeUInt32LE(16, 16);
+        asset.writeUInt16LE(1, 20);
+        asset.writeUInt16LE(2, 22);
+        asset.writeUInt32LE(sampleRate, 24);
+        asset.writeUInt32LE(sampleRate * 4, 28);
+        asset.writeUInt16LE(4, 32);
+        asset.writeUInt16LE(16, 34);
+        asset.write('data', 36);
+        asset.writeUInt32LE(samples.length * 2, 40);
+        Buffer.from(samples.buffer).copy(asset, 44);
+
+        const project = hingeProject();
+        project.edit([
+            { kind: 'configure-audio', numerator: 24, denominator: 1, sampleRate, durationFrames: 24 },
+            { kind: 'audio-asset-add', id: 'voice', data: asset.toString('base64') },
+            { kind: 'audio-track-add', id: 'dialogue', name: 'Dialogue', trackKind: 'dialogue', gain: 0.5 },
+            { kind: 'audio-clip-add', track: 'dialogue', id: 'line', asset: 'voice', startFrame: 0, sourceIn: 0, sourceOut: frames },
+        ]);
+        const session = new WorkbenchSession(project, { sessionId: 'audio', projectPath: join(dir, 'audio.json') });
+        const state = ask(session, { type: 'audio.state', baseRevision: session.revision });
+        assert.equal(state.ok, true);
+        assert.equal(state.data.audio.durationFrames, 24);
+        assert.equal(state.data.audio.tracks[0].clips[0].id, 'line');
+
+        const mixed = ask(session, { type: 'audio.mix', baseRevision: session.revision, startFrame: 0, endFrame: 12 });
+        assert.equal(mixed.ok, true);
+        assert.equal(mixed.data.channels, 2);
+        assert.equal(mixed.data.samples.length, 24_000 * 2, 'half a second of stereo samples');
+        assert.ok(Math.abs(mixed.data.samples[0] - 0.25) < 1e-3);
+        const stale = ask(session, { type: 'audio.mix', baseRevision: 0 });
+        assert.equal(stale.ok, false);
+        assert.equal(stale.error.code, 'stale_revision');
+
+        const waveform = ask(session, { type: 'audio.waveform', baseRevision: session.revision, asset: 'voice', bins: 8 });
+        assert.equal(waveform.ok, true);
+        assert.equal(waveform.data.waveform.peaks.length, 8);
+        assert.ok(waveform.data.waveform.peaks.every((peak) => Math.abs(peak - 0.5) < 1e-3));
+
+        const exported = ask(session, { type: 'export.start', format: 'wav' });
+        assert.equal(exported.ok, true);
+        assert.equal(exported.data.format, 'wav');
+        assert.ok(exported.data.path.endsWith('audio.wav'));
+        const wav = readFileSync(exported.data.path);
+        assert.equal(wav.subarray(0, 4).toString('ascii'), 'RIFF');
+        assert.equal(exported.data.bytes, 44 + frames * 4);
+        const silent = new WorkbenchSession(hingeProject(), { sessionId: 'silent', projectPath: join(dir, 'silent.json') });
+        const refused = ask(silent, { type: 'export.start', format: 'wav' });
+        assert.equal(refused.ok, false);
+        assert.equal(refused.error.code, 'invalid_input');
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('the viewer session refuses writes and hands its view to the editor', () => {
     const project = hingeProject();
     const session = new WorkbenchSession(project, { sessionId: 'viewer-1', mode: 'viewer' });

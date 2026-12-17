@@ -374,10 +374,10 @@ export class WorkbenchSession {
             capabilities: {
                 readOnly,
                 passes: ['clay', 'wire', 'normals', 'depth', 'objectId', 'material', 'toon', 'bones', 'weights'],
-                formats: readOnly ? [] : ['obj', 'glb'],
+                formats: readOnly ? [] : ['obj', 'glb', 'wav'],
                 editing: readOnly
                     ? []
-                    : ['transform', 'modifiers', 'materials', 'visibility', 'undo-redo', 'save', 'export', 'open', 'reload'],
+                    : ['transform', 'modifiers', 'materials', 'visibility', 'audio', 'undo-redo', 'save', 'export', 'open', 'reload'],
             },
             ...(this.initial === undefined ? {} : { initial: this.initial }),
             summary: this.project.current().summary(),
@@ -536,8 +536,8 @@ export class WorkbenchSession {
             case 'export.start': {
                 this.checkSession(request);
                 const revision = this.project.revision;
-                const format = request.format === 'obj' ? 'obj' : request.format === 'glb' ? 'glb' : '';
-                if (format === '') throw new Error('invalid_input: export.start takes format `glb` or `obj`');
+                const format = request.format === 'obj' ? 'obj' : request.format === 'glb' ? 'glb' : request.format === 'wav' ? 'wav' : '';
+                if (format === '') throw new Error('invalid_input: export.start takes format `glb`, `obj` or `wav`');
                 const base = this.projectPath === undefined ? undefined : this.projectPath.replace(/\.[^.\\/]+$/, '');
                 const target = typeof request.path === 'string' && request.path.length > 0
                     ? resolve(request.path)
@@ -547,9 +547,14 @@ export class WorkbenchSession {
                 if (target === undefined) throw new Error('invalid_input: export.start needs a `path` when the session has no project file');
                 const options = (request.options ?? {}) as { generator?: string; fps?: number; clips?: readonly string[]; name?: string };
                 const document = this.project.current();
+                if (format === 'wav' && document.audioState() === null) {
+                    throw new Error('invalid_input: the project has no audio timeline to export');
+                }
                 const bytes = format === 'glb'
                     ? document.exportGlb({ ...(options.generator ? { generator: options.generator } : {}), ...(options.fps ? { fps: options.fps } : {}), ...(options.clips ? { clips: options.clips } : {}) })
-                    : new TextEncoder().encode(document.exportObj({ ...(options.name ? { name: options.name } : {}) }));
+                    : format === 'wav'
+                        ? document.exportAudioWav()
+                        : new TextEncoder().encode(document.exportObj({ ...(options.name ? { name: options.name } : {}) }));
                 try {
                     writeAtomic(target, bytes);
                 }
@@ -585,6 +590,42 @@ export class WorkbenchSession {
                     viewId: request.viewId ?? null,
                     requestId: request.requestId ?? null,
                     ...answer,
+                };
+            }
+            case 'audio.state': {
+                this.checkSession(request);
+                return { sessionId: this.sessionId, revision: this.project.revision, audio: this.project.current().audioState() };
+            }
+            case 'audio.mix': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const mixRequest: { startFrame?: number; endFrame?: number; monitorGain?: number; soloTracks?: readonly string[] } = {};
+                if (typeof request.startFrame === 'number') mixRequest.startFrame = request.startFrame;
+                if (typeof request.endFrame === 'number') mixRequest.endFrame = request.endFrame;
+                if (typeof request.monitorGain === 'number') mixRequest.monitorGain = request.monitorGain;
+                if (Array.isArray(request.soloTracks) && request.soloTracks.every((entry) => typeof entry === 'string')) {
+                    mixRequest.soloTracks = request.soloTracks as readonly string[];
+                }
+                const mixed = this.project.current().mixAudio(mixRequest);
+                return {
+                    sessionId: this.sessionId,
+                    revision: this.project.revision,
+                    sampleRate: mixed.sampleRate,
+                    startSample: mixed.startSample,
+                    endSample: mixed.endSample,
+                    channels: mixed.channels,
+                    samples: Array.from(mixed.samples),
+                };
+            }
+            case 'audio.waveform': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                if (typeof request.asset !== 'string') throw new Error('invalid_input: audio.waveform needs an `asset` id');
+                const bins = typeof request.bins === 'number' && Number.isInteger(request.bins) && request.bins > 0 ? request.bins : 64;
+                return {
+                    sessionId: this.sessionId,
+                    revision: this.project.revision,
+                    waveform: this.project.current().audioWaveform(request.asset, bins),
                 };
             }
             case 'task.cancel':
