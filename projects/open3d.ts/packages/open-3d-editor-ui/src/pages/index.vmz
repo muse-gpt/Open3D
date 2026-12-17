@@ -198,6 +198,58 @@
                 </div>
                 <p class="empty" v-else>在左侧对象树里选择一项。</p>
 
+                <h2>角色</h2>
+                <div class="edit model-panel" data-testid="model-panel">
+                    <p class="hint" v-if="!modelViews.length">工程没有可调的模型实例。</p>
+                    <div class="model-card" v-for="model in modelViews" :key="model.path">
+                        <div class="group timeline">
+                            <span class="row-name">{{ model.path }}</span>
+                            <span class="row-tag mono">{{ model.definitionKey }}</span>
+                            <span class="pill mono" v-if="model.slot">{{ model.slot }}</span>
+                        </div>
+                        <div class="morph-row" v-for="row in model.rows" :key="row.name">
+                            <span class="mono morph-name">{{ row.name }}</span>
+                            <input v-if="row.kind === 'color'" type="text" class="mono param-color" :value="row.value" :data-model="model.path" :data-param="row.name" @change="onModelParamInput" />
+                            <input v-else type="range" :min="row.min" :max="row.max" :step="row.step" :value="row.value" :data-model="model.path" :data-param="row.name" @change="onModelParamInput" />
+                            <span class="mono morph-value">{{ row.display }}</span>
+                            <button class="btn tiny" type="button" :disabled="busy" :data-model="model.path" :data-reset-param="row.name" @click="resetModelParam">复位</button>
+                        </div>
+                        <div class="group" v-if="model.alternatives.length">
+                            <button
+                                class="btn"
+                                type="button"
+                                v-for="alt in model.alternatives"
+                                :key="alt.key"
+                                :disabled="busy || alt.key === model.definitionKey"
+                                :data-model="model.path"
+                                :data-swap="alt.key"
+                                @click="swapModelPart"
+                            >{{ alt.key }}</button>
+                        </div>
+                    </div>
+                </div>
+
+                <h2>预设</h2>
+                <div class="edit preset-panel" data-testid="preset-panel">
+                    <p class="hint" v-if="!presetCards.length">没有可用预设。</p>
+                    <div class="preset-card" v-for="preset in presetCards" :key="preset.name">
+                        <span class="preset-thumb mono" :style="'background:' + preset.swatch">{{ preset.initial }}</span>
+                        <span class="preset-meta">
+                            <span class="row-name">{{ preset.name }}</span>
+                            <span class="hint">{{ preset.note }}</span>
+                        </span>
+                        <button class="btn" type="button" :disabled="busy" :data-preset="preset.name" @click="applyPresetByName">应用</button>
+                    </div>
+                    <div class="group timeline">
+                        <button class="btn" type="button" :disabled="busy || !baselinePreset" data-action="original-preset" @click="applyOriginalPreset">对照原稿</button>
+                    </div>
+                    <div class="group timeline">
+                        <input class="filter mono" type="text" placeholder="新预设名，例如 my-face" :value="presetName" data-testid="preset-name" @input="onPresetNameInput" />
+                        <button class="btn" type="button" :disabled="busy || !presetName.trim()" data-action="save-preset" @click="savePreset">另存预设</button>
+                    </div>
+                    <p class="hint" v-if="presetHint" data-testid="preset-hint">{{ presetHint }}</p>
+                </div>
+
                 <h2>诊断</h2>
                 <div class="diagnostics">
                     <p :class="checkOk ? 'ok' : 'bad'" data-testid="check-status">{{ checkStatus }}</p>
@@ -540,6 +592,56 @@
     flex: 0 0 2.4rem;
     text-align: right;
     color: var(--muted);
+}
+
+.model-card {
+    padding: 8px;
+    margin: 6px 0;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+}
+
+.param-color {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 3px 6px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--ink);
+}
+
+.btn.tiny {
+    padding: 2px 6px;
+    font-size: 11px;
+}
+
+.preset-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.preset-thumb {
+    flex: 0 0 34px;
+    width: 34px;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    color: #fff;
+    font-weight: 600;
+}
+
+.preset-meta {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
 }
 
 .field {
@@ -962,6 +1064,11 @@ export default class WorkbenchPage {
     projectPath = "";
     busy = false;
     details = { definitions: [] };
+    modelViews = [];
+    presetCards = [];
+    presetName = "";
+    presetHint = "";
+    baselinePreset = null;
     selectedKind = "";
     selectedObject = null;
     selectedObjectVisible = true;
@@ -1090,7 +1197,7 @@ export default class WorkbenchPage {
             const failure = data.error || {};
             this.error = `${failure.code || "error"}: ${failure.message || "unknown failure"}`;
             if (kind === "view.render") this.rendering = false;
-            if (kind === "edit.commit" || kind === "edit.undo" || kind === "edit.redo" || kind === "project.save" || kind === "export.start" || kind === "project.open" || kind === "project.reload") this.busy = false;
+            if (kind === "edit.commit" || kind === "edit.undo" || kind === "edit.redo" || kind === "project.save" || kind === "export.start" || kind === "project.open" || kind === "project.reload" || kind === "model.reconfigure" || kind === "model.replace" || kind === "preset.apply" || kind === "preset.save") this.busy = false;
             if (kind === "project.save") this.continueAfterSave = null;
             if (kind === "session.open") this.statusText = "会话打开失败";
             return;
@@ -1107,6 +1214,10 @@ export default class WorkbenchPage {
         else if (kind === "view.pick") this.applyPick(data.data || {});
         else if (kind === "audio.state") this.applyAudioState(data.data || {});
         else if (kind === "audio.playback.start" || kind === "audio.playback.control") this.applyAudioPlayback(data.data || {});
+        else if (kind === "model.reconfigure") this.applyMutation(data.data || {}, "已更新参数");
+        else if (kind === "model.replace") this.applyMutation(data.data || {}, "已更换部件");
+        else if (kind === "preset.apply") this.applyMutation(data.data || {}, "已应用预设");
+        else if (kind === "preset.save") this.applyPresetSaved(data.data || {});
     }
 
     applyPick(data) {
@@ -1162,6 +1273,9 @@ export default class WorkbenchPage {
         this.stopAudioPoll();
         this.audioPlaybackState = "stopped";
         this.audioPositionFrame = 0;
+        this.presetName = "";
+        this.presetHint = "";
+        this.baselinePreset = null;
         this.clipName = "";
         this.frame = 0;
         this.applySession(data);
@@ -1176,6 +1290,7 @@ export default class WorkbenchPage {
         this.materials = (this.summary.materials || []).map((material, index) => ({ ...material, index }));
         if (details) this.details = details;
         this.clips = (this.details && this.details.clips) || [];
+        this.applyModelDetails();
         if (joints) this.joints = joints;
         if (this.clipName && !this.clips.some((clip) => clip.name === this.clipName)) {
             this.stopPlay();
@@ -1187,6 +1302,138 @@ export default class WorkbenchPage {
         if (!this.joints.some((joint) => joint.index === Number(this.weightJoint))) this.weightJoint = 0;
         this.applyFilter();
         this.refreshSelection();
+    }
+
+    applyModelDetails() {
+        const models = (this.details && this.details.models) || [];
+        this.modelViews = models.map((model) => {
+            const specs = model.specs || {};
+            const rows = Object.keys(specs).map((name) => {
+                const spec = specs[name] || {};
+                const raw = model.params && model.params[name] !== undefined ? model.params[name] : spec.default;
+                const kind = spec.kind || "scalar";
+                const min = typeof spec.min === "number" ? spec.min : 0;
+                const max = typeof spec.max === "number" ? spec.max : Math.max(1, Math.abs(Number(raw) || 1) * 2);
+                const step = kind === "count" ? 1 : Math.max(0.001, (max - min) / 100);
+                return {
+                    name,
+                    kind,
+                    value: kind === "color" ? String(raw) : Number(raw),
+                    min,
+                    max,
+                    step,
+                    display: kind === "color" ? String(raw) : Number(raw).toFixed(2),
+                    fallback: spec.default,
+                };
+            });
+            return {
+                path: model.path,
+                definitionKey: model.definitionKey,
+                slot: model.slot || "",
+                params: { ...(model.params || {}) },
+                rows,
+                alternatives: model.alternatives || [],
+            };
+        });
+        const presets = (this.details && this.details.presets) || [];
+        const palette = ["#5b8fd8", "#8fb8f0", "#d8a15b", "#7fbf9a", "#b48ad8", "#e08a8a"];
+        this.presetCards = presets.map((preset, index) => ({
+            name: preset.name,
+            note: preset.note || "",
+            initial: String(preset.name || "?").slice(0, 1).toUpperCase(),
+            swatch: palette[index % palette.length],
+        }));
+        if (!this.baselinePreset && models.length) {
+            this.baselinePreset = {
+                schema: "open-3d.preset/v0",
+                name: "original",
+                parts: models.map((model) => ({
+                    path: model.path,
+                    definition: model.definitionKey,
+                    definitionRevision: model.definitionRevision || "1",
+                    params: { ...(model.params || {}) },
+                })),
+            };
+        }
+    }
+
+    onModelParamInput(event) {
+        if (this.busy) return;
+        const target = event && event.target ? event.target : null;
+        const dataset = target && target.dataset ? target.dataset : {};
+        const path = dataset.model || "";
+        const name = dataset.param || "";
+        if (!path || !name) return;
+        const numeric = target.type === "range" || target.type === "number";
+        const value = numeric ? Number(target.value) : String(target.value);
+        if (numeric && !Number.isFinite(value)) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "model.reconfigure", path, params: { [name]: value }, preserve: true });
+    }
+
+    resetModelParam(event) {
+        if (this.busy) return;
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        const path = dataset.model || "";
+        const name = dataset.resetParam || "";
+        if (!path || !name) return;
+        const view = this.modelViews.find((entry) => entry.path === path);
+        const row = view ? view.rows.find((entry) => entry.name === name) : null;
+        if (!row) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "model.reconfigure", path, params: { [name]: row.fallback }, preserve: true });
+    }
+
+    swapModelPart(event) {
+        if (this.busy) return;
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        const path = dataset.model || "";
+        const definition = dataset.swap || "";
+        if (!path || !definition) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "model.replace", path, definition, preserve: true });
+    }
+
+    applyPresetByName(event) {
+        if (this.busy) return;
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        const name = dataset.preset || "";
+        if (!name) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "preset.apply", name });
+    }
+
+    applyOriginalPreset() {
+        if (this.busy || !this.baselinePreset) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "preset.apply", preset: this.baselinePreset });
+    }
+
+    onPresetNameInput(event) {
+        this.presetName = String(event && event.target ? event.target.value : "");
+    }
+
+    savePreset() {
+        const name = this.presetName.trim();
+        if (!name || this.busy) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "preset.save", name });
+    }
+
+    applyPresetSaved(data) {
+        this.busy = false;
+        this.error = "";
+        this.presetHint = data.saved ? `已保存预设 ${data.name} · ${data.path}` : `已在会话内保存预设 ${data.name}`;
+        this.statusText = "已保存预设";
+        if (data.details) this.details = data.details;
+        this.applyModelDetails();
+        this.presetName = "";
     }
 
     applySession(data) {
