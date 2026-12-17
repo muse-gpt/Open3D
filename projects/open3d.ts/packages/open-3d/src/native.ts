@@ -59,8 +59,10 @@ export interface NativeBinding {
     docExportGlb(document: string, request?: string): string;
     /** Opens the desktop workbench window; the options are JSON text. */
     openGui(options: string): string;
-    /** Pumps one batch of window messages; false once the window is gone. */
-    pumpEvents(): boolean;
+    /** Pumps window messages; answers a JSON array of page requests, or null when gone. */
+    pumpEvents(): string | null;
+    /** Posts one JSON reply back to the workbench page. */
+    guiReply(message: string): void;
     /** Closes the workbench window and releases its session. */
     closeGui(): void;
     /** Whether a workbench window is currently open. */

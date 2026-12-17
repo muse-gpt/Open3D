@@ -285,11 +285,11 @@ fn json_to_js(env: Env, value: &serde_json::Value) -> Result<JsValue> {
     }
 }
 
-/// Opens the desktop workbench window for one project document.
+/// Opens the desktop workbench window.
 ///
-/// The argument is a JSON string `{ contentDir, title?, project, sessionId? }`.
-/// Answers `{ opened, reason?, title?, sessionId? }`; an already open window is
-/// refused with `gui_already_open` instead of being replaced.
+/// The argument is a JSON string `{ contentDir, title?, sessionId? }`. Answers
+/// `{ opened, reason?, title?, sessionId? }`; an already open window is refused
+/// with `gui_already_open` instead of being replaced.
 #[function(js_name = "openGui")]
 fn open_gui(ctx: CallContext) -> Result<JsValue> {
     let options = ctx.arg(0)?.as_string()?;
@@ -297,10 +297,25 @@ fn open_gui(ctx: CallContext) -> Result<JsValue> {
     ctx.env().string(&text)
 }
 
-/// Pumps one batch of window messages; `false` once the window is gone.
+/// Pumps one batch of window messages and answers pending page requests.
+///
+/// Answers a JSON array of requests while the window lives, or `null` once the
+/// window is gone and no request remains. The main package owns the session and
+/// answers each request through `guiReply`.
 #[function(js_name = "pumpEvents")]
 fn pump_events(ctx: CallContext) -> Result<JsValue> {
-    ctx.env().boolean(gui::pump())
+    match gui::pump()? {
+        Some(text) => ctx.env().string(&text),
+        None => Ok(ctx.env().null()?),
+    }
+}
+
+/// Posts one JSON reply back to the workbench page.
+#[function(js_name = "guiReply")]
+fn gui_reply(ctx: CallContext) -> Result<JsValue> {
+    let message = ctx.arg(0)?.as_string()?;
+    gui::reply_message(&message)?;
+    Ok(ctx.env().null()?)
 }
 
 /// Closes the workbench window and releases its session.
@@ -322,6 +337,7 @@ register_module![
     contract_surface,
     open_gui,
     pump_events,
+    gui_reply,
     close_gui,
     is_gui_open,
     doc_new,

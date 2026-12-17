@@ -5,7 +5,6 @@
  * Only opens a window for a saved project document and pumps its message loop;
  * SDK imports, Project creation and the examples never call this entry.
  */
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { closeWorkbench, openWorkbench, pumpWorkbenchEvents } from './gui.js';
 
@@ -42,8 +41,11 @@ for (let index = 1; index < args.length; index += 1) {
 }
 let opened;
 try {
-    const project = projectPath === undefined ? undefined : readFileSync(resolve(projectPath), 'utf8');
-    opened = openWorkbench({ project, contentDir, title: title ?? (projectPath === undefined ? 'Open3D Workbench' : `Open3D — ${projectPath}`) });
+    opened = openWorkbench({
+        ...(projectPath === undefined ? {} : { projectPath: resolve(projectPath) }),
+        contentDir,
+        title: title ?? (projectPath === undefined ? 'Open3D Workbench' : `Open3D — ${projectPath}`),
+    });
 }
 catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

@@ -1,20 +1,25 @@
 /**
- * Workbench host adapter: starts the optional desktop window through the
- * native binding and pumps its message loop.
+ * Workbench host adapter: owns the single active Project session behind the
+ * optional desktop window and answers its JSON IPC requests.
  *
  * Importing this module never opens a window; only an explicit call to
  * {@link openWorkbench} does, so SDK users and the examples stay headless.
+ * The native layer only moves messages; project state, undo history, save and
+ * export all run through the public `Project` and `ModelDocument` APIs here.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ModelDocument } from './document.js';
+import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass } from './document.js';
 import { native } from './native.js';
-import type { Project } from './project.js';
+import { Project } from './project.js';
 
-/** What the workbench opens on: a project, document or saved text. */
+/** What the workbench opens on: a project, document, saved text or file path. */
 export interface WorkbenchOpenOptions {
     readonly project?: Project | ModelDocument | string;
+    /** File the session was opened from; `project.save` writes back here. */
+    readonly projectPath?: string;
     readonly title?: string;
     /** Explicit staged static UI directory; defaults to env then `dist/gui`. */
     readonly contentDir?: string;
@@ -28,11 +33,41 @@ export interface WorkbenchOpenResult {
     readonly sessionId?: string;
 }
 
+export interface WorkbenchSessionOptions {
+    readonly sessionId?: string;
+    readonly projectPath?: string;
+}
+
+interface WorkbenchReply {
+    readonly type: 'reply';
+    readonly id: unknown;
+    readonly ok: boolean;
+    readonly data?: unknown;
+    readonly error?: { readonly code: string; readonly message: string };
+}
+
+const RENDER_KEYS = [
+    'camera',
+    'width',
+    'height',
+    'passes',
+    'shade',
+    'line',
+    'lineWidth',
+    'bones',
+    'bone',
+    'boneWidth',
+    'weightJoint',
+    'depthRange',
+    'pose',
+    'clip',
+] as const;
+
 /**
  * Locates the staged VMZ workbench build.
  *
  * Explicit argument wins over `OPEN3D_GUI`, then the `dist/gui` shipped next to
- * this module. A missing build is reported with the paths tried, never replaced
+ * this module. A missing build is reported with the path tried, never replaced
  * by a development server or an empty page.
  */
 export function workbenchContentDir(explicit?: string): string {
@@ -50,45 +85,369 @@ export function workbenchContentDir(explicit?: string): string {
     return require(resolve(here, 'gui'), 'the shipped workbench UI');
 }
 
-let sessionSerial = 0;
+/** Splits an SDK error message like `invalid_input: ...` into code and text. */
+function failure(error: unknown): { code: string; message: string } {
+    const message = error instanceof Error ? error.message : String(error);
+    const match = /^([a-z0-9_]+):\s*(.*)$/s.exec(message);
+    return match ? { code: match[1]!, message: match[2] ?? message } : { code: 'error', message };
+}
+
+/** Writes one file through a sibling temporary file, then swaps it in. */
+function writeAtomic(target: string, data: string | Uint8Array): void {
+    const temporary = `${target}.tmp-${process.pid}-${Date.now()}`;
+    try {
+        writeFileSync(temporary, data);
+        renameSync(temporary, target);
+    }
+    catch (error) {
+        try {
+            if (existsSync(temporary)) unlinkSync(temporary);
+        }
+        catch {
+            // A leftover temporary file never hides the original write failure.
+        }
+        throw error;
+    }
+}
+
+function renderAnswer(image: RenderImage): { width: number; height: number; coveredPixels: number; revision: number; images: Record<string, string> } {
+    const images: Record<string, string> = {};
+    for (const pass of image.passes()) {
+        images[pass] = Buffer.from(image.png(pass)).toString('base64');
+    }
+    return { width: image.width, height: image.height, coveredPixels: image.coveredPixels, revision: image.revision, images };
+}
+
+/**
+ * One live editing session behind the workbench window.
+ *
+ * It owns the only `Project` and its undo history. Every request carries the
+ * session id and base revision it was written against; a stale session or
+ * revision is refused without touching the project. Requests are plain JSON
+ * objects so the same handler serves the WebView page and tests.
+ */
+export class WorkbenchSession {
+    readonly project: Project;
+    readonly sessionId: string;
+    private projectPath: string | undefined;
+    private savedText: string;
+    private diskText: string | null;
+
+    constructor(project: Project, options: WorkbenchSessionOptions = {}) {
+        this.project = project;
+        this.sessionId = options.sessionId ?? `workbench-${process.pid}-${Date.now()}`;
+        this.projectPath = options.projectPath === undefined ? undefined : resolve(options.projectPath);
+        this.savedText = project.current().text;
+        this.diskText = null;
+        if (this.projectPath !== undefined && existsSync(this.projectPath)) {
+            this.diskText = readFileSync(this.projectPath, 'utf8');
+        }
+    }
+
+    get revision(): number {
+        return this.project.revision;
+    }
+
+    get dirty(): boolean {
+        return this.project.current().text !== this.savedText;
+    }
+
+    get canUndo(): boolean {
+        return this.project.canUndo;
+    }
+
+    get canRedo(): boolean {
+        return this.project.canRedo;
+    }
+
+    /** Answers one request as a `{ type: 'reply', id, ok, ... }` object. */
+    handle(request: Record<string, unknown>): Record<string, unknown> {
+        const id = request.id ?? null;
+        const kind = typeof request.type === 'string' ? request.type : '';
+        try {
+            const data = this.dispatch(kind, request);
+            return { type: 'reply', id, ok: true, data };
+        }
+        catch (error) {
+            const { code, message } = failure(error);
+            return { type: 'reply', id, ok: false, error: { code, message } };
+        }
+    }
+
+    private checkSession(request: Record<string, unknown>): void {
+        const named = request.sessionId;
+        if (typeof named === 'string' && named !== this.sessionId) {
+            throw new Error(`stale_session: request names session \`${named}\`, the live session is \`${this.sessionId}\``);
+        }
+    }
+
+    private checkRevision(request: Record<string, unknown>): void {
+        const declared = request.baseRevision ?? request.revision;
+        if (typeof declared === 'number' && declared !== this.project.revision) {
+            throw new Error(`stale_revision: the project is at revision ${this.project.revision}, the request was for ${declared}`);
+        }
+    }
+
+    private mutationAnswer(commit: { document: ModelDocument; results: readonly unknown[]; revision: number; changed: unknown }): Record<string, unknown> {
+        return {
+            sessionId: this.sessionId,
+            revision: this.project.revision,
+            changed: commit.changed,
+            results: commit.results,
+            summary: this.project.current().summary(),
+            details: this.details(),
+            dirty: this.dirty,
+            canUndo: this.canUndo,
+            canRedo: this.canRedo,
+        };
+    }
+
+    /** Definition-level authoring data the summary omits, such as modifier layers. */
+    private details(): { definitions: { id: number; modifiers: unknown[] }[] } {
+        try {
+            const document = JSON.parse(this.project.current().text) as { definitions?: { id: number; modifiers?: unknown[] }[] };
+            return {
+                definitions: (document.definitions ?? []).map((definition) => ({
+                    id: definition.id,
+                    modifiers: Array.isArray(definition.modifiers) ? definition.modifiers : [],
+                })),
+            };
+        }
+        catch {
+            return { definitions: [] };
+        }
+    }
+
+    private sessionInfo(): Record<string, unknown> {
+        return {
+            protocol: 'open-3d.gui/v0',
+            sessionId: this.sessionId,
+            revision: this.project.revision,
+            dirty: this.dirty,
+            canUndo: this.canUndo,
+            canRedo: this.canRedo,
+            projectPath: this.projectPath ?? null,
+            build: native.build(),
+            capabilities: {
+                readOnly: false,
+                passes: ['clay', 'wire', 'normals', 'depth', 'objectId', 'material', 'bones', 'weights'],
+                formats: ['obj', 'glb'],
+                editing: ['transform', 'modifiers', 'materials', 'visibility', 'undo-redo', 'save', 'export'],
+            },
+            summary: this.project.current().summary(),
+            details: this.details(),
+        };
+    }
+
+    private dispatch(kind: string, request: Record<string, unknown>): unknown {
+        switch (kind) {
+            case 'session.open':
+            case 'session.info':
+                this.checkSession(request);
+                return this.sessionInfo();
+            case 'scene.list':
+                this.checkSession(request);
+                this.checkRevision(request);
+                return { sessionId: this.sessionId, revision: this.project.revision, summary: this.project.current().summary(), details: this.details() };
+            case 'scene.check': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const checkRequest: CheckRequest = {};
+                if (request.pose !== undefined && request.pose !== null) (checkRequest as { pose?: unknown }).pose = request.pose;
+                if (request.clip !== undefined && request.clip !== null) (checkRequest as { clip?: unknown }).clip = request.clip;
+                if (request.anchors !== undefined) (checkRequest as { anchors?: unknown }).anchors = request.anchors;
+                if (typeof request.restToleranceMm === 'number') (checkRequest as { restToleranceMm?: number }).restToleranceMm = request.restToleranceMm;
+                return { sessionId: this.sessionId, revision: this.project.revision, report: this.project.current().check(checkRequest) };
+            }
+            case 'view.render': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const options: Record<string, unknown> = {};
+                for (const key of RENDER_KEYS) {
+                    if (request[key] !== undefined && request[key] !== null) options[key] = request[key];
+                }
+                const image = this.project.current().render(options as unknown as RenderOptions);
+                return {
+                    sessionId: this.sessionId,
+                    revision: this.project.revision,
+                    viewId: request.viewId ?? null,
+                    requestId: request.requestId ?? null,
+                    frame: renderAnswer(image),
+                };
+            }
+            case 'edit.commit': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const commands = request.commands;
+                if (!Array.isArray(commands)) throw new Error('invalid_input: edit.commit needs a `commands` array');
+                const commit = this.project.edit(commands as Command[], { base: this.project.revision });
+                return this.mutationAnswer(commit);
+            }
+            case 'edit.undo': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const commit = this.project.undo(this.project.revision);
+                return this.mutationAnswer(commit);
+            }
+            case 'edit.redo': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const commit = this.project.redo(this.project.revision);
+                return this.mutationAnswer(commit);
+            }
+            case 'project.save': {
+                this.checkSession(request);
+                const revision = this.project.revision;
+                const text = this.project.current().text;
+                const requested = typeof request.path === 'string' && request.path.length > 0 ? resolve(request.path) : this.projectPath;
+                if (requested === undefined) {
+                    return { sessionId: this.sessionId, revision, saved: false, dirty: this.dirty, text };
+                }
+                if (existsSync(requested)) {
+                    const onDisk = readFileSync(requested, 'utf8');
+                    if (this.diskText !== null && onDisk !== this.diskText && requested === this.projectPath) {
+                        throw new Error(`disk_changed: ${requested} was modified outside the workbench since it was opened or saved`);
+                    }
+                }
+                writeAtomic(requested, text);
+                this.projectPath = requested;
+                this.savedText = text;
+                this.diskText = text;
+                return {
+                    sessionId: this.sessionId,
+                    revision,
+                    saved: true,
+                    path: requested,
+                    bytes: Buffer.byteLength(text, 'utf8'),
+                    dirty: this.dirty,
+                    canUndo: this.canUndo,
+                    canRedo: this.canRedo,
+                };
+            }
+            case 'export.start': {
+                this.checkSession(request);
+                const revision = this.project.revision;
+                const format = request.format === 'obj' ? 'obj' : request.format === 'glb' ? 'glb' : '';
+                if (format === '') throw new Error('invalid_input: export.start takes format `glb` or `obj`');
+                const base = this.projectPath === undefined ? undefined : this.projectPath.replace(/\.[^.\\/]+$/, '');
+                const target = typeof request.path === 'string' && request.path.length > 0
+                    ? resolve(request.path)
+                    : base === undefined
+                        ? undefined
+                        : `${base}.${format}`;
+                if (target === undefined) throw new Error('invalid_input: export.start needs a `path` when the session has no project file');
+                const options = (request.options ?? {}) as { generator?: string; fps?: number; clips?: readonly string[]; name?: string };
+                const document = this.project.current();
+                const bytes = format === 'glb'
+                    ? document.exportGlb({ ...(options.generator ? { generator: options.generator } : {}), ...(options.fps ? { fps: options.fps } : {}), ...(options.clips ? { clips: options.clips } : {}) })
+                    : new TextEncoder().encode(document.exportObj({ ...(options.name ? { name: options.name } : {}) }));
+                writeAtomic(target, bytes);
+                return { sessionId: this.sessionId, revision, format, path: target, bytes: bytes.length };
+            }
+            case 'clip.sample': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const evaluate: {
+                    pose?: unknown;
+                    clip?: unknown;
+                    fps?: number;
+                } = {};
+                if (request.pose !== undefined && request.pose !== null) evaluate.pose = request.pose;
+                if (request.clip !== undefined && request.clip !== null) evaluate.clip = request.clip;
+                if (typeof request.fps === 'number') evaluate.fps = request.fps;
+                return { sessionId: this.sessionId, revision: this.project.revision, evaluation: this.project.current().evaluate(evaluate as EvaluateRequest) };
+            }
+            case 'view.pick':
+                throw new Error('not_implemented: viewport picking is not wired yet; select from the object tree');
+            case 'task.cancel':
+                return { cancelled: false };
+            default:
+                throw new Error(`unknown_type: unknown message type \`${kind}\``);
+        }
+    }
+}
+
+let active: { session: WorkbenchSession; canvas: { width: number; height: number } } | null = null;
 
 /**
  * Opens the desktop workbench window for a project.
  *
- * The project text is copied into the session at open time; the returned
- * session id lets later requests be rejected once a newer session replaces it.
- * A second open while a window is alive answers `{ opened: false }` and leaves
- * the current window untouched.
+ * The main package keeps the only `Project` and its undo history in a
+ * {@link WorkbenchSession}; the window only exchanges JSON requests. A second
+ * open while a window is alive answers `{ opened: false }` and leaves the
+ * current window and session untouched.
  */
 export function openWorkbench(options: WorkbenchOpenOptions = {}): WorkbenchOpenResult {
     const contentDir = workbenchContentDir(options.contentDir);
-    let project: string;
-    if (options.project === undefined) {
-        project = ModelDocument.create().text;
+    let project: Project;
+    let projectPath = options.projectPath;
+    if (options.project instanceof Project) {
+        project = options.project;
     }
     else if (typeof options.project === 'string') {
-        project = ModelDocument.open(options.project).text;
+        project = Project.open(options.project);
     }
     else if (options.project instanceof ModelDocument) {
-        project = options.project.text;
+        project = Project.open(options.project.text);
+    }
+    else if (projectPath !== undefined) {
+        const text = readFileSync(resolve(projectPath), 'utf8');
+        projectPath = resolve(projectPath);
+        project = Project.open(text);
     }
     else {
-        project = options.project.current().text;
+        project = Project.create();
     }
-    sessionSerial += 1;
-    const sessionId = `workbench-${process.pid}-${sessionSerial}`;
+    const serial = ((globalThis as { __open3dWorkbenchSerial?: number }).__open3dWorkbenchSerial ?? 0) + 1;
+    (globalThis as { __open3dWorkbenchSerial?: number }).__open3dWorkbenchSerial = serial;
+    const sessionId = `workbench-${process.pid}-${serial}`;
+    const projectSession = new WorkbenchSession(project, { sessionId, ...(projectPath !== undefined ? { projectPath } : {}) });
     const title = options.title ?? 'Open3D Workbench';
-    const raw = native.openGui(JSON.stringify({ contentDir, title, project, sessionId }));
-    return JSON.parse(raw) as WorkbenchOpenResult;
+    const raw = native.openGui(JSON.stringify({ contentDir, title, sessionId, revision: project.revision }));
+    const result = JSON.parse(raw) as WorkbenchOpenResult;
+    if (result.opened) {
+        active = { session: projectSession, canvas: { width: 1080, height: 760 } };
+    }
+    return result;
 }
 
-/** Pumps one batch of window messages; `false` once the window has closed. */
+/**
+ * Pumps one batch of window messages and answers every page request in order.
+ *
+ * Returns `false` once the window is gone. Requests are handled synchronously
+ * by the active `WorkbenchSession`, so an old frame cannot overwrite a newer
+ * revision: the page tags each render with its base revision and the session
+ * refuses a revision it has moved past.
+ */
 export function pumpWorkbenchEvents(): boolean {
-    return native.pumpEvents();
+    const requests = native.pumpEvents();
+    if (requests === null) {
+        active = null;
+        return false;
+    }
+    if (active === null) {
+        const parsed = JSON.parse(requests) as Record<string, unknown>[];
+        for (const request of parsed) {
+            native.guiReply(JSON.stringify({ type: 'reply', id: request.id ?? null, ok: false, error: { code: 'gui_not_ready', message: 'no workbench session is active' } }));
+        }
+        return native.isGuiOpen();
+    }
+    const session = active.session;
+    for (const request of JSON.parse(requests) as Record<string, unknown>[]) {
+        const reply: WorkbenchReply = session.handle(request) as unknown as WorkbenchReply;
+        native.guiReply(JSON.stringify(reply));
+    }
+    return native.isGuiOpen();
+}
+
+/** The live session behind the window, or `undefined` when none is open. */
+export function activeWorkbenchSession(): WorkbenchSession | undefined {
+    return active?.session;
 }
 
 /** Closes the workbench window and releases its session. */
 export function closeWorkbench(): void {
+    active = null;
     native.closeGui();
 }
 
