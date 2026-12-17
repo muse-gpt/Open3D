@@ -7,16 +7,25 @@ import test from 'node:test';
 import { inflateSync } from 'node:zlib';
 
 import {
+    AnimeFacePresetB,
+    AnimeHairBob,
+    AnimeHairLong,
+    AnimeHairPresetBob,
     AnimeSoftHead,
     ModelDocument,
+    PRESET_SCHEMA,
     Project,
+    applyPreset,
+    capturePreset,
     closeWorkbench,
     composeQuaternions,
     createDocument,
     defineModel,
     isWorkbenchOpen,
     param,
+    parsePreset,
     quaternionFromAxisAngle,
+    serializePreset,
     workbenchContentDir,
 } from '../dist/index.js';
 
@@ -2099,4 +2108,50 @@ test('the workbench adapter stays headless and refuses a missing UI directory', 
     assert.throws(() => workbenchContentDir('Z:/open3d-missing-ui-dir'), /gui_missing/);
     assert.equal(isWorkbenchOpen(), false, 'a missing UI never opens a window');
     closeWorkbench();
+});
+
+test('presets store parts, params and overrides without copying meshes', () => {
+    const project = Project.create();
+    project.model.place(AnimeSoftHead, { key: 'head', params: { faceWidth: 1, withHair: 0 } });
+    project.model.place(AnimeHairLong, { key: 'hair' });
+    const material = project.edit([{ kind: 'add-material', name: 'hair-blue', color: '#7fa8ff' }]).results[0].slot;
+    const hairCapId = project.current().summary().objects.find((object) => object.name === 'hair/cap').id;
+    project.edit([{ kind: 'override-material', object: hairCapId, slot: 0, material }]);
+    applyPreset(project, AnimeFacePresetB);
+    assert.ok(Math.abs(project.inspectModel('head').params.faceWidth - 0.94) < 1e-4, 'the face preset changes the head');
+    assert.equal(project.inspectModel('hair').definitionKey, 'hair/anime-long', 'the face preset leaves the hair part alone');
+    project.undo();
+    assert.equal(project.inspectModel('head').params.faceWidth, 1, 'one undo restores the previous face');
+    applyPreset(project, AnimeHairPresetBob);
+    assert.equal(project.inspectModel('hair').definitionKey, 'hair/anime-bob', 'the hair preset swaps the part definition');
+    const swapped = project.current().summary();
+    const newHairCap = swapped.objects.find((object) => object.name === 'hair/cap');
+    assert.ok(newHairCap.materialOverrides.some((entry) => entry.slot === 0 && entry.material === material), 'placement overrides survive the part swap');
+    project.undo();
+    assert.equal(project.inspectModel('hair').definitionKey, 'hair/anime-long');
+    const captured = capturePreset(project, 'custom-1', { paths: ['head', 'hair'], note: 'custom' });
+    assert.equal(captured.schema, PRESET_SCHEMA);
+    assert.equal(captured.parts.length, 2);
+    assert.ok(captured.overrides.some((override) => override.object === 'hair/cap' && override.material === material));
+    assert.ok(!JSON.stringify(captured).includes('"vertices"'), 'presets store no mesh data');
+    const parsed = parsePreset(serializePreset(captured));
+    assert.equal(parsed.name, 'custom-1');
+    assert.deepEqual(parsed.parts.map((part) => part.definition), ['heads/anime-soft', 'hair/anime-long']);
+    applyPreset(project, AnimeFacePresetB);
+    applyPreset(project, parsed);
+    assert.equal(project.inspectModel('head').params.faceWidth, 1, 'applying the saved preset restores its face parameters');
+    assert.throws(() => parsePreset('{"schema":"open-3d.preset/v9"}'), /schema/);
+    const revision = project.revision;
+    assert.throws(() => applyPreset(project, { ...parsed, parts: [{ ...parsed.parts[0], definition: 'missing/model' }] }), /not loaded/);
+    assert.equal(project.revision, revision, 'a refused preset leaves the project unchanged');
+    const bob = defineModel({
+        key: 'test/preset-part',
+        slot: 'anime-hair',
+        params: { size: param.length({ default: 10, min: 1, max: 40 }) },
+        build(m, p) {
+            m.edit([{ kind: 'add-boxy', name: 'cap', size: [p.size, 10, 10] }]);
+        },
+    });
+    assert.equal(bob.slot, 'anime-hair');
+    assert.equal(bob.revision, '1');
 });

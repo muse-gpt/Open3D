@@ -94,6 +94,10 @@ export interface ModelInstanceRef {
 /** Authoring specification of one reusable model module. */
 export interface ModelSpecification<P extends ModelParams> {
     readonly key: string;
+    /** Optional part slot shared by swappable definitions, such as one hair family. */
+    readonly slot?: string;
+    /** Optional source revision of this asset, recorded in saved presets. */
+    readonly revision?: string;
     readonly params?: P;
     readonly build: (m: ModelContext, values: ParamValues<P>) => void | ModelBuildOutput;
 }
@@ -102,6 +106,8 @@ export interface ModelSpecification<P extends ModelParams> {
 export interface ModelDef<P extends ModelParams = ModelParams> {
     readonly kind: 'ModelDef';
     readonly key: string;
+    readonly slot?: string;
+    readonly revision: string;
     readonly params: P;
     readonly build: (m: ModelContext, values: ParamValues<P>) => void | ModelBuildOutput;
 }
@@ -117,11 +123,28 @@ export function defineModel<P extends ModelParams>(specification: ModelSpecifica
     const definition: ModelDef<P> = Object.freeze({
         kind: 'ModelDef' as const,
         key: specification.key,
+        ...(specification.slot ? { slot: specification.slot } : {}),
+        revision: specification.revision ?? '1',
         params: Object.freeze({ ...(specification.params ?? {}) }) as P,
         build: specification.build,
     });
     definedModels.set(specification.key, definition as unknown as ModelDef<ModelParams>);
     return definition;
+}
+
+/** Resolves one registered model definition by its asset key. */
+export function lookupModelDefinition(key: string): ModelDef<ModelParams> | undefined {
+    return definedModels.get(key);
+}
+
+/** Lists every model definition registered in this process, in declaration order. */
+export function registeredModelDefinitions(): readonly ModelDef<ModelParams>[] {
+    return [...definedModels.values()];
+}
+
+/** Resolves one parameter set over a definition's declared defaults. */
+export function resolveModelParams(definition: ModelDef<ModelParams>, overrides?: Readonly<Record<string, number | string>>): Record<string, number | string> {
+    return resolveParams(definition, overrides as Partial<ParamValues<ModelParams>> | undefined);
 }
 
 /** Parameter overrides accepted by the options-shaped reconfigure call. */

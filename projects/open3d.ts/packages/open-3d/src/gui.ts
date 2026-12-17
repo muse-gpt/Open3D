@@ -13,7 +13,11 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ModelDocument } from './document.js';
 import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass } from './document.js';
+import { lookupModelDefinition, registeredModelDefinitions } from './model.js';
+import type { ModelInstanceRef, ModelParamSpec } from './model.js';
 import { native } from './native.js';
+import { applyPreset, capturePreset, listPresets, lookupPreset, parsePreset, serializePreset } from './preset.js';
+import type { ModelPreset } from './preset.js';
 import { Project } from './project.js';
 
 /**
@@ -152,6 +156,34 @@ function failure(error: unknown): { code: string; message: string } {
     return match ? { code: match[1]!, message: match[2] ?? message } : { code: 'error', message };
 }
 
+/** Turns model or preset validation errors into an `invalid_input` reply. */
+function inputError(error: unknown): Error {
+    const message = error instanceof Error ? error.message : String(error);
+    return /^[a-z0-9_]+:\s/.test(message) ? (error instanceof Error ? error : new Error(message)) : new Error(`invalid_input: ${message}`);
+}
+
+/** Reads a JSON parameter record of finite numbers and strings. */
+function readParams(value: unknown, optional: boolean): Record<string, number | string> | undefined {
+    if (value === undefined || value === null) return optional ? undefined : {};
+    if (typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_input: `params` must be an object');
+    const params: Record<string, number | string> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+        if (typeof item === 'number') {
+            if (!Number.isFinite(item)) throw new Error(`invalid_input: parameter \`${key}\` must be finite`);
+            params[key] = item;
+        }
+        else if (typeof item === 'string') params[key] = item;
+        else throw new Error(`invalid_input: parameter \`${key}\` must be a number or string`);
+    }
+    return params;
+}
+
+function plainSpecs(params: Readonly<Record<string, ModelParamSpec>>): Record<string, Record<string, unknown>> {
+    const specs: Record<string, Record<string, unknown>> = {};
+    for (const [key, spec] of Object.entries(params)) specs[key] = { ...spec };
+    return specs;
+}
+
 /** Writes one file through a sibling temporary file, then swaps it in. */
 function writeAtomic(target: string, data: string | Uint8Array): void {
     const temporary = `${target}.tmp-${process.pid}-${Date.now()}`;
@@ -236,6 +268,7 @@ export class WorkbenchSession {
     private projectPath: string | undefined;
     private savedText: string;
     private diskText: string | null;
+    private savedPresets: ModelPreset[] = [];
 
     constructor(project: Project, options: WorkbenchSessionOptions = {}) {
         this.currentProject = project;
@@ -318,10 +351,91 @@ export class WorkbenchSession {
         };
     }
 
+    /** Root model instances with parameter specs and same-slot swap alternatives. */
+    private modelDetails(): {
+        path: string;
+        key: string;
+        definitionKey: string;
+        definitionRevision: string;
+        slot: string | null;
+        params: Record<string, number | string>;
+        specs: Record<string, Record<string, unknown>>;
+        alternatives: { key: string; revision: string; params: Record<string, Record<string, unknown>> }[];
+    }[] {
+        return this.project
+            .model.list()
+            .filter((entry) => !entry.path.includes('/'))
+            .map((entry) => {
+                const definition = lookupModelDefinition(entry.definitionKey);
+                const slot = definition?.slot ?? null;
+                const alternatives =
+                    slot === null
+                        ? []
+                        : registeredModelDefinitions()
+                              .filter((candidate) => candidate.slot === slot)
+                              .map((candidate) => ({
+                                  key: candidate.key,
+                                  revision: candidate.revision,
+                                  params: plainSpecs(candidate.params),
+                              }));
+                return {
+                    path: entry.path,
+                    key: entry.key,
+                    definitionKey: entry.definitionKey,
+                    definitionRevision: definition?.revision ?? '1',
+                    slot,
+                    params: { ...entry.params },
+                    specs: definition ? plainSpecs(definition.params) : {},
+                    alternatives,
+                };
+            });
+    }
+
+    /** Built-in presets plus presets saved in this session. */
+    private presets(): readonly ModelPreset[] {
+        const seen = new Set<string>();
+        const combined: ModelPreset[] = [];
+        for (const preset of [...this.savedPresets, ...listPresets()]) {
+            if (seen.has(preset.name)) continue;
+            seen.add(preset.name);
+            combined.push(preset);
+        }
+        return combined;
+    }
+
+    /** Answer shared by model reconfigure, part swap and preset apply. */
+    private modelAnswer(instance: ModelInstanceRef, before: ModelDocument, kind: string): Record<string, unknown> {
+        const after = this.project.current();
+        return {
+            sessionId: this.sessionId,
+            revision: this.project.revision,
+            changed: after.changesSince(before),
+            results: [
+                {
+                    kind,
+                    path: instance.path,
+                    key: instance.key,
+                    definitionKey: instance.definitionKey,
+                    params: instance.params,
+                    ports: instance.ports,
+                    objects: instance.objects,
+                    definitions: instance.definitions,
+                },
+            ],
+            summary: after.summary(),
+            details: this.details(),
+            dirty: this.dirty,
+            canUndo: this.canUndo,
+            canRedo: this.canRedo,
+        };
+    }
+
     /** Definition-level authoring data the summary omits, such as modifier layers and clip lengths. */
     private details(): {
         definitions: { id: number; modifiers: unknown[]; morphs: { name: string; weight: number }[] }[];
         clips: { name: string; length: number }[];
+        models: ReturnType<WorkbenchSession['modelDetails']>;
+        presets: readonly ModelPreset[];
     } {
         try {
             const document = JSON.parse(this.project.current().text) as {
@@ -342,10 +456,12 @@ export class WorkbenchSession {
                 clips: (document.clips ?? [])
                     .filter((clip) => typeof clip.name === 'string')
                     .map((clip) => ({ name: clip.name as string, length: typeof clip.length === 'number' && clip.length > 0 ? clip.length : 1 })),
+                models: this.modelDetails(),
+                presets: this.presets(),
             };
         }
         catch {
-            return { definitions: [], clips: [] };
+            return { definitions: [], clips: [], models: [], presets: this.presets() };
         }
     }
 
@@ -377,7 +493,7 @@ export class WorkbenchSession {
                 formats: readOnly ? [] : ['obj', 'glb', 'wav'],
                 editing: readOnly
                     ? []
-                    : ['transform', 'modifiers', 'materials', 'visibility', 'audio', 'undo-redo', 'save', 'export', 'open', 'reload'],
+                    : ['transform', 'modifiers', 'materials', 'visibility', 'audio', 'models', 'presets', 'undo-redo', 'save', 'export', 'open', 'reload'],
             },
             ...(this.initial === undefined ? {} : { initial: this.initial }),
             summary: this.project.current().summary(),
@@ -395,7 +511,17 @@ export class WorkbenchSession {
     }
 
     private dispatch(kind: string, request: Record<string, unknown>): unknown {
-        const writes = ['edit.commit', 'edit.undo', 'edit.redo', 'project.save', 'export.start'];
+        const writes = [
+            'edit.commit',
+            'edit.undo',
+            'edit.redo',
+            'project.save',
+            'export.start',
+            'model.reconfigure',
+            'model.replace',
+            'preset.apply',
+            'preset.save',
+        ];
         if (this.mode === 'viewer' && writes.includes(kind)) {
             throw new Error(`read_only: the viewer refuses \`${kind}\`; open the file in \`open-3d editor\` to change it`);
         }
@@ -654,6 +780,138 @@ export class WorkbenchSession {
                 const frame = typeof request.frame === 'number' ? request.frame : undefined;
                 const playback = native.audioPlaybackControl(action, frame);
                 return { sessionId: this.sessionId, revision: this.project.revision, playback };
+            }
+            case 'model.reconfigure': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const path = request.path;
+                if (typeof path !== 'string' || path.trim() === '') throw new Error('invalid_input: model.reconfigure needs a `path`');
+                const params = readParams(request.params, false) ?? {};
+                const preserve = request.preserve === undefined ? true : Boolean(request.preserve);
+                const before = this.project.current();
+                let instance: ModelInstanceRef;
+                try {
+                    instance = this.project.model.reconfigure(path, { params, preserve });
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return this.modelAnswer(instance, before, 'model-reconfigure');
+            }
+            case 'model.replace': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const path = request.path;
+                if (typeof path !== 'string' || path.trim() === '') throw new Error('invalid_input: model.replace needs a `path`');
+                const definition = request.definition;
+                if (typeof definition !== 'string' || definition.trim() === '') {
+                    throw new Error('invalid_input: model.replace needs a `definition` key');
+                }
+                const params = readParams(request.params, true);
+                const preserve = request.preserve === undefined ? true : Boolean(request.preserve);
+                const before = this.project.current();
+                let instance: ModelInstanceRef;
+                try {
+                    instance = this.project.model.replace(path, definition, { ...(params === undefined ? {} : { params }), preserve });
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return this.modelAnswer(instance, before, 'model-replace');
+            }
+            case 'preset.apply': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                let preset: ModelPreset;
+                if (typeof request.name === 'string' && request.name.trim() !== '') {
+                    const found = this.savedPresets.find((entry) => entry.name === request.name) ?? lookupPreset(request.name);
+                    if (!found) throw new Error(`invalid_input: preset \`${request.name}\` is not registered`);
+                    preset = found;
+                }
+                else if (request.preset !== undefined && request.preset !== null && typeof request.preset === 'object') {
+                    try {
+                        preset = parsePreset(JSON.stringify(request.preset));
+                    }
+                    catch (error) {
+                        throw inputError(error);
+                    }
+                }
+                else {
+                    throw new Error('invalid_input: preset.apply needs a preset `name` or object');
+                }
+                const before = this.project.current();
+                let applied;
+                try {
+                    applied = applyPreset(this.project, preset);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                const after = this.project.current();
+                return {
+                    sessionId: this.sessionId,
+                    revision: this.project.revision,
+                    preset: applied.name,
+                    changed: after.changesSince(before),
+                    results: [
+                        {
+                            kind: 'preset-apply',
+                            name: applied.name,
+                            parts: applied.parts.map((part) => ({
+                                path: part.path,
+                                key: part.key,
+                                definitionKey: part.definitionKey,
+                                params: part.params,
+                            })),
+                        },
+                    ],
+                    summary: after.summary(),
+                    details: this.details(),
+                    dirty: this.dirty,
+                    canUndo: this.canUndo,
+                    canRedo: this.canRedo,
+                };
+            }
+            case 'preset.save': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const name = typeof request.name === 'string' ? request.name.trim() : '';
+                if (!/^[a-z0-9][a-z0-9._-]*$/i.test(name)) {
+                    throw new Error('invalid_input: preset.save needs a simple `name` such as `my-face`');
+                }
+                const paths =
+                    Array.isArray(request.paths) && request.paths.every((entry) => typeof entry === 'string')
+                        ? (request.paths as string[])
+                        : undefined;
+                const note = typeof request.note === 'string' && request.note.length > 0 ? request.note : undefined;
+                const preset = capturePreset(this.project, name, {
+                    ...(paths === undefined ? {} : { paths }),
+                    ...(note === undefined ? {} : { note }),
+                });
+                let target: string | undefined;
+                if (typeof request.path === 'string' && request.path.length > 0) target = resolve(request.path);
+                else if (this.projectPath !== undefined) target = `${this.projectPath.replace(/\.[^.\\/]+$/, '')}.${name}.preset.json`;
+                let saved = false;
+                if (target !== undefined) {
+                    try {
+                        writeAtomic(target, serializePreset(preset));
+                        saved = true;
+                    }
+                    catch (error) {
+                        throw new Error(`save_failed: ${error instanceof Error ? error.message : String(error)}`);
+                    }
+                }
+                this.savedPresets = this.savedPresets.filter((entry) => entry.name !== name);
+                this.savedPresets.push(preset);
+                return {
+                    sessionId: this.sessionId,
+                    revision: this.project.revision,
+                    name,
+                    saved,
+                    ...(target === undefined ? {} : { path: target }),
+                    preset,
+                    details: this.details(),
+                };
             }
             case 'task.cancel':
                 return { cancelled: false };

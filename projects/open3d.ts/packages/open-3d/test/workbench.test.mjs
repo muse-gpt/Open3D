@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { Project, WorkbenchSession } from '../dist/index.js';
+import { AnimeHairBob, AnimeHairLong, AnimeSoftHead, Project, WorkbenchSession } from '../dist/index.js';
 
 function hingeProject() {
     const project = Project.create();
@@ -505,7 +505,7 @@ test('the viewer session refuses writes and hands its view to the editor', () =>
     assert.deepEqual(info.data.capabilities.formats, []);
 
     const revision = project.revision;
-    for (const type of ['edit.commit', 'edit.undo', 'edit.redo', 'project.save', 'export.start']) {
+    for (const type of ['edit.commit', 'edit.undo', 'edit.redo', 'project.save', 'export.start', 'model.reconfigure', 'model.replace', 'preset.apply', 'preset.save']) {
         const refused = ask(session, { type, baseRevision: revision, commands: [] });
         assert.equal(refused.ok, false, type + ' is refused in the viewer');
         assert.equal(refused.error.code, 'read_only');
@@ -526,6 +526,62 @@ test('the viewer session refuses writes and hands its view to the editor', () =>
     assert.deepEqual(handoff.data.initial.camera, camera);
     assert.deepEqual(handoff.data.initial.clip, { name: 'wave', frame: 6 });
     assert.equal(handoff.data.initial.frame, 6);
+});
+
+test('the workbench reconfigures parts, swaps hair and applies presets as single undo steps', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'open3d-model-session-'));
+    try {
+        const project = Project.create();
+        project.model.place(AnimeSoftHead, { key: 'head', params: { faceWidth: 1, withHair: 0 } });
+        project.model.place(AnimeHairLong, { key: 'hair' });
+        const session = new WorkbenchSession(project, { sessionId: 'models', projectPath: join(dir, 'char.json') });
+        const info = ask(session, { type: 'session.open' });
+        assert.equal(info.ok, true);
+        const models = info.data.details.models;
+        assert.equal(models.length, 2);
+        const head = models.find((entry) => entry.path === 'head');
+        const hair = models.find((entry) => entry.path === 'hair');
+        assert.ok(head.specs.faceWidth && head.specs.faceWidth.kind === 'scalar');
+        assert.equal(hair.slot, 'anime-hair');
+        assert.deepEqual(hair.alternatives.map((entry) => entry.key).sort(), ['hair/anime-bob', 'hair/anime-long']);
+        assert.ok(info.data.details.presets.some((entry) => entry.name === 'anime-face-b'));
+        const stale = ask(session, { type: 'model.reconfigure', baseRevision: 0, path: 'head', params: { faceWidth: 1.1 } });
+        assert.equal(stale.ok, false);
+        assert.equal(stale.error.code, 'stale_revision');
+        const face = ask(session, { type: 'model.reconfigure', baseRevision: info.data.revision, path: 'head', params: { faceWidth: 1.1 } });
+        assert.equal(face.ok, true, JSON.stringify(face));
+        assert.equal(face.data.results[0].kind, 'model-reconfigure');
+        assert.equal(face.data.details.models.find((entry) => entry.path === 'head').params.faceWidth, 1.1);
+        const swapped = ask(session, { type: 'model.replace', baseRevision: face.data.revision, path: 'hair', definition: 'hair/anime-bob' });
+        assert.equal(swapped.ok, true, JSON.stringify(swapped));
+        assert.equal(swapped.data.results[0].definitionKey, 'hair/anime-bob');
+        const applied = ask(session, { type: 'preset.apply', baseRevision: swapped.data.revision, name: 'anime-face-a' });
+        assert.equal(applied.ok, true, JSON.stringify(applied));
+        assert.equal(applied.data.details.models.find((entry) => entry.path === 'head').params.faceWidth, 1);
+        assert.equal(applied.data.details.models.find((entry) => entry.path === 'hair').definitionKey, 'hair/anime-bob', 'a face preset leaves the hair swap in place');
+        const undone = ask(session, { type: 'edit.undo', baseRevision: applied.data.revision });
+        assert.equal(undone.ok, true, JSON.stringify(undone));
+        assert.ok(
+            Math.abs(undone.data.details.models.find((entry) => entry.path === 'head').params.faceWidth - 1.1) < 1e-4,
+            'one undo restores the preset edit',
+        );
+        const saved = ask(session, { type: 'preset.save', baseRevision: undone.data.revision, name: 'custom-face', paths: ['head', 'hair'] });
+        assert.equal(saved.ok, true, JSON.stringify(saved));
+        assert.equal(saved.data.saved, true);
+        assert.ok(existsSync(saved.data.path), 'the preset file is written');
+        const stored = JSON.parse(readFileSync(saved.data.path, 'utf8'));
+        assert.equal(stored.schema, 'open-3d.preset/v0');
+        assert.deepEqual(stored.parts.map((part) => part.path), ['head', 'hair']);
+        assert.ok(saved.data.details.presets.some((entry) => entry.name === 'custom-face'));
+        const appliedSaved = ask(session, { type: 'preset.apply', baseRevision: saved.data.revision, name: 'custom-face' });
+        assert.equal(appliedSaved.ok, true, JSON.stringify(appliedSaved));
+        const invalid = ask(session, { type: 'model.replace', baseRevision: appliedSaved.data.revision, path: 'hair', definition: 'missing/hair' });
+        assert.equal(invalid.ok, false);
+        assert.equal(invalid.error.code, 'invalid_input');
+    }
+    finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test('the removed gui command exits before opening a window', () => {

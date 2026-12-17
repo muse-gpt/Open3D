@@ -207,6 +207,8 @@ type ModelPorts = Readonly<Record<string, ModelPort>>;
 /** Long layered hair matching the default anime head silhouette. */
 export const AnimeHairLong = defineModel({
     key: 'hair/anime-long',
+    slot: 'anime-hair',
+    revision: '1',
     params: {
         hairLength: param.scalar({ default: 1, min: 0.45, max: 1.6 }),
     },
@@ -218,6 +220,8 @@ export const AnimeHairLong = defineModel({
 /** Short swept bob sharing the same part names and counts as the long style. */
 export const AnimeHairBob = defineModel({
     key: 'hair/anime-bob',
+    slot: 'anime-hair',
+    revision: '1',
     params: {
         hairLength: param.scalar({ default: 0.7, min: 0.45, max: 1.6, note: 'bob length multiplier for the side and back locks' }),
     },
