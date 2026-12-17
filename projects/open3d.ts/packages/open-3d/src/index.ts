@@ -123,6 +123,7 @@ export type {
     ParamValues,
 } from './model.js';
 export { defineModel, modelInspect, modelInstances, modelPlace, param } from './model.js';
+export { AnimeSoftHead, DragonHorn, DragonWing } from './models/index.js';
 
 /** Version of the addon that answered, for host compatibility gates. */
 export function version(): string {
