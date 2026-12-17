@@ -32,6 +32,9 @@ use open3d::command::{
     VertexOffset, UvSample as CoreUvSample, WeightedVertex,
 };
 use open3d::{audio, Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
+use std::sync::Mutex;
+
+use media_audio::output::{AudioPlayer, LoopRange, PlaybackState};
 use wae_napi::{Bytes, Nullable, NullableField, Result, function, object, register_module};
 
 /// Library version used by `@wae/open-3d`.
@@ -1567,6 +1570,227 @@ fn audio_waveform(document: String, asset: String, bins: u32) -> Result<AudioWav
         frames: waveform.frames,
         peaks: waveform.peaks,
     })
+}
+
+/// Native device playback request within the timeline frame window.
+#[object(deny_unknown_fields)]
+struct AudioPlaybackRequestDto {
+    start_frame: Option<u32>,
+    end_frame: Option<u32>,
+    loop_enabled: Option<bool>,
+    monitor_gain: Option<f32>,
+    solo_tracks: Option<Vec<String>>,
+}
+
+/// Device playback snapshot: presented position, buffer lead and window bounds.
+#[object]
+struct AudioPlaybackStatusDto {
+    state: String,
+    position_frame: u32,
+    buffered_frames: u32,
+    total_frames: u32,
+    window_start_frame: u32,
+    window_end_frame: u32,
+    loop_enabled: bool,
+    finished: bool,
+    error: Option<String>,
+}
+
+struct PlaybackSlot {
+    player: AudioPlayer,
+    base_frame: u32,
+    end_frame: u32,
+    window_samples: usize,
+    loop_enabled: bool,
+    total_frames: u32,
+}
+
+static PLAYBACK: Mutex<Option<PlaybackSlot>> = Mutex::new(None);
+
+fn playback_state_name(state: PlaybackState) -> &'static str {
+    match state {
+        PlaybackState::Stopped => "stopped",
+        PlaybackState::Playing => "playing",
+        PlaybackState::Paused => "paused",
+        PlaybackState::Finished => "finished",
+    }
+}
+
+/// 窗口内的采样数换算为工程帧偏移；区间两端严格落在窗口首尾帧。
+fn samples_to_frame_offset(slot: &PlaybackSlot, samples: usize) -> u32 {
+    let span = slot.end_frame - slot.base_frame;
+    if slot.window_samples == 0 {
+        return 0;
+    }
+    let clamped = samples.min(slot.window_samples) as u64;
+    ((clamped * u64::from(span)) / slot.window_samples as u64) as u32
+}
+
+/// 工程帧偏移换算为窗口内的采样偏移。
+fn frame_offset_to_samples(slot: &PlaybackSlot, offset: u32) -> usize {
+    let span = slot.end_frame - slot.base_frame;
+    if span == 0 {
+        return 0;
+    }
+    ((u64::from(offset) * slot.window_samples as u64) / u64::from(span)) as usize
+}
+
+fn playback_status(slot: &PlaybackSlot) -> AudioPlaybackStatusDto {
+    let status = slot.player.status();
+    let position = slot.base_frame.saturating_add(samples_to_frame_offset(slot, status.position_frame)).min(slot.end_frame);
+    AudioPlaybackStatusDto {
+        state: playback_state_name(status.state).to_owned(),
+        position_frame: position,
+        buffered_frames: samples_to_frame_offset(slot, status.buffered_frames),
+        total_frames: slot.total_frames,
+        window_start_frame: slot.base_frame,
+        window_end_frame: slot.end_frame,
+        loop_enabled: slot.loop_enabled,
+        finished: status.finished,
+        error: status.error,
+    }
+}
+
+fn idle_playback_status() -> AudioPlaybackStatusDto {
+    AudioPlaybackStatusDto {
+        state: "stopped".to_owned(),
+        position_frame: 0,
+        buffered_frames: 0,
+        total_frames: 0,
+        window_start_frame: 0,
+        window_end_frame: 0,
+        loop_enabled: false,
+        finished: false,
+        error: None,
+    }
+}
+
+fn playback_lock() -> Result<std::sync::MutexGuard<'static, Option<PlaybackSlot>>> {
+    PLAYBACK.lock().map_err(|_| native_error(Error::media("the audio playback lock was poisoned")))
+}
+
+/// Starts native device playback of the timeline audio over a frame window.
+#[function(js_name = "audioPlaybackStart")]
+fn audio_playback_start(document: String, request: Option<AudioPlaybackRequestDto>) -> Result<AudioPlaybackStatusDto> {
+    let request = request.unwrap_or(AudioPlaybackRequestDto {
+        start_frame: None,
+        end_frame: None,
+        loop_enabled: None,
+        monitor_gain: None,
+        solo_tracks: None,
+    });
+    let timeline = audio::audio_state_typed(&document).map_err(native_error)?;
+    let Some(timeline) = timeline else {
+        return Err(native_error(Error::invalid_input("the document has no audio timeline to play")));
+    };
+    let total_frames = timeline.duration_frames;
+    let start_frame = request.start_frame.unwrap_or(0);
+    let end_frame = request.end_frame.unwrap_or(total_frames);
+    if start_frame >= end_frame || end_frame > total_frames {
+        return Err(native_error(Error::invalid_input(format!(
+            "playback window {start_frame}..{end_frame} must sit inside 0..{total_frames}"
+        ))));
+    }
+    {
+        let mut active = playback_lock()?;
+        if let Some(slot) = active.take() {
+            let _ = slot.player.stop();
+        }
+    }
+    let mix = audio::mix_audio_typed(
+        &document,
+        &audio::AudioMixRequest {
+            start_frame: Some(start_frame),
+            end_frame: Some(end_frame),
+            monitor_gain: request.monitor_gain,
+            solo_tracks: request.solo_tracks.unwrap_or_default(),
+        },
+    )
+    .map_err(native_error)?;
+    let loop_enabled = request.loop_enabled.unwrap_or(false);
+    let window_samples = mix.samples.len() / mix.channels.max(1) as usize;
+    if window_samples == 0 {
+        return Err(native_error(Error::invalid_input(format!(
+            "playback window {start_frame}..{end_frame} rendered no samples"
+        ))));
+    }
+    let loop_range = if loop_enabled {
+        Some(LoopRange::new(0, window_samples, window_samples).map_err(native_error)?)
+    }
+    else {
+        None
+    };
+    let player = media_audio::output::start_mixed(&mix.samples, mix.channels, mix.sample_rate, 0, loop_range).map_err(native_error)?;
+    let slot = PlaybackSlot { player, base_frame: start_frame, end_frame, window_samples, loop_enabled, total_frames };
+    let status = playback_status(&slot);
+    *playback_lock()? = Some(slot);
+    Ok(status)
+}
+
+/// Reads or drives the active native audio playback.
+#[function(js_name = "audioPlaybackControl")]
+fn audio_playback_control(action: String, frame: Option<u32>) -> Result<AudioPlaybackStatusDto> {
+    let mut active = playback_lock()?;
+    let Some(slot) = active.as_mut() else {
+        if action == "status" || action == "stop" {
+            return Ok(idle_playback_status());
+        }
+        return Err(native_error(Error::invalid_input("no audio playback is active")));
+    };
+    match action.as_str() {
+        "status" => Ok(playback_status(slot)),
+        "pause" => {
+            slot.player.pause().map_err(native_error)?;
+            Ok(playback_status(slot))
+        }
+        "resume" => {
+            slot.player.resume().map_err(native_error)?;
+            Ok(playback_status(slot))
+        }
+        "seek" => {
+            let target = frame.ok_or_else(|| native_error(Error::invalid_input("audio playback seek needs a `frame`")))?;
+            if target < slot.base_frame || target >= slot.end_frame {
+                return Err(native_error(Error::invalid_input(format!(
+                    "playback seek frame {target} must sit inside {}..{}",
+                    slot.base_frame, slot.end_frame
+                ))));
+            }
+            slot.player.seek(frame_offset_to_samples(slot, target - slot.base_frame)).map_err(native_error)?;
+            Ok(playback_status(slot))
+        }
+        "loop-on" => {
+            let window_samples = slot.window_samples;
+            let range = LoopRange::new(0, window_samples, window_samples).map_err(native_error)?;
+            slot.player.set_loop(Some(range)).map_err(native_error)?;
+            slot.loop_enabled = true;
+            Ok(playback_status(slot))
+        }
+        "loop-off" => {
+            slot.player.set_loop(None).map_err(native_error)?;
+            slot.loop_enabled = false;
+            Ok(playback_status(slot))
+        }
+        "stop" => {
+            let slot = active.take().expect("checked active slot");
+            let total_frames = slot.total_frames;
+            let base_frame = slot.base_frame;
+            let end_frame = slot.end_frame;
+            let loop_enabled = slot.loop_enabled;
+            let _ = slot.player.stop();
+            Ok(AudioPlaybackStatusDto {
+                state: "stopped".to_owned(),
+                position_frame: base_frame,
+                buffered_frames: 0,
+                total_frames,
+                window_start_frame: base_frame,
+                window_end_frame: end_frame,
+                loop_enabled,
+                finished: false,
+                error: None,
+            })
+        }
+        other => Err(native_error(Error::invalid_input(format!("unknown audio playback action `{other}`")))),
+    }
 }
 
 /// Surfaces a domain failure with its stable code and structured facts.
@@ -3271,5 +3495,7 @@ register_module![
     audio_state,
     audio_mix,
     audio_export_wav,
-    audio_waveform
+    audio_waveform,
+    audio_playback_start,
+    audio_playback_control
 ];
