@@ -1690,6 +1690,49 @@ test('a profile grid command samples keys and caps ends', () => {
     );
 });
 
+test('patch commands build ruled sheets, ellipsoid caps and closed shells', () => {
+    const base = createDocument();
+    const leading = [{ points: [[0, 0, 0], [0, 0, 0], [20, 0, 0], [20, 0, 0]], weight: 1 }];
+    const trailing = [{ points: [[0, 10, 0], [0, 10, 0], [20, 10, 0], [20, 10, 0]], weight: 1 }];
+    const made = base.edit([
+        { kind: 'add-ruled-patch', name: 'membrane', leading, trailing, rows: 5, columns: 5, billow: [0, 0, -8], ramp: 1 },
+        {
+            kind: 'add-ellipsoid-patch',
+            name: 'iris',
+            center: [0, 0, 63],
+            radii: [20, 20, 8],
+            coneAngle: 0.52,
+            rings: 3,
+            segments: 24,
+        },
+        {
+            kind: 'add-ellipsoid-shell',
+            name: 'lid',
+            center: [0, 0, 63],
+            outer: [24, 24, 10],
+            inner: [22, 22, 9],
+            thetaMin: -1,
+            thetaMax: 1,
+            columns: 15,
+            rows: 4,
+            edgeHeight: 0.5,
+            edgeSlope: 0.92,
+            edgePower: 1.55,
+            topElevation: 1.52,
+        },
+    ]);
+    assert.equal(made.results[0].kind, 'add-ruled-patch');
+    assert.equal(made.results[0].preview.vertices, 25);
+    assert.equal(made.results[0].preview.faces, 16);
+    assert.ok(made.results[0].preview.bounds.min[2] < -7, 'the middle billows away from the chord');
+    assert.equal(made.results[1].preview.vertices, 1 + 3 * 24);
+    assert.equal(made.results[1].preview.faces, 3 * 24);
+    assert.equal(made.results[2].preview.vertices, 2 * 4 * 15);
+    assert.equal(made.results[2].preview.faces, 2 * 3 * 14 + 2 * 14 + 2 * 3);
+    const report = made.document.diagnose({ definition: 2 });
+    assert.equal(report.closed, true, 'the shell is a closed outward body');
+});
+
 test('the workbench adapter stays headless and refuses a missing UI directory', () => {
     assert.equal(isWorkbenchOpen(), false, 'importing the SDK and creating projects opens no window');
     assert.throws(() => workbenchContentDir('Z:/open3d-missing-ui-dir'), /gui_missing/);

@@ -11,7 +11,7 @@ pub use media_mesh::{
     AutoWeightOptions, Axis, BoneSegment, FaceSelection, FieldBasis, FieldMask, FieldReport, GaussianField, Influence, Modifier, Morph,
     Symmetry, TextureUsage, VertexId, VertexOffset, WeightedVertex,
 };
-pub use media_mesh::surface::{ProfileGridOptions, ProfileRow};
+pub use media_mesh::surface::{BezierSpan, EllipsoidShellOptions, ProfileGridOptions, ProfileRow, RuledPatchOptions};
 pub use media_skeletal_animation::{Hinge, JointRecord, JointRole};
 
 use crate::clip::ClipDeclaration;
@@ -186,6 +186,67 @@ pub enum Command {
         cap_start: Option<bool>,
         /// Cap the end; defaults to true.
         cap_end: Option<bool>,
+    },
+    /// Adds an open sheet spanning two weighted cubic Bezier chains.
+    AddRuledPatch {
+        /// Definition name.
+        name: String,
+        /// Leading boundary chain.
+        leading: Vec<BezierSpan>,
+        /// Trailing boundary chain.
+        trailing: Vec<BezierSpan>,
+        /// Samples along the chains, at least two.
+        rows: u32,
+        /// Samples across the chord, at least two.
+        columns: u32,
+        /// Middle displacement vector; defaults to zero.
+        billow: Option<Vec3>,
+        /// Span ramp that pins the billow at both ends; defaults to one.
+        ramp: Option<f32>,
+        /// Reverses face winding; defaults to false.
+        flip: Option<bool>,
+    },
+    /// Adds an open ellipsoid cap around `+Z`.
+    AddEllipsoidPatch {
+        /// Definition name.
+        name: String,
+        /// Cap centre in millimetres.
+        center: Vec3,
+        /// Radii along X, Y and Z.
+        radii: Vec3,
+        /// Polar cone angle in radians.
+        cone_angle: f32,
+        /// Rings between the pole and rim.
+        rings: u32,
+        /// Segments around the cap.
+        segments: u32,
+    },
+    /// Adds a closed ellipsoid shell patch between two angular edges.
+    AddEllipsoidShell {
+        /// Definition name.
+        name: String,
+        /// Shell centre in millimetres.
+        center: Vec3,
+        /// Outer radii along X, Y and Z.
+        outer: Vec3,
+        /// Inner radii along X, Y and Z.
+        inner: Vec3,
+        /// Start azimuth in radians.
+        theta_min: f32,
+        /// End azimuth in radians.
+        theta_max: f32,
+        /// Columns across the azimuth range.
+        columns: u32,
+        /// Rows from the curving edge to the top elevation.
+        rows: u32,
+        /// Edge elevation at the centre azimuth in radians.
+        edge_height: f32,
+        /// How much the edge drops toward the azimuth ends.
+        edge_slope: f32,
+        /// Falloff exponent of the edge opening.
+        edge_power: f32,
+        /// Top elevation in radians.
+        top_elevation: f32,
     },
     /// Bridges two ordered vertex rings.
     Bridge {
@@ -1030,6 +1091,12 @@ pub enum CommandResult {
     AddStrand(DefinitionResult),
     /// A Bezier tube definition was added.
     AddBezierTube(BezierTubeResult),
+    /// A ruled billow patch definition was added.
+    AddRuledPatch(DefinitionResult),
+    /// An ellipsoid cap definition was added.
+    AddEllipsoidPatch(DefinitionResult),
+    /// A closed ellipsoid shell definition was added.
+    AddEllipsoidShell(DefinitionResult),
     /// Two vertex rings were bridged.
     Bridge(DefinitionResult),
     /// Seam edges were marked.

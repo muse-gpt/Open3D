@@ -1,6 +1,6 @@
-import type { Command } from '../document.js';
+import type { BezierSpan, Command } from '../document.js';
 import { defineModel, param, type ModelPort } from '../model.js';
-import { bezier, gridSurface, v3, type V3 } from './kit.js';
+import { v3, type V3 } from './kit.js';
 
 interface Weights {
     readonly vertex: number;
@@ -42,52 +42,28 @@ export default defineModel({
         ];
 
         // Leading edge: root -> elbow -> wrist -> finger1 tip.
-        const leading = (t: number): V3 => {
-            if (t <= 0.42) return bezier(root, v3.mix(root, elbow, 0.35), v3.mix(elbow, wrist, 0.25), elbow, t / 0.42);
-            if (t <= 0.76) {
-                return bezier(elbow, v3.mix(elbow, wrist, 0.3), v3.mix(elbow, wrist, 0.75), wrist, (t - 0.42) / 0.34);
-            }
-            return bezier(wrist, v3.mix(wrist, tip1, 0.35), v3.mix(wrist, tip1, 0.72), tip1, (t - 0.76) / 0.24);
-        };
+        const leading: BezierSpan[] = [
+            { points: [root, v3.mix(root, elbow, 0.35), v3.mix(elbow, wrist, 0.25), elbow], weight: 0.42 },
+            { points: [elbow, v3.mix(elbow, wrist, 0.3), v3.mix(elbow, wrist, 0.75), wrist], weight: 0.34 },
+            { points: [wrist, v3.mix(wrist, tip1, 0.35), v3.mix(wrist, tip1, 0.72), tip1], weight: 0.24 },
+        ];
         // Trailing edge: root -> flank -> finger3 tip -> scalloped arc -> finger2 tip -> scalloped arc -> finger1 tip.
         const flank = point(span * 0.03, -chord * 0.52, -chord * 0.42);
         const underarm = point(span * 0.20, -chord * 0.82, -span * 0.06 - chord * 0.58);
-        const trailing = (t: number): V3 => {
-            if (t <= 0.34) return bezier(root, v3.mix(root, flank, 0.4), v3.mix(flank, underarm, 0.5), underarm, t / 0.34);
-            if (t <= 0.58) return bezier(underarm, v3.mix(underarm, tip3, 0.45), v3.mix(underarm, tip3, 0.78), tip3, (t - 0.34) / 0.24);
-            if (t <= 0.82) {
-                // Concave scallop from finger3 tip to finger2 tip, pulled toward the wrist.
-                const a = v3.mix(tip3, tip2, 0.5);
-                const control = v3.mix(a, wrist, 0.22);
-                return bezier(tip3, v3.mix(tip3, control, 0.6), v3.mix(control, tip2, 0.4), tip2, (t - 0.58) / 0.24);
-            }
-            const a = v3.mix(tip2, tip1, 0.5);
+        const scallop = (tipA: V3, tipB: V3): BezierSpan => {
+            const a = v3.mix(tipA, tipB, 0.5);
             const control = v3.mix(a, wrist, 0.22);
-            return bezier(tip2, v3.mix(tip2, control, 0.6), v3.mix(control, tip1, 0.4), tip1, (t - 0.82) / 0.18);
+            return { points: [tipA, v3.mix(tipA, control, 0.6), v3.mix(control, tipB, 0.4), tipB], weight: 0 };
         };
+        const trailing: BezierSpan[] = [
+            { points: [root, v3.mix(root, flank, 0.4), v3.mix(flank, underarm, 0.5), underarm], weight: 0.34 },
+            { points: [underarm, v3.mix(underarm, tip3, 0.45), v3.mix(underarm, tip3, 0.78), tip3], weight: 0.24 },
+            { ...scallop(tip3, tip2), weight: 0.24 },
+            { ...scallop(tip2, tip1), weight: 0.18 },
+        ];
 
         const spanRows = 20;
         const chordColumns = 6;
-        const membraneRows: V3[][] = [];
-        for (let row = 0; row <= spanRows; row += 1) {
-            const v = row / spanRows;
-            const lead = leading(v);
-            const trail = trailing(v);
-            const rowPoints: V3[] = [];
-            for (let column = 0; column < chordColumns; column += 1) {
-                const u = column / (chordColumns - 1);
-                const straight = v3.mix(lead, trail, u);
-                // Gentle billow toward the back/down between the leading and
-                // trailing edges, pinned on both boundaries.
-                const billow = Math.sin(Math.PI * u) * Math.sin(Math.PI * Math.min(1, v * 1.15));
-                rowPoints.push([straight[0], straight[1] - chord * 0.10 * billow, straight[2] - chord * 0.08 * billow]);
-            }
-            membraneRows.push(rowPoints);
-        }
-        const rawMembrane = gridSurface(membraneRows, false);
-        const membrane = side < 0
-            ? { positions: rawMembrane.positions, faces: rawMembrane.faces.map((face) => [...face].reverse()) }
-            : rawMembrane;
 
         const armTube = (
             name: string,
@@ -129,7 +105,19 @@ export default defineModel({
             finger2.command,
             finger3.command,
             { kind: 'add-tube', name: 'wing-claw', points: clawPoints, radii: [4.5, 3.2, 0.8], sides: 8 },
-            { kind: 'add-mesh', name: 'wing-membrane', positions: membrane.positions, faces: membrane.faces },
+            {
+                kind: 'add-ruled-patch',
+                name: 'wing-membrane',
+                leading,
+                trailing,
+                rows: spanRows + 1,
+                columns: chordColumns,
+                // Gentle billow toward the back/down between the leading and
+                // trailing edges, pinned on both boundaries.
+                billow: [0, -chord * 0.10, -chord * 0.08],
+                ramp: 1.15,
+                flip: side < 0,
+            },
         ];
         const definitionOf = (index: number) => index;
         commands.push(

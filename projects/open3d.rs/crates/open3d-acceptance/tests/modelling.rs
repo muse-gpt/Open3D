@@ -10,8 +10,8 @@ use open3d::clip::{
     TranslationTrack, WeightKey,
 };
 use open3d::command::{
-    BoneSegment, Command, CommandResult, FaceSelection, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, Morph, ProfileRow,
-    Symmetry, TextureUsage, VertexId, VertexOffset, WeightedVertex,
+    BezierSpan, BoneSegment, Command, CommandResult, FaceSelection, FieldBasis, FieldMask, GaussianField, JointRecord, JointRole, Morph,
+    ProfileRow, Symmetry, TextureUsage, VertexId, VertexOffset, WeightedVertex,
 };
 use open3d::doc::{
     ApplyResult, CheckOptions, DiagnoseOptions, EvaluateOptions, ExportObjRequest, GlbOptions, MeshSummary, Trs, apply_commands,
@@ -79,7 +79,8 @@ fn uniform_weights(document: &str, definition: u32, joint: u32) -> Vec<WeightedV
 
 fn preview(result: &CommandResult) -> &MeshSummary {
     use CommandResult::{
-        AddBezierTube, AddBoxy, AddEllipsoid, AddMesh, AddProfileGrid, AddStrand, AddTube, AutoWeights, Bevel, Bridge, ClearUvs,
+        AddBezierTube, AddBoxy, AddEllipsoid, AddEllipsoidPatch, AddEllipsoidShell, AddMesh, AddProfileGrid, AddRuledPatch, AddStrand,
+        AddTube, AutoWeights, Bevel, Bridge, ClearUvs,
         ClearWeights, DeleteVertices, Extrude, GroupFaces, Inset, Loft, MarkSeams, Mirror, ModifierAdd, ModifierApply, ModifierRemove,
         ModifierReorder, ModifierUpdate, MorphAdd, MorphFieldAdd, MorphRemove, MorphRotateAdd, MorphWeight, MoveVertices, PaintWeights,
         SculptField, SetUvs, SetWeights, SmoothVertices, Sweep, Unwrap, Weld,
@@ -98,6 +99,9 @@ fn preview(result: &CommandResult) -> &MeshSummary {
         Mirror(r) => &r.preview,
         Weld(r) => &r.preview,
         AddBezierTube(r) => &r.preview,
+        AddRuledPatch(r) => &r.preview,
+        AddEllipsoidPatch(r) => &r.preview,
+        AddEllipsoidShell(r) => &r.preview,
         MarkSeams(r) => &r.preview,
         Unwrap(r) => &r.preview,
         SetUvs(r) => &r.preview,
@@ -1241,4 +1245,62 @@ fn a_stored_clip_exports_as_a_valid_glb_animation() {
         let view = &header["bufferViews"][input["bufferView"].as_u64().expect("view") as usize];
         assert_eq!(view.get("target"), None, "animation input carries no buffer target");
     }
+}
+
+#[test]
+fn patch_commands_build_ruled_caps_and_shells() {
+    let document = new_document().expect("empty");
+    let applied = run(
+        &document,
+        &[
+            Command::AddRuledPatch {
+                name: "membrane".into(),
+                leading: vec![BezierSpan {
+                    points: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
+                    weight: 1.0,
+                }],
+                trailing: vec![BezierSpan {
+                    points: [[0.0, 10.0, 0.0], [0.0, 10.0, 0.0], [20.0, 10.0, 0.0], [20.0, 10.0, 0.0]],
+                    weight: 1.0,
+                }],
+                rows: 5,
+                columns: 5,
+                billow: Some([0.0, 0.0, -8.0]),
+                ramp: Some(1.0),
+                flip: None,
+            },
+            Command::AddEllipsoidPatch {
+                name: "iris".into(),
+                center: [0.0, 0.0, 63.0],
+                radii: [20.0, 20.0, 8.0],
+                cone_angle: 0.52,
+                rings: 3,
+                segments: 24,
+            },
+            Command::AddEllipsoidShell {
+                name: "lid".into(),
+                center: [0.0, 0.0, 63.0],
+                outer: [24.0, 24.0, 10.0],
+                inner: [22.0, 22.0, 9.0],
+                theta_min: -1.0,
+                theta_max: 1.0,
+                columns: 15,
+                rows: 4,
+                edge_height: 0.5,
+                edge_slope: 0.92,
+                edge_power: 1.55,
+                top_elevation: 1.52,
+            },
+        ],
+    );
+    assert_eq!(preview(&applied.results[0]).vertices, 25);
+    assert_eq!(preview(&applied.results[0]).faces, 16);
+    assert!(preview(&applied.results[0]).bounds.min[2] < -7.0, "the middle billows away from the chord");
+    assert_eq!(preview(&applied.results[1]).vertices, 1 + 3 * 24);
+    assert_eq!(preview(&applied.results[1]).faces, 3 * 24);
+    assert_eq!(preview(&applied.results[2]).vertices, 2 * 4 * 15);
+    assert_eq!(preview(&applied.results[2]).faces, 2 * 3 * 14 + 2 * 14 + 2 * 3);
+    let report = diagnose_typed(&applied.document, &DiagnoseOptions { definition: Some(2), ..DiagnoseOptions::default() })
+        .expect("diagnose");
+    assert!(report.closed, "the shell is closed: {report:?}");
 }

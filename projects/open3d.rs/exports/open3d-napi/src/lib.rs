@@ -27,9 +27,9 @@ use std::collections::HashMap;
 
 
 use open3d::command::{
-    Axis, BoneSegment, Command as CoreCommand, CommandResult, FaceSelection, FieldBasis, FieldMask, GaussianField, Hinge, Influence,
-    JointRecord, JointRole, Modifier, Morph, ProfileRow, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove, VertexOffset,
-    UvSample as CoreUvSample, WeightedVertex,
+    Axis, BezierSpan, BoneSegment, Command as CoreCommand, CommandResult, FaceSelection, FieldBasis, FieldMask, GaussianField, Hinge,
+    Influence, JointRecord, JointRole, Modifier, Morph, ProfileRow, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove,
+    VertexOffset, UvSample as CoreUvSample, WeightedVertex,
 };
 use open3d::{Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
 use wae_napi::{Bytes, Nullable, NullableField, Result, function, object, register_module};
@@ -182,6 +182,12 @@ struct ProfileRowDto {
     rx: f32,
     rz: f32,
     zc: f32,
+}
+
+#[object(deny_unknown_fields)]
+struct BezierSpanDto {
+    points: [[f32; 3]; 4],
+    weight: f32,
 }
 
 #[object(deny_unknown_fields)]
@@ -341,6 +347,38 @@ enum CommandDto {
         up: Option<[f32; 3]>,
         cap_start: Option<bool>,
         cap_end: Option<bool>,
+    },
+    AddRuledPatch {
+        name: String,
+        leading: Vec<BezierSpanDto>,
+        trailing: Vec<BezierSpanDto>,
+        rows: u32,
+        columns: u32,
+        billow: Option<[f32; 3]>,
+        ramp: Option<f32>,
+        flip: Option<bool>,
+    },
+    AddEllipsoidPatch {
+        name: String,
+        center: [f32; 3],
+        radii: [f32; 3],
+        cone_angle: f32,
+        rings: u32,
+        segments: u32,
+    },
+    AddEllipsoidShell {
+        name: String,
+        center: [f32; 3],
+        outer: [f32; 3],
+        inner: [f32; 3],
+        theta_min: f32,
+        theta_max: f32,
+        columns: u32,
+        rows: u32,
+        edge_height: f32,
+        edge_slope: f32,
+        edge_power: f32,
+        top_elevation: f32,
     },
     Bridge { definition: u32, a: Vec<u32>, b: Vec<u32> },
     MarkSeams { definition: u32, edges: Option<Vec<[u32; 2]>>, edges_of: Option<FaceSelectionDto> },
@@ -591,6 +629,54 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
         CommandDto::AddBezierTube { name, p0, p1, p2, p3, steps, radii, sides, aspect, up, cap_start, cap_end } => {
             CoreCommand::AddBezierTube { name, p0, p1, p2, p3, steps, radii, sides, aspect, up, cap_start, cap_end }
         }
+        CommandDto::AddRuledPatch { name, leading, trailing, rows, columns, billow, ramp, flip } => {
+            CoreCommand::AddRuledPatch {
+                name,
+                leading: leading
+                    .into_iter()
+                    .map(|span| BezierSpan { points: span.points, weight: span.weight })
+                    .collect(),
+                trailing: trailing
+                    .into_iter()
+                    .map(|span| BezierSpan { points: span.points, weight: span.weight })
+                    .collect(),
+                rows,
+                columns,
+                billow,
+                ramp,
+                flip,
+            }
+        }
+        CommandDto::AddEllipsoidPatch { name, center, radii, cone_angle, rings, segments } => {
+            CoreCommand::AddEllipsoidPatch { name, center, radii, cone_angle, rings, segments }
+        }
+        CommandDto::AddEllipsoidShell {
+            name,
+            center,
+            outer,
+            inner,
+            theta_min,
+            theta_max,
+            columns,
+            rows,
+            edge_height,
+            edge_slope,
+            edge_power,
+            top_elevation,
+        } => CoreCommand::AddEllipsoidShell {
+            name,
+            center,
+            outer,
+            inner,
+            theta_min,
+            theta_max,
+            columns,
+            rows,
+            edge_height,
+            edge_slope,
+            edge_power,
+            top_elevation,
+        },
         CommandDto::Bridge { definition, a, b } => CoreCommand::Bridge { definition, a, b },
         CommandDto::MarkSeams { definition, edges, edges_of } => {
             CoreCommand::MarkSeams { definition, edges, edges_of: edges_of.map(face_selection_into_core) }
@@ -1274,6 +1360,9 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
         CommandResult::Sweep(r) => return definition_result_dto("sweep", r),
         CommandResult::AddTube(r) => return definition_result_dto("add-tube", r),
         CommandResult::AddProfileGrid(r) => return definition_result_dto("add-profile-grid", r),
+        CommandResult::AddRuledPatch(r) => return definition_result_dto("add-ruled-patch", r),
+        CommandResult::AddEllipsoidPatch(r) => return definition_result_dto("add-ellipsoid-patch", r),
+        CommandResult::AddEllipsoidShell(r) => return definition_result_dto("add-ellipsoid-shell", r),
         CommandResult::AddEllipsoid(r) => return definition_result_dto("add-ellipsoid", r),
         CommandResult::AddStrand(r) => return definition_result_dto("add-strand", r),
         CommandResult::Bridge(r) => return definition_result_dto("bridge", r),
