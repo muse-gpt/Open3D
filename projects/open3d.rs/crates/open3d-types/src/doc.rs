@@ -1625,61 +1625,10 @@ fn run(document: &mut MeshDocument, command: &Value) -> Result<Value, Error> {
             let id = DefinitionId(command.definition);
             let strength = command.strength.unwrap_or(0.5);
             let iterations = command.iterations.unwrap_or(1);
-            if !(strength.is_finite() && (0.0..=1.0).contains(&strength)) {
-                return Err(Error::invalid_input(format!("smooth-vertices: strength {strength} is outside [0, 1]")));
-            }
-            if iterations == 0 || iterations > 64 {
-                return Err(Error::invalid_input(format!("smooth-vertices: {iterations} iterations is outside [1, 64]")));
-            }
             let mut mesh = mesh_of(document, id)?.clone();
             let selected: BTreeSet<u32> = command.vertices.iter().copied().collect();
-            for vertex in &selected {
-                if mesh.position(VertexId(*vertex)).is_none() {
-                    return Err(Error::invalid_input(format!("vertex {vertex} does not exist")));
-                }
-            }
-            let mut neighbours: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-            for face in mesh.faces() {
-                for index in 0..face.vertices.len() {
-                    let a = face.vertices[index].0;
-                    let b = face.vertices[(index + 1) % face.vertices.len()].0;
-                    neighbours.entry(a).or_default().insert(b);
-                    neighbours.entry(b).or_default().insert(a);
-                }
-            }
-            for _ in 0..iterations {
-                let mut updates = Vec::with_capacity(selected.len());
-                for vertex in &selected {
-                    let Some(ring) = neighbours.get(vertex)
-                    else {
-                        continue;
-                    };
-                    let ring: Vec<u32> = ring.iter().copied().filter(|other| mesh.position(VertexId(*other)).is_some()).collect();
-                    if ring.is_empty() {
-                        continue;
-                    }
-                    let mut sum = Vec3::default();
-                    for other in &ring {
-                        let position = mesh.position(VertexId(*other)).expect("live neighbour");
-                        sum[0] += position[0];
-                        sum[1] += position[1];
-                        sum[2] += position[2];
-                    }
-                    let count = ring.len() as f32;
-                    let position = mesh.position(VertexId(*vertex)).expect("live vertex");
-                    updates.push((
-                        VertexId(*vertex),
-                        [
-                            position[0] + (sum[0] / count - position[0]) * strength,
-                            position[1] + (sum[1] / count - position[1]) * strength,
-                            position[2] + (sum[2] / count - position[2]) * strength,
-                        ],
-                    ));
-                }
-                for (vertex, position) in updates {
-                    mesh.set_position(vertex, position)?;
-                }
-            }
+            let ids: Vec<VertexId> = selected.iter().copied().map(VertexId).collect();
+            mesh.smooth_vertices(&ids, strength, iterations)?;
             document.set_definition_mesh(id, mesh)?;
             Ok(json!({ "definition": id.0, "smoothed": selected.len(), "iterations": iterations, "preview": preview(document, id)? }))
         }
