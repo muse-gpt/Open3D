@@ -36,6 +36,9 @@ jobs:
       # Unit, axis, identity and mesh contract regressions owned by this product.
       - run: cargo test --locked -p open3d-acceptance
       - run: pnpm run typecheck
+      - name: check the VMZ workbench
+        if: runner.os == 'Windows'
+        run: pnpm run check:ui
       - name: build native binding and TypeScript
         if: runner.os == 'Windows'
         run: pnpm run build
