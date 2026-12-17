@@ -14,17 +14,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use geometry::{Affine3, Mat3, Quat, Vec3};
 use media_mesh::{
-    DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, ObjectId, ObjOptions, UnwrapOptions,
-    VertexId, to_obj_with,
+    DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, ModelInstanceRecord, ObjectId, ObjOptions,
+    UnwrapOptions, VertexId, to_obj_with,
 };
 use crate::clip::ClipDeclaration;
 use crate::command::{
     AutoWeightsResult, AssignMaterialResult, BevelResult, BezierTubeResult, ClipAddResult, ClipRemoveResult, Command, CommandResult,
-    DeletedVerticesResult, DefinitionResult, FaceEditResult, GroupFacesResult, MaterialResult, ModifierAddResult, ModifierApplyResult,
-    ModifierRemoveResult, ModifierReorderResult, ModifierUpdateResult, MorphAddResult, MorphBakeResult, MorphRemoveResult,
-    MorphWeightResult, MovedVerticesResult, OverrideMaterialResult, PaintedWeightsResult, PlacementResult, SculptFieldResult,
-    SeamResult, SelectionResult, ShapeFieldLayer, ShowObjectResult, SkeletonClearResult, SkeletonSetResult, SmoothedVerticesResult,
-    TextureAddResult, TextureAssignResult, UngroupFacesResult, UnwrapResult, UvWriteResult, WeightedResult, WorldPointResult,
+    DeletedVerticesResult, DefinitionResult, FaceEditResult, ForgetModelResult, GroupFacesResult, MaterialResult, ModifierAddResult,
+    ModifierApplyResult, ModifierRemoveResult, ModifierReorderResult, ModifierUpdateResult, MorphAddResult, MorphBakeResult,
+    MorphRemoveResult, MorphWeightResult, MovedVerticesResult, OverrideMaterialResult, PaintedWeightsResult, PlacementResult,
+    RecordModelResult, SculptFieldResult, SeamResult, SelectionResult, ShapeFieldLayer, ShowObjectResult, SkeletonClearResult,
+    SkeletonSetResult, SmoothedVerticesResult, TextureAddResult, TextureAssignResult, UngroupFacesResult, UnwrapResult, UvWriteResult,
+    WeightedResult, WorldPointResult,
 };
 use media_types::Error;
 use serde_json::Value;
@@ -268,6 +269,8 @@ pub struct DocumentSummaryResult {
     pub clips: Vec<String>,
     /// Placement summaries in placement order.
     pub objects: Vec<ObjectSummary>,
+    /// Persisted model instance records in write order.
+    pub models: Vec<ModelInstanceRecord>,
     /// World bounds of everything visible.
     pub world_bounds: Bounds,
 }
@@ -345,6 +348,7 @@ pub fn summary_typed(document: &str) -> Result<DocumentSummaryResult, Error> {
         materials,
         clips: document.clips().iter().map(|clip| clip.name.clone()).collect(),
         objects,
+        models: document.models().to_vec(),
         world_bounds: bounds_of(document.evaluated_world_bounds()?),
     })
 }
@@ -1296,6 +1300,14 @@ fn run(document: &mut MeshDocument, command: &Command) -> Result<CommandResult, 
         Command::AudioInsertFrames { at_frame, frames } => {
             let result = crate::audio::audio_insert_frames(document, *at_frame, *frames)?;
             Ok(CommandResult::AudioInsertFrames(result))
+        }
+        Command::RecordModel { record } => {
+            document.upsert_model(record.clone())?;
+            Ok(CommandResult::RecordModel(RecordModelResult { path: record.path.clone(), models: document.models().len() }))
+        }
+        Command::ForgetModel { path } => {
+            let removed = document.remove_model(path);
+            Ok(CommandResult::ForgetModel(ForgetModelResult { path: path.clone(), removed, models: document.models().len() }))
         }
         Command::OverrideMaterial { object, slot, material } => {
             let id = ObjectId(*object);

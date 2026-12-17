@@ -11,6 +11,7 @@ pub use media_mesh::{
     AutoWeightOptions, Axis, BoneSegment, FaceSelection, FieldBasis, FieldMask, FieldReport, GaussianField, Influence, Modifier, Morph,
     Symmetry, TextureUsage, VertexId, VertexOffset, WeightedVertex,
 };
+pub use media_mesh::{ModelInstanceRecord, ModelParamValue, ModelPortRecord};
 pub use media_mesh::surface::{BezierSpan, EllipsoidShellOptions, ProfileGridOptions, ProfileRow, RuledPatchOptions};
 pub use media_skeletal_animation::{Hinge, JointRecord, JointRole};
 pub use media_audio::AudioTrackKind;
@@ -619,6 +620,16 @@ pub enum Command {
         /// Frame count of the pause.
         frames: u32,
     },
+    /// Records or replaces one placed model instance's metadata.
+    RecordModel {
+        /// Persisted instance record.
+        record: ModelInstanceRecord,
+    },
+    /// Removes one model instance record by path.
+    ForgetModel {
+        /// Instance path.
+        path: String,
+    },
     /// Assigns one or more faces to a material slot.
     AssignMaterial {
         /// Target definition.
@@ -1203,6 +1214,26 @@ pub struct AudioInsertFramesResult {
     pub moved: usize,
 }
 
+/// A model instance record was written or replaced.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordModelResult {
+    /// Instance path.
+    pub path: String,
+    /// Records in the document now.
+    pub models: usize,
+}
+
+/// A model instance record removal was answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForgetModelResult {
+    /// Instance path named by the command.
+    pub path: String,
+    /// Whether a record existed and was removed.
+    pub removed: bool,
+    /// Records in the document now.
+    pub models: usize,
+}
+
 /// A placement material override was set or cleared.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OverrideMaterialResult {
@@ -1454,6 +1485,10 @@ pub enum CommandResult {
     AudioClipRemove(AudioClipRemoveResult),
     /// A silent pause was inserted into the timeline frames.
     AudioInsertFrames(AudioInsertFramesResult),
+    /// A model instance record was written.
+    RecordModel(RecordModelResult),
+    /// A model instance record was removed.
+    ForgetModel(ForgetModelResult),
     /// Faces were assigned to a material slot.
     AssignMaterial(AssignMaterialResult),
     /// A placement material override changed.
