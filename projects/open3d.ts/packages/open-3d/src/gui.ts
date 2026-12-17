@@ -628,6 +628,33 @@ export class WorkbenchSession {
                     waveform: this.project.current().audioWaveform(request.asset, bins),
                 };
             }
+            case 'audio.playback.start': {
+                this.checkSession(request);
+                const payload: {
+                    startFrame?: number;
+                    endFrame?: number;
+                    loopEnabled?: boolean;
+                    monitorGain?: number;
+                    soloTracks?: readonly string[];
+                } = {};
+                if (typeof request.startFrame === 'number') payload.startFrame = request.startFrame;
+                if (typeof request.endFrame === 'number') payload.endFrame = request.endFrame;
+                if (typeof request.loopEnabled === 'boolean') payload.loopEnabled = request.loopEnabled;
+                if (typeof request.monitorGain === 'number') payload.monitorGain = request.monitorGain;
+                if (Array.isArray(request.soloTracks) && request.soloTracks.every((entry) => typeof entry === 'string')) {
+                    payload.soloTracks = request.soloTracks as readonly string[];
+                }
+                const playback = native.audioPlaybackStart(this.project.current().text, payload);
+                return { sessionId: this.sessionId, revision: this.project.revision, playback };
+            }
+            case 'audio.playback.control': {
+                this.checkSession(request);
+                const action = typeof request.action === 'string' ? request.action : '';
+                if (action === '') throw new Error('invalid_input: audio.playback.control needs an `action`');
+                const frame = typeof request.frame === 'number' ? request.frame : undefined;
+                const playback = native.audioPlaybackControl(action, frame);
+                return { sessionId: this.sessionId, revision: this.project.revision, playback };
+            }
             case 'task.cancel':
                 return { cancelled: false };
             default:

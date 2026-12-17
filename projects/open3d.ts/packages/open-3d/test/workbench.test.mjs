@@ -387,7 +387,7 @@ test('save writes atomically, detects external disk changes and exports derived 
     }
 });
 
-test('the workbench answers audio state, mix, waveform and WAV export', () => {
+test('the workbench answers audio state, mix, waveform and WAV export', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'open3d-audio-session-'));
     try {
         const sampleRate = 48_000;
@@ -448,6 +448,46 @@ test('the workbench answers audio state, mix, waveform and WAV export', () => {
         const refused = ask(silent, { type: 'export.start', format: 'wav' });
         assert.equal(refused.ok, false);
         assert.equal(refused.error.code, 'invalid_input');
+
+        const started = ask(session, { type: 'audio.playback.start', startFrame: 0, endFrame: 12, loopEnabled: false });
+        if (!started.ok && started.error.code === 'media') return;
+        assert.equal(started.ok, true, JSON.stringify(started));
+        assert.equal(started.data.playback.state, 'playing');
+        assert.equal(started.data.playback.windowEndFrame, 12);
+        const waitFor = async (predicate, timeout = 1500) => {
+            const deadline = Date.now() + timeout;
+            let status = ask(session, { type: 'audio.playback.control', action: 'status' }).data.playback;
+            while (Date.now() < deadline && !predicate(status)) {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+                status = ask(session, { type: 'audio.playback.control', action: 'status' }).data.playback;
+            }
+            return status;
+        };
+        const moving = await waitFor((status) => status.positionFrame >= 2);
+        assert.ok(moving.positionFrame >= 2, `device presents frames: ${JSON.stringify(moving)}`);
+        const pausedReply = ask(session, { type: 'audio.playback.control', action: 'pause' });
+        assert.equal(pausedReply.ok, true);
+        const paused = await waitFor((status) => status.state === 'paused');
+        assert.equal(paused.state, 'paused');
+        const held = paused.positionFrame;
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        const later = ask(session, { type: 'audio.playback.control', action: 'status' }).data.playback;
+        assert.ok(later.positionFrame <= held + 2, `pause holds the presented frame: ${held} -> ${later.positionFrame}`);
+        const outOfWindow = ask(session, { type: 'audio.playback.control', action: 'seek', frame: 12 });
+        assert.equal(outOfWindow.ok, false, 'seek stays inside the playback window');
+        assert.equal(outOfWindow.error.code, 'invalid_input');
+        assert.equal(ask(session, { type: 'audio.playback.control', action: 'seek', frame: 6 }).ok, true);
+        const sought = await waitFor((status) => status.positionFrame >= 6);
+        assert.ok(sought.positionFrame >= 6, `seek moves the presented frame: ${JSON.stringify(sought)}`);
+        const looping = ask(session, { type: 'audio.playback.control', action: 'loop-on' });
+        assert.equal(looping.ok, true);
+        assert.equal(looping.data.playback.loopEnabled, true);
+        const stopped = ask(session, { type: 'audio.playback.control', action: 'stop' });
+        assert.equal(stopped.ok, true);
+        assert.equal(stopped.data.playback.state, 'stopped');
+        const idle = ask(session, { type: 'audio.playback.control', action: 'status' });
+        assert.equal(idle.ok, true);
+        assert.equal(idle.data.playback.state, 'stopped');
     }
     finally {
         rmSync(dir, { recursive: true, force: true });

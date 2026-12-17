@@ -157,6 +157,28 @@ export interface NativeAudioWaveform {
     peaks: number[];
 }
 
+/** Frame window and monitoring overrides for native device playback. */
+export interface NativePlaybackRequest {
+    startFrame?: number;
+    endFrame?: number;
+    loopEnabled?: boolean;
+    monitorGain?: number;
+    soloTracks?: readonly string[];
+}
+
+/** Native device playback snapshot with the presented project-frame position. */
+export interface NativePlaybackStatus {
+    state: string;
+    positionFrame: number;
+    bufferedFrames: number;
+    totalFrames: number;
+    windowStartFrame: number;
+    windowEndFrame: number;
+    loopEnabled: boolean;
+    finished: boolean;
+    error?: string | null;
+}
+
 export interface NativeBinding {
     version(): string;
     build(): BuildInfo;
@@ -230,6 +252,10 @@ export interface NativeBinding {
     audioExportWav(document: string): { bytes: number; wav: Uint8Array };
     /** Summarizes one embedded asset's waveform into fixed peak bins. */
     audioWaveform(document: string, asset: string, bins: number): NativeAudioWaveform;
+    /** Starts native device playback over a project frame window. */
+    audioPlaybackStart(document: string, request?: NativePlaybackRequest): NativePlaybackStatus;
+    /** Reads or drives the active native device playback. */
+    audioPlaybackControl(action: string, frame?: number): NativePlaybackStatus;
 }
 
 const PLATFORM_PACKAGE = '@wae/open-3d-win32-x64';
