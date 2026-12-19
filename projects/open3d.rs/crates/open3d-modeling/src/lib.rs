@@ -10,3 +10,4 @@ pub mod check;
 pub mod command;
 pub mod doc;
 pub mod model;
+pub mod wardrobe;

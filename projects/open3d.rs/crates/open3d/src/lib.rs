@@ -69,6 +69,11 @@ pub mod review {
     pub use open3d_viewport::*;
 }
 
+pub mod wardrobe {
+    //! Wardrobe capability rules, layered envelopes and atomic outfit changes.
+    pub use open3d_modeling::wardrobe::*;
+}
+
 pub mod rigid {
     //! Typed rigid-frame batch transforms and compositions.
     pub use open3d_types::rigid::*;
