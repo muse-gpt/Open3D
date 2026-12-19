@@ -18,6 +18,10 @@ import type {
     WardrobeInteraction,
     WardrobeNumberEntry,
     WardrobeOutfit,
+    WardrobeProjectParam,
+    WardrobeProjectPlan,
+    WardrobeProjectRequest,
+    WardrobeProjectVisibility,
     WardrobeReport,
     WardrobeStatus,
 } from './native.js';
@@ -37,6 +41,10 @@ export type {
     WardrobeInteraction,
     WardrobeNumberEntry,
     WardrobeOutfit,
+    WardrobeProjectParam,
+    WardrobeProjectPlan,
+    WardrobeProjectRequest,
+    WardrobeProjectVisibility,
     WardrobeReport,
     WardrobeStatus,
 };
@@ -49,4 +57,9 @@ export function evaluateOutfit(request: WardrobeEvaluateRequest): WardrobeReport
 /** Applies one outfit change atomically; incompatible targets publish nothing. */
 export function applyOutfit(request: WardrobeApplyRequest): WardrobeCommit {
     return native.wardrobeApply(request);
+}
+
+/** Plans one project-bound outfit change from the target character record. */
+export function planProjectOutfit(documentText: string, request: WardrobeProjectRequest): WardrobeProjectPlan {
+    return native.wardrobeProjectPlan(documentText, request);
 }

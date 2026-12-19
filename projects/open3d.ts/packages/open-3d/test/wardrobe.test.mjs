@@ -4,7 +4,61 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Project, WorkbenchSession, applyOutfit, evaluateOutfit } from '../dist/index.js';
+import { Project, WorkbenchSession, applyOutfit, defineModel, evaluateOutfit } from '../dist/index.js';
+
+const WardrobePart = defineModel({
+    key: 'fixtures/wardrobe-part',
+    build(m) {
+        m.edit([
+            { kind: 'add-boxy', name: 'part', size: [20, 20, 20] },
+            { kind: 'place', name: 'part', definition: 0 },
+        ]);
+    },
+});
+
+const WardrobeCharacter = defineModel({
+    key: 'fixtures/wardrobe-character',
+    build(m) {
+        m.edit([
+            { kind: 'add-boxy', name: 'body', size: [40, 100, 20] },
+            { kind: 'place', name: 'body', definition: 0 },
+        ]);
+        for (const key of ['coat.sealed', 'coat.open-back', 'wing', 'shirt', 'shirt.thick', 'strap']) {
+            m.place(WardrobePart, { key });
+        }
+    },
+});
+
+function setPartVisible(project, path, visible) {
+    const record = project.current().models().find((entry) => entry.path === path);
+    assert.ok(record, `${path} record exists`);
+    const commands = record.objects.map((object) => ({ kind: 'show-object', object, visible }));
+    if (commands.length > 0) project.edit(commands);
+}
+
+function partVisible(project, path) {
+    const record = project.current().models().find((entry) => entry.path === path);
+    assert.ok(record, `${path} record exists`);
+    return record.objects.every((id) => project.current().summary().objects.find((entry) => entry.id === id)?.visible === true);
+}
+
+function outfitParams(project, path) {
+    const record = project.current().models().find((entry) => entry.path === path);
+    return Object.fromEntries(record.params.filter((entry) => entry.name.startsWith('$o3d/outfit.')).map((entry) => [entry.name, entry.number ?? entry.color]));
+}
+
+function characterProject() {
+    const project = Project.create();
+    project.placeModel(WardrobeCharacter, { key: 'left' });
+    project.placeModel(WardrobeCharacter, { key: 'right' });
+    for (const side of ['left', 'right']) {
+        setPartVisible(project, `${side}/coat.sealed`, true);
+        for (const hidden of ['coat.open-back', 'wing', 'shirt', 'shirt.thick', 'strap']) {
+            setPartVisible(project, `${side}/${hidden}`, false);
+        }
+    }
+    return project;
+}
 
 const garment = (id, extra = {}) => ({
     id,
@@ -153,56 +207,206 @@ test('the workbench protocol evaluates and applies wardrobe rules without projec
 });
 
 test('outfit previews confirm, cancel, repeat and reject a stale project revision', () => {
-    const project = Project.create();
+    const project = characterProject();
     const session = new WorkbenchSession(project, { sessionId: 'outfit-preview' });
     let id = 0;
     const ask = (request) => session.handle({ id: ++id, sessionId: 'outfit-preview', ...request });
     const openBack = {
-        current: outfit(['coat.sealed', 'wing']),
+        target: 'left',
         catalog,
         change: emptyChange({ variants: [{ name: 'coat.sealed', value: 'coat.open-back' }] }),
     };
+    const revision = project.revision;
 
-    const preview = ask({ type: 'wardrobe.preview', baseRevision: project.revision, wardrobe: openBack });
+    const preview = ask({ type: 'wardrobe.preview', baseRevision: revision, wardrobe: openBack });
     assert.equal(preview.ok, true, preview.error?.message);
     assert.equal(preview.data.preview.accepted, true);
     assert.equal(preview.data.preview.status, 'verified');
+    assert.equal(preview.data.preview.changed, true);
     assert.deepEqual(preview.data.preview.changes.variants, [{ name: 'coat.sealed', value: 'coat.open-back' }]);
     assert.deepEqual(preview.data.preview.regions, ['torso.upper']);
     assert.ok(preview.data.preview.token);
-    assert.equal(project.revision, 0, 'a preview publishes nothing');
+    assert.equal(project.revision, revision, 'a preview publishes nothing');
+    assert.equal(partVisible(project, 'left/coat.sealed'), true);
+    assert.equal(partVisible(project, 'left/coat.open-back'), false);
 
-    // Confirming consumes the preview exactly once.
+    // Confirming writes the outfit into the project exactly once.
     const confirmed = ask({ type: 'wardrobe.confirm', token: preview.data.preview.token });
     assert.equal(confirmed.ok, true, confirmed.error?.message);
     assert.equal(confirmed.data.commit.accepted, true);
+    assert.equal(confirmed.data.commit.undoSteps, 1);
     assert.equal(confirmed.data.commit.outfit.variants[0].value, 'coat.open-back');
     assert.equal(confirmed.data.changes.variants[0].name, 'coat.sealed');
+    assert.equal(project.revision, revision + 1, 'confirmation advances the project revision once');
+    assert.equal(partVisible(project, 'left/coat.sealed'), false);
+    assert.equal(partVisible(project, 'left/coat.open-back'), true);
+    assert.equal(outfitParams(project, 'left')['$o3d/outfit.variant.coat.sealed'], 'coat.open-back');
+    assert.equal(partVisible(project, 'right/coat.sealed'), true);
+    assert.equal(partVisible(project, 'right/coat.open-back'), false);
     const repeated = ask({ type: 'wardrobe.confirm', token: preview.data.preview.token });
     assert.equal(repeated.ok, false);
     assert.equal(repeated.error.code, 'stale_preview');
 
     // Cancel keeps the original outfit and lets a fresh preview repeat the same change.
-    const first = ask({ type: 'wardrobe.preview', wardrobe: openBack });
+    const revert = { target: 'left', catalog, change: emptyChange({ clearVariants: ['coat.sealed'] }) };
+    const first = ask({ type: 'wardrobe.preview', wardrobe: revert });
     const cancelled = ask({ type: 'wardrobe.cancel', token: first.data.preview.token });
     assert.equal(cancelled.ok, true, cancelled.error?.message);
-    assert.equal(cancelled.data.cancelled.variants[0].value, 'coat.open-back');
+    assert.deepEqual(cancelled.data.cancelled.clearVariants, ['coat.sealed']);
+    assert.equal(cancelled.data.commit, null);
+    assert.equal(partVisible(project, 'left/coat.open-back'), true, 'cancel keeps the original outfit');
     const late = ask({ type: 'wardrobe.confirm', token: first.data.preview.token });
     assert.equal(late.ok, false);
     assert.equal(late.error.code, 'stale_preview');
-    const retried = ask({ type: 'wardrobe.preview', wardrobe: openBack });
+    const retried = ask({ type: 'wardrobe.preview', wardrobe: revert });
     assert.ok(retried.data.preview.token !== first.data.preview.token, 'each preview has its own identity');
-    assert.equal(ask({ type: 'wardrobe.confirm', token: retried.data.preview.token }).ok, true);
+    const reverted = ask({ type: 'wardrobe.confirm', token: retried.data.preview.token });
+    assert.equal(reverted.ok, true, reverted.error?.message);
+    assert.equal(reverted.data.commit.undoSteps, 1);
+    assert.equal(partVisible(project, 'left/coat.sealed'), true);
+    assert.equal(partVisible(project, 'left/coat.open-back'), false);
+    assert.equal(project.revision, revision + 2);
+    const unchangedPreview = ask({ type: 'wardrobe.preview', wardrobe: revert });
+    assert.equal(unchangedPreview.data.preview.changed, false);
+    const unchanged = ask({ type: 'wardrobe.confirm', token: unchangedPreview.data.preview.token });
+    assert.equal(unchanged.ok, true, unchanged.error?.message);
+    assert.equal(unchanged.data.commit.undoSteps, 0, 'an already selected outfit does not create history');
+    assert.equal(project.revision, revision + 2, 'an unchanged confirmation keeps the revision');
 
     // A project edit between preview and confirm refuses the stale preview whole.
-    const stale = ask({ type: 'wardrobe.preview', wardrobe: openBack });
+    const stale = ask({ type: 'wardrobe.preview', wardrobe: { target: 'left', catalog, change: emptyChange({ clearVariants: ['coat.sealed'] }) } });
     project.edit([{ kind: 'add-material', name: 'preview-guard', color: '#ffffff' }]);
     const moved = project.revision;
     const refused = ask({ type: 'wardrobe.confirm', token: stale.data.preview.token });
     assert.equal(refused.ok, false);
     assert.equal(refused.error.code, 'stale_preview');
     assert.equal(project.revision, moved, 'a stale preview never auto-commits another selection');
-    const oldBase = ask({ type: 'wardrobe.apply', baseRevision: 0, wardrobe: openBack });
+    const oldBase = ask({ type: 'wardrobe.apply', baseRevision: 0, wardrobe: { current: outfit(['coat.sealed']), catalog, change: emptyChange() } });
     assert.equal(oldBase.ok, false);
     assert.equal(oldBase.error.code, 'stale_revision');
+});
+
+test('a confirmed outfit commit changes one character, survives undo and cold reopen, and rolls back failures whole', () => {
+    const project = characterProject();
+    const session = new WorkbenchSession(project, { sessionId: 'wardrobe-commit' });
+    let id = 0;
+    const ask = (request) => session.handle({ id: ++id, sessionId: 'wardrobe-commit', ...request });
+    const rightBefore = {
+        coatSealed: partVisible(project, 'right/coat.sealed'),
+        coatOpen: partVisible(project, 'right/coat.open-back'),
+        wing: partVisible(project, 'right/wing'),
+        params: outfitParams(project, 'right'),
+    };
+    const revision = project.revision;
+    const change = emptyChange({
+        wear: ['wing'],
+        variants: [{ name: 'coat.sealed', value: 'coat.open-back' }],
+    });
+    const preview = ask({ type: 'wardrobe.preview', baseRevision: revision, wardrobe: { target: 'left', catalog, change } });
+    assert.equal(preview.ok, true, preview.error?.message);
+    assert.equal(preview.data.preview.accepted, true);
+    assert.equal(preview.data.preview.changed, true);
+    assert.deepEqual(preview.data.preview.changes.wear, ['wing']);
+    assert.ok(preview.data.preview.visibility.some((entry) => entry.object > 0 && entry.visible === true));
+    const previewBytes = Buffer.from(project.save());
+
+    const confirmed = ask({ type: 'wardrobe.confirm', token: preview.data.preview.token });
+    assert.equal(confirmed.ok, true, confirmed.error?.message);
+    assert.equal(confirmed.data.commit.accepted, true);
+    assert.equal(confirmed.data.commit.status, 'verified');
+    assert.equal(confirmed.data.commit.undoSteps, 1);
+    assert.equal(project.revision, revision + 1);
+    assert.equal(previewBytes.equals(Buffer.from(project.save())), false, 'saved bytes changed after confirmation');
+    assert.equal(partVisible(project, 'left/coat.sealed'), false);
+    assert.equal(partVisible(project, 'left/coat.open-back'), true);
+    assert.equal(partVisible(project, 'left/wing'), true);
+    assert.deepEqual(
+        {
+            coatSealed: partVisible(project, 'right/coat.sealed'),
+            coatOpen: partVisible(project, 'right/coat.open-back'),
+            wing: partVisible(project, 'right/wing'),
+            params: outfitParams(project, 'right'),
+        },
+        rightBefore,
+        'the other character is untouched',
+    );
+    const stored = outfitParams(project, 'left');
+    assert.equal(stored['$o3d/outfit.worn.coat.sealed'], 1);
+    assert.equal(stored['$o3d/outfit.worn.wing'], 1);
+    assert.equal(stored['$o3d/outfit.variant.coat.sealed'], 'coat.open-back');
+    assert.equal(stored['$o3d/outfit.status'], 'verified');
+    assert.equal(stored['$o3d/outfit.revision.wing'], '1');
+
+    project.undo();
+    assert.equal(project.revision, revision + 2);
+    assert.equal(partVisible(project, 'left/coat.sealed'), true);
+    assert.equal(partVisible(project, 'left/coat.open-back'), false);
+    assert.equal(partVisible(project, 'left/wing'), false);
+    assert.deepEqual(outfitParams(project, 'left'), {}, 'one undo removes the outfit state');
+    project.redo();
+    assert.equal(partVisible(project, 'left/coat.open-back'), true);
+    assert.equal(partVisible(project, 'left/wing'), true);
+    assert.equal(outfitParams(project, 'left')['$o3d/outfit.variant.coat.sealed'], 'coat.open-back');
+
+    const reopened = Project.open(new TextDecoder().decode(project.save()));
+    assert.equal(partVisible(reopened, 'left/coat.open-back'), true);
+    assert.equal(partVisible(reopened, 'left/wing'), true);
+    assert.equal(partVisible(reopened, 'right/coat.sealed'), true);
+    const reopenedSession = new WorkbenchSession(reopened, { sessionId: 'wardrobe-reopen' });
+    let reopenId = 0;
+    const askReopen = (request) => reopenedSession.handle({ id: ++reopenId, sessionId: 'wardrobe-reopen', ...request });
+    const back = askReopen({
+        type: 'wardrobe.preview',
+        baseRevision: reopened.revision,
+        wardrobe: { target: 'left', catalog, change: emptyChange({ unwear: ['wing'], clearVariants: ['coat.sealed'] }) },
+    });
+    assert.equal(back.ok, true, back.error?.message);
+    assert.equal(back.data.preview.accepted, true);
+    assert.equal(back.data.preview.outfit.worn.includes('wing'), false);
+    const backCommit = askReopen({ type: 'wardrobe.confirm', token: back.data.preview.token });
+    assert.equal(backCommit.ok, true, backCommit.error?.message);
+    assert.equal(partVisible(reopened, 'left/coat.sealed'), true);
+    assert.equal(partVisible(reopened, 'left/coat.open-back'), false);
+    assert.equal(partVisible(reopened, 'left/wing'), false);
+
+    // A catalog change after preview invalidates the earlier preview token.
+    const first = ask({
+        type: 'wardrobe.preview',
+        wardrobe: { target: 'left', catalog, change: emptyChange({ wear: ['wing'] }) },
+    });
+    const changedCatalog = {
+        ...catalog,
+        garments: catalog.garments.map((entry) => (entry.id === 'wing' ? { ...entry, revision: '2' } : entry)),
+    };
+    const second = ask({
+        type: 'wardrobe.preview',
+        wardrobe: { target: 'left', catalog: changedCatalog, change: emptyChange({ wear: ['wing'] }) },
+    });
+    assert.equal(second.ok, true, second.error?.message);
+    const staleCatalog = ask({ type: 'wardrobe.confirm', token: first.data.preview.token });
+    assert.equal(staleCatalog.ok, false);
+    assert.equal(staleCatalog.error.code, 'stale_preview');
+
+    // A last-item fit failure rolls the whole target set back with zero writes.
+    const beforeFailure = reopened.revision;
+    const beforeBytes = Buffer.from(reopened.save());
+    const failed = askReopen({
+        type: 'wardrobe.preview',
+        baseRevision: reopened.revision,
+        wardrobe: {
+            target: 'left',
+            catalog,
+            change: emptyChange({ wear: ['shirt', 'coat.sealed', 'strap'], variants: [{ name: 'shirt', value: 'shirt.thick' }] }),
+        },
+    });
+    assert.equal(failed.ok, true, failed.error?.message);
+    assert.equal(failed.data.preview.accepted, false);
+    assert.equal(failed.data.preview.status, 'incompatible');
+    assert.ok(failed.data.preview.diagnostics.some((entry) => entry.code === 'fit-range'));
+    const failedConfirm = askReopen({ type: 'wardrobe.confirm', token: failed.data.preview.token });
+    assert.equal(failedConfirm.ok, true, failedConfirm.error?.message);
+    assert.equal(failedConfirm.data.commit.accepted, false);
+    assert.equal(failedConfirm.data.commit.undoSteps, 0);
+    assert.equal(reopened.revision, beforeFailure, 'a failed wardrobe commit writes nothing');
+    assert.ok(beforeBytes.equals(Buffer.from(reopened.save())), 'failed confirmation keeps saved bytes identical');
 });

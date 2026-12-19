@@ -18,8 +18,14 @@ import { applyFacePerformance } from './performance.js';
 import type { ExpressionResolveRequest } from './native.js';
 import { fitGarment, refitGarment } from './garment.js';
 import type { GarmentFitRequest, GarmentRefitRequest } from './garment.js';
-import { applyOutfit, evaluateOutfit } from './wardrobe.js';
-import type { WardrobeApplyRequest, WardrobeCommit, WardrobeEvaluateRequest, WardrobeOutfit } from './wardrobe.js';
+import { applyOutfit, evaluateOutfit, planProjectOutfit } from './wardrobe.js';
+import type {
+    WardrobeApplyRequest,
+    WardrobeEvaluateRequest,
+    WardrobeOutfit,
+    WardrobeProjectPlan,
+    WardrobeProjectRequest,
+} from './wardrobe.js';
 import { applyLocalChain, resolveLocalChains } from './local_chain.js';
 import type { LocalChainOperation, LocalChainState } from './local_chain.js';
 import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass, Trs as ModelPortOffset } from './document.js';
@@ -329,7 +335,13 @@ export class WorkbenchSession {
     private savedPresets: ModelPreset[] = [];
     private presetThumbnails = new Map<string, ReturnType<typeof renderAnswer>>();
     private liveModel: { path: string; before: ModelDocument } | null = null;
-    private outfitPreview: { token: string; baseRevision: number; commit: WardrobeCommit; changes: OutfitChangeSummary } | null = null;
+    private outfitPreview: {
+        token: string;
+        baseRevision: number;
+        plan: WardrobeProjectPlan;
+        request: WardrobeProjectRequest;
+        changes: OutfitChangeSummary;
+    } | null = null;
     private outfitPreviewCount = 0;
 
     constructor(project: Project, options: WorkbenchSessionOptions = {}) {
@@ -653,6 +665,7 @@ export class WorkbenchSession {
             'face.apply',
             'face.preset',
             'performance.apply',
+            'wardrobe.confirm',
             'preset.apply',
             'preset.save',
             'model.liveEnd',
@@ -767,38 +780,60 @@ export class WorkbenchSession {
                 if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
                     throw new Error('invalid_input: wardrobe.preview needs a `wardrobe` request object');
                 }
-                let commit;
+                const record = payload as Record<string, unknown>;
+                const explicitTarget =
+                    typeof request.target === 'string'
+                        ? request.target
+                        : typeof request.path === 'string'
+                          ? request.path
+                          : typeof record.target === 'string'
+                            ? record.target
+                            : undefined;
+                const target = explicitTarget && explicitTarget.trim() !== '' ? explicitTarget : this.project.current().models()[0]?.path;
+                if (!target) throw new Error('invalid_input: wardrobe.preview needs a `target` model instance');
+                if (!record.catalog || typeof record.catalog !== 'object' || Array.isArray(record.catalog)) {
+                    throw new Error('invalid_input: wardrobe.preview needs a `catalog` object');
+                }
+                if (!record.change || typeof record.change !== 'object' || Array.isArray(record.change)) {
+                    throw new Error('invalid_input: wardrobe.preview needs a `change` object');
+                }
+                const projectRequest = JSON.parse(JSON.stringify({ target, catalog: record.catalog, change: record.change })) as WardrobeProjectRequest;
+                let plan;
                 try {
-                    commit = applyOutfit(payload as WardrobeApplyRequest);
+                    plan = planProjectOutfit(this.project.current().text, projectRequest);
                 }
                 catch (error) {
                     throw inputError(error);
                 }
                 this.outfitPreviewCount += 1;
                 const token = `${this.sessionId}-outfit-${this.outfitPreviewCount}`;
-                const changes = summarizeOutfitChange((payload as WardrobeApplyRequest).current, commit.outfit);
+                const changes = summarizeOutfitChange(plan.previous, plan.outfit);
                 const regions = [
                     ...new Set([
-                        ...commit.diagnostics.map((entry) => entry.region).filter((region): region is string => typeof region === 'string'),
-                        ...commit.report.coveredRegions,
-                        ...commit.report.hiddenRegions,
+                        ...plan.diagnostics.map((entry) => entry.region).filter((region): region is string => typeof region === 'string'),
+                        ...plan.report.coveredRegions,
+                        ...plan.report.hiddenRegions,
                     ]),
                 ].sort();
-                this.outfitPreview = { token, baseRevision: this.project.revision, commit, changes };
+                this.outfitPreview = { token, baseRevision: this.project.revision, plan, request: projectRequest, changes };
                 return {
                     sessionId: this.sessionId,
                     revision: this.project.revision,
                     preview: {
                         token,
                         baseRevision: this.project.revision,
-                        accepted: commit.accepted,
-                        status: commit.status,
-                        undoSteps: commit.undoSteps,
-                        diagnostics: commit.diagnostics,
-                        outfit: commit.outfit,
-                        report: commit.report,
+                        target,
+                        accepted: plan.accepted,
+                        status: plan.status,
+                        changed: plan.changed,
+                        undoSteps: plan.changed ? 1 : 0,
+                        diagnostics: plan.diagnostics,
+                        previous: plan.previous,
+                        outfit: plan.outfit,
+                        report: plan.report,
                         changes,
                         regions,
+                        visibility: plan.visibility,
                     },
                 };
             }
@@ -814,9 +849,62 @@ export class WorkbenchSession {
                         `stale_preview: the project moved from revision ${this.outfitPreview.baseRevision} to ${this.project.revision}`,
                     );
                 }
-                const { commit, changes } = this.outfitPreview;
+                const { baseRevision, request: projectRequest, changes } = this.outfitPreview;
+                let plan;
+                try {
+                    plan = planProjectOutfit(this.project.current().text, projectRequest);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                const commit = {
+                    accepted: plan.accepted,
+                    status: plan.status,
+                    undoSteps: plan.accepted && plan.changed ? 1 : 0,
+                    diagnostics: plan.diagnostics,
+                    outfit: plan.outfit,
+                    report: plan.report,
+                };
+                if (!plan.accepted || !plan.changed) {
+                    this.outfitPreview = null;
+                    return { sessionId: this.sessionId, revision: this.project.revision, target: plan.target, commit, changes, visibility: [] };
+                }
+                const record = this.project.current().models().find((entry) => entry.path === plan.target);
+                if (!record) {
+                    throw new Error(`invalid_input: wardrobe target \`${plan.target}\` is not a model instance`);
+                }
+                const params = [
+                    ...record.params.filter((entry) => !entry.name.startsWith('$o3d/outfit.')),
+                    ...plan.params.map((entry) =>
+                        typeof entry.number === 'number'
+                            ? { name: entry.name, number: entry.number }
+                            : { name: entry.name, color: entry.color ?? '' },
+                    ),
+                ];
+                const commands: Command[] = [
+                    ...plan.visibility.map((entry) => ({ kind: 'show-object' as const, object: entry.object, visible: entry.visible })),
+                    { kind: 'record-model', record: { ...record, params } },
+                ];
+                try {
+                    this.project.edit(commands, { base: baseRevision });
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
                 this.outfitPreview = null;
-                return { sessionId: this.sessionId, revision: this.project.revision, commit, changes };
+                return {
+                    sessionId: this.sessionId,
+                    revision: this.project.revision,
+                    target: plan.target,
+                    commit,
+                    changes,
+                    visibility: plan.visibility,
+                    summary: this.project.current().summary(),
+                    details: this.details(),
+                    dirty: this.dirty,
+                    canUndo: this.canUndo,
+                    canRedo: this.canRedo,
+                };
             }
             case 'wardrobe.cancel': {
                 this.checkSession(request);
