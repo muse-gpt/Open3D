@@ -443,12 +443,17 @@ export class WorkbenchSession {
         params: Record<string, number | string>;
         specs: Record<string, Record<string, unknown>>;
         alternatives: { key: string; revision: string; params: Record<string, Record<string, unknown>> }[];
+        host: string | null;
+        port: string | null;
+        ports: string[];
     }[] {
+        const records = new Map(this.project.current().models().map((record) => [record.path, record]));
         return this.project
             .model.list()
             .map((entry) => {
                 const definition = lookupModelDefinition(entry.definitionKey);
                 const slot = definition?.slot ?? null;
+                const record = records.get(entry.path);
                 const alternatives =
                     slot === null
                         ? []
@@ -468,6 +473,9 @@ export class WorkbenchSession {
                     params: { ...entry.params },
                     specs: definition ? plainSpecs(definition.params) : {},
                     alternatives,
+                    host: record?.host ?? null,
+                    port: record?.port ?? null,
+                    ports: Object.keys(entry.ports),
                 };
             });
     }

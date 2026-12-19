@@ -226,6 +226,21 @@
                                 @click="swapModelPart"
                             >{{ alt.key }}</button>
                         </div>
+                        <div class="group timeline" v-if="model.host">
+                            <span class="row-tag mono" data-testid="model-relation">{{ model.host }} / {{ model.port }}</span>
+                            <button class="btn" type="button" :disabled="busy" :data-model="model.path" data-action="model-detach" @click="detachModel">卸下</button>
+                        </div>
+                        <div class="group timeline" v-else-if="model.hostCandidates.length">
+                            <select class="filter mono" :value="attachHost[model.path] || ''" :data-attach-model="model.path" data-field="attach-host" @change="onAttachHost">
+                                <option value="">选择宿主</option>
+                                <option v-for="host in model.hostCandidates" :key="host.path" :value="host.path">{{ host.path }}</option>
+                            </select>
+                            <select class="filter mono" :value="attachPort[model.path] || ''" :data-attach-model="model.path" data-field="attach-port" @change="onAttachPort">
+                                <option value="">选择端口</option>
+                                <option v-for="port in portsFor(model)" :key="port" :value="port">{{ port }}</option>
+                            </select>
+                            <button class="btn" type="button" :disabled="busy || !attachHost[model.path] || !attachPort[model.path]" :data-attach-model="model.path" data-action="model-attach" @click="attachModel">挂接</button>
+                        </div>
                     </div>
                 </div>
 
@@ -1143,6 +1158,8 @@ export default class WorkbenchPage {
     busy = false;
     details = { definitions: [] };
     modelViews = [];
+    attachHost = {};
+    attachPort = {};
     presetCards = [];
     presetName = "";
     presetHint = "";
@@ -1283,7 +1300,7 @@ export default class WorkbenchPage {
             const failure = data.error || {};
             this.error = `${failure.code || "error"}: ${failure.message || "unknown failure"}`;
             if (kind === "view.render") this.rendering = false;
-            if (kind === "edit.commit" || kind === "edit.undo" || kind === "edit.redo" || kind === "project.save" || kind === "export.start" || kind === "project.open" || kind === "project.reload" || kind === "model.reconfigure" || kind === "model.replace" || kind === "preset.apply" || kind === "preset.save") this.busy = false;
+            if (kind === "edit.commit" || kind === "edit.undo" || kind === "edit.redo" || kind === "project.save" || kind === "export.start" || kind === "project.open" || kind === "project.reload" || kind === "model.reconfigure" || kind === "model.replace" || kind === "model.attach" || kind === "model.detach" || kind === "preset.apply" || kind === "preset.save") this.busy = false;
             if (kind === "project.save") this.continueAfterSave = null;
             if (kind === "session.open") this.statusText = "会话打开失败";
             return;
@@ -1302,6 +1319,8 @@ export default class WorkbenchPage {
         else if (kind === "audio.playback.start" || kind === "audio.playback.control") this.applyAudioPlayback(data.data || {});
         else if (kind === "model.reconfigure" || kind === "model.liveEnd") this.applyMutation(data.data || {}, "已更新参数");
         else if (kind === "model.replace") this.applyMutation(data.data || {}, "已更换部件");
+        else if (kind === "model.attach") this.applyMutation(data.data || {}, "已挂接部件");
+        else if (kind === "model.detach") this.applyMutation(data.data || {}, "已卸下部件");
         else if (kind === "preset.apply") this.applyMutation(data.data || {}, "已应用预设");
         else if (kind === "preset.save") this.applyPresetSaved(data.data || {});
         else if (kind === "preset.thumbnail") this.applyPresetThumbnail(data.data || {});
@@ -1432,6 +1451,12 @@ export default class WorkbenchPage {
                 params: { ...(model.params || {}) },
                 rows,
                 alternatives: model.alternatives || [],
+                host: model.host || "",
+                port: model.port || "",
+                ports: model.ports || [],
+                hostCandidates: models
+                    .filter((candidate) => candidate.path !== model.path && Array.isArray(candidate.ports) && candidate.ports.length > 0)
+                    .map((candidate) => ({ path: candidate.path, ports: candidate.ports })),
             };
         });
         const presets = (this.details && this.details.presets) || [];
@@ -1523,6 +1548,49 @@ export default class WorkbenchPage {
         this.busy = true;
         this.error = "";
         this.post({ type: "model.reconfigure", path, params: { [name]: row.fallback }, preserve: true });
+    }
+
+    portsFor(model) {
+        const hostPath = this.attachHost[model.path] || "";
+        const candidate = (model.hostCandidates || []).find((entry) => entry.path === hostPath);
+        return candidate ? candidate.ports || [] : [];
+    }
+
+    onAttachHost(event) {
+        const target = event && event.target ? event.target : null;
+        const path = target && target.dataset ? target.dataset.attachModel || "" : "";
+        if (!path) return;
+        this.attachHost = { ...this.attachHost, [path]: String(target.value || "") };
+        this.attachPort = { ...this.attachPort, [path]: "" };
+    }
+
+    onAttachPort(event) {
+        const target = event && event.target ? event.target : null;
+        const path = target && target.dataset ? target.dataset.attachModel || "" : "";
+        if (!path) return;
+        this.attachPort = { ...this.attachPort, [path]: String(target.value || "") };
+    }
+
+    attachModel(event) {
+        if (this.busy) return;
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        const path = dataset.attachModel || "";
+        const host = this.attachHost[path] || "";
+        const port = this.attachPort[path] || "";
+        if (!path || !host || !port) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "model.attach", child: path, host, port });
+    }
+
+    detachModel(event) {
+        if (this.busy) return;
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        const path = dataset.model || "";
+        if (!path) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "model.detach", path });
     }
 
     swapModelPart(event) {
