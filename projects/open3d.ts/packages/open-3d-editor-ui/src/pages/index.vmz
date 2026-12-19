@@ -270,6 +270,64 @@
                     </div>
                 </div>
 
+                <h2>衣橱</h2>
+                <div class="edit wardrobe-panel" data-testid="wardrobe-panel">
+                    <div class="group timeline">
+                        <span class="hint">角色</span>
+                        <select class="filter mono" :value="wardrobeTarget" data-field="wardrobe-target" @change="onWardrobeTarget">
+                            <option value="">选择角色实例</option>
+                            <option v-for="model in modelViews" :key="'wardrobe-' + model.path" :value="model.path">{{ model.path }}</option>
+                        </select>
+                    </div>
+                    <div class="group">
+                        <button
+                            type="button"
+                            v-for="garment in wardrobeCatalog.garments"
+                            :key="garment.id"
+                            :class="wardrobeWorn[garment.id] ? 'btn on' : 'btn'"
+                            :disabled="busy"
+                            :data-garment="garment.id"
+                            @click="toggleWardrobeGarment"
+                        >{{ garment.id }}</button>
+                    </div>
+                    <div class="group timeline" v-for="base in wardrobeVariantBases" :key="'variant-' + base.id">
+                        <span class="hint">{{ base.id }} 变体</span>
+                        <button type="button" :class="!wardrobeVariants[base.id] ? 'btn on' : 'btn'" :disabled="busy" :data-variant-base="base.id" data-variant="" @click="setWardrobeVariant">原版</button>
+                        <button
+                            type="button"
+                            v-for="variant in base.alternatives"
+                            :key="variant"
+                            :class="wardrobeVariants[base.id] === variant ? 'btn on' : 'btn'"
+                            :disabled="busy"
+                            :data-variant-base="base.id"
+                            :data-variant="variant"
+                            @click="setWardrobeVariant"
+                        >{{ variant }}</button>
+                    </div>
+                    <div class="group timeline">
+                        <button class="btn" type="button" :disabled="busy || !wardrobeTarget" data-action="wardrobe-preview" @click="previewWardrobe">预览换装</button>
+                        <button class="btn" type="button" :disabled="busy || !wardrobePreview" data-action="wardrobe-confirm" @click="confirmWardrobe">确认</button>
+                        <button class="btn" type="button" :disabled="busy || !wardrobePreview" data-action="wardrobe-cancel" @click="cancelWardrobe">取消</button>
+                    </div>
+                    <p class="hint" v-if="wardrobeHint" data-testid="wardrobe-hint">{{ wardrobeHint }}</p>
+                    <div v-if="wardrobePreview" class="wardrobe-preview" data-testid="wardrobe-preview">
+                        <div class="group timeline">
+                            <span class="row-tag mono" :data-status="wardrobePreview.status">{{ wardrobePreview.status }}</span>
+                            <span class="hint">{{ wardrobePreview.accepted ? (wardrobePreview.changed ? "可提交" : "无变化") : "不可提交" }}</span>
+                        </div>
+                        <p class="hint mono">穿着：{{ wardrobePreview.wornText }}</p>
+                        <p class="hint mono" v-if="wardrobePreview.wearText">加穿：{{ wardrobePreview.wearText }}</p>
+                        <p class="hint mono" v-if="wardrobePreview.unwearText">脱下：{{ wardrobePreview.unwearText }}</p>
+                        <p class="hint mono" v-if="wardrobePreview.variantText">换变体：{{ wardrobePreview.variantText }}</p>
+                        <button
+                            type="button"
+                            class="finding mono"
+                            v-for="diagnostic in wardrobePreview.diagnostics"
+                            :key="diagnostic.code + '-' + diagnostic.message"
+                        >{{ diagnostic.status }} · {{ diagnostic.code }} · {{ diagnostic.message }}<span v-if="diagnostic.alternatives.length"> 可替代：{{ diagnostic.alternatives.join("、") }}</span><span v-if="diagnostic.lockedBy.length"> 锁定：{{ diagnostic.lockedBy.join("、") }}</span></button>
+                    </div>
+                </div>
+
                 <h2>预设</h2>
                 <div class="edit preset-panel" data-testid="preset-panel">
                     <p class="hint" v-if="!presetCards.length">没有可用预设。</p>
@@ -1155,6 +1213,51 @@ const FACE_CONTROL_FIELDS = [
     { name: "mouthNeutralLift", label: "中性嘴形", min: -1, max: 1, step: 0.05, unit: "mm" },
     { name: "mouthCorner", label: "微笑幅度", min: 0.9, max: 1.1, step: 0.005 },
 ];
+const WARDROBE_UI_CATALOG = {
+    bodyCapabilities: [{ id: "shoulder", version: 1 }],
+    bodyRadiusMm: [{ name: "torso", value: 100 }],
+    garments: [
+        {
+            id: "coat.sealed",
+            revision: "1",
+            requires: [{ id: "shoulder", version: 1 }],
+            provides: [],
+            occupies: ["torso.upper"],
+            blocks: ["back.wing-root"],
+            needsFree: [],
+            covers: [],
+            variantRequires: [],
+            alternatives: ["coat.open-back"],
+        },
+        {
+            id: "coat.open-back",
+            revision: "1",
+            requires: [{ id: "shoulder", version: 1 }],
+            provides: [],
+            occupies: ["torso.upper"],
+            blocks: [],
+            needsFree: [],
+            covers: ["torso.upper"],
+            variantOf: "coat.sealed",
+            variantRequires: [],
+            alternatives: [],
+        },
+        {
+            id: "wing",
+            revision: "1",
+            requires: [],
+            provides: [],
+            occupies: [],
+            blocks: [],
+            needsFree: ["back.wing-root"],
+            covers: [],
+            variantRequires: [],
+            alternatives: [],
+        },
+    ],
+    evidence: [],
+    interactions: [],
+};
 const VIEW_DIRECTIONS = {
     "three-quarter": [0.72, 0.38, 0.72],
     front: [0, 0.06, 1],
@@ -1202,6 +1305,12 @@ export default class WorkbenchPage {
     details = { definitions: [] };
     modelViews = [];
     faceViews = [];
+    wardrobeCatalog = WARDROBE_UI_CATALOG;
+    wardrobeTarget = "";
+    wardrobeWorn = { "coat.sealed": true };
+    wardrobeVariants = {};
+    wardrobePreview = null;
+    wardrobeHint = "";
     attachHost = {};
     attachPort = {};
     presetCards = [];
@@ -1344,7 +1453,7 @@ export default class WorkbenchPage {
             const failure = data.error || {};
             this.error = `${failure.code || "error"}: ${failure.message || "unknown failure"}`;
             if (kind === "view.render") this.rendering = false;
-            if (kind === "edit.commit" || kind === "edit.undo" || kind === "edit.redo" || kind === "project.save" || kind === "export.start" || kind === "project.open" || kind === "project.reload" || kind === "model.reconfigure" || kind === "model.replace" || kind === "model.attach" || kind === "model.detach" || kind === "face.apply" || kind === "face.preset" || kind === "preset.apply" || kind === "preset.save") this.busy = false;
+            if (kind === "edit.commit" || kind === "edit.undo" || kind === "edit.redo" || kind === "project.save" || kind === "export.start" || kind === "project.open" || kind === "project.reload" || kind === "model.reconfigure" || kind === "model.replace" || kind === "model.attach" || kind === "model.detach" || kind === "face.apply" || kind === "face.preset" || kind === "wardrobe.preview" || kind === "wardrobe.confirm" || kind === "wardrobe.cancel" || kind === "preset.apply" || kind === "preset.save") this.busy = false;
             if (kind === "project.save") this.continueAfterSave = null;
             if (kind === "session.open") this.statusText = "会话打开失败";
             return;
@@ -1367,6 +1476,28 @@ export default class WorkbenchPage {
         else if (kind === "model.detach") this.applyMutation(data.data || {}, "已卸下部件");
         else if (kind === "face.apply") this.applyMutation(data.data || {}, "已调整面容");
         else if (kind === "face.preset") this.applyMutation(data.data || {}, "已应用面容预设");
+        else if (kind === "wardrobe.preview") {
+            const preview = (data.data && data.data.preview) || null;
+            this.wardrobePreview = preview
+                ? {
+                    ...preview,
+                    wornText: (preview.outfit.worn || []).join("、") || "无",
+                    wearText: (preview.changes.wear || []).join("、"),
+                    unwearText: (preview.changes.unwear || []).join("、"),
+                    variantText: (preview.changes.variants || []).map((entry) => `${entry.name} → ${entry.value}`).join("、"),
+                }
+                : null;
+            this.wardrobeHint = this.wardrobePreview ? `预览：${this.wardrobePreview.status}` : "没有预览结果";
+        }
+        else if (kind === "wardrobe.confirm") {
+            this.wardrobePreview = null;
+            this.wardrobeHint = "已确认换装，可一次撤销";
+            this.applyMutation(data.data || {}, "已确认换装");
+        }
+        else if (kind === "wardrobe.cancel") {
+            this.wardrobePreview = null;
+            this.wardrobeHint = "已取消预览";
+        }
         else if (kind === "preset.apply") this.applyMutation(data.data || {}, "已应用预设");
         else if (kind === "preset.save") this.applyPresetSaved(data.data || {});
         else if (kind === "preset.thumbnail") this.applyPresetThumbnail(data.data || {});
@@ -1539,6 +1670,9 @@ export default class WorkbenchPage {
             swatch: palette[index % palette.length],
             url: previousUrls.get(preset.name) || "",
         }));
+        if (!this.wardrobeTarget || !models.some((model) => model.path === this.wardrobeTarget)) {
+            this.wardrobeTarget = models.length ? models[0].path : "";
+        }
         if (!this.baselinePreset && models.length) {
             this.baselinePreset = {
                 schema: "open-3d.preset/v0",
@@ -1651,6 +1785,79 @@ export default class WorkbenchPage {
         this.busy = true;
         this.error = "";
         this.post({ type: "model.attach", child: path, host, port });
+    }
+
+    wardrobeVariantBases() {
+        return this.wardrobeCatalog.garments.filter((garment) => Array.isArray(garment.alternatives) && garment.alternatives.length > 0);
+    }
+
+    onWardrobeTarget(event) {
+        this.wardrobeTarget = (event && event.target && event.target.value) || "";
+        this.wardrobePreview = null;
+        this.wardrobeHint = "";
+    }
+
+    toggleWardrobeGarment(event) {
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        const id = dataset.garment || "";
+        if (!id) return;
+        const next = { ...this.wardrobeWorn };
+        if (next[id]) delete next[id];
+        else next[id] = true;
+        this.wardrobeWorn = next;
+        this.wardrobePreview = null;
+        this.wardrobeHint = "";
+    }
+
+    setWardrobeVariant(event) {
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        const base = dataset.variantBase || "";
+        if (!base) return;
+        const next = { ...this.wardrobeVariants };
+        if (dataset.variant) next[base] = dataset.variant;
+        else delete next[base];
+        this.wardrobeVariants = next;
+        this.wardrobePreview = null;
+        this.wardrobeHint = "";
+    }
+
+    wardrobeChange() {
+        const ids = this.wardrobeCatalog.garments.map((garment) => garment.id);
+        const selected = new Set(Object.keys(this.wardrobeWorn).filter((id) => this.wardrobeWorn[id]));
+        return {
+            wear: [...selected],
+            unwear: ids.filter((id) => !selected.has(id)),
+            variants: Object.entries(this.wardrobeVariants).map(([name, value]) => ({ name, value })),
+            clearVariants: [],
+            lock: [],
+            unlock: [],
+        };
+    }
+
+    previewWardrobe() {
+        if (this.busy || !this.wardrobeTarget) return;
+        this.busy = true;
+        this.error = "";
+        this.wardrobeHint = "";
+        this.post({
+            type: "wardrobe.preview",
+            target: this.wardrobeTarget,
+            wardrobe: { target: this.wardrobeTarget, catalog: this.wardrobeCatalog, change: this.wardrobeChange() },
+        });
+    }
+
+    confirmWardrobe() {
+        if (this.busy || !this.wardrobePreview) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "wardrobe.confirm", token: this.wardrobePreview.token });
+    }
+
+    cancelWardrobe() {
+        if (this.busy || !this.wardrobePreview) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "wardrobe.cancel", token: this.wardrobePreview.token });
     }
 
     applyFacePreset(event) {
