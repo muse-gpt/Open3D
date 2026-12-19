@@ -1270,6 +1270,16 @@ const WARDROBE_STATUS_LABELS = { verified: "已验证", pending: "待验证", in
 function wardrobeStatusLabel(status) {
     return WARDROBE_STATUS_LABELS[status] || status || "未知";
 }
+function wardrobeVisibleCatalog(catalog, filter) {
+    const needle = String(filter || "").trim().toLowerCase();
+    return catalog.garments.filter((garment) => {
+        if (garment.variantOf) return false;
+        return !needle || String(garment.id).toLowerCase().includes(needle);
+    });
+}
+function wardrobeVariantCatalog(catalog) {
+    return catalog.garments.filter((garment) => Array.isArray(garment.alternatives) && garment.alternatives.length > 0);
+}
 const VIEW_DIRECTIONS = {
     "three-quarter": [0.72, 0.38, 0.72],
     front: [0, 0.06, 1],
@@ -1320,6 +1330,8 @@ export default class WorkbenchPage {
     wardrobeCatalog = WARDROBE_UI_CATALOG;
     wardrobeTarget = "";
     wardrobeFilter = "";
+    wardrobeVisibleGarments = wardrobeVisibleCatalog(WARDROBE_UI_CATALOG, "");
+    wardrobeVariantBases = wardrobeVariantCatalog(WARDROBE_UI_CATALOG);
     wardrobeWorn = { "coat.sealed": true };
     wardrobeVariants = {};
     wardrobePreview = null;
@@ -1471,6 +1483,7 @@ export default class WorkbenchPage {
             if (kind === "session.open") this.statusText = "会话打开失败";
             return;
         }
+        this.busy = false;
         if (kind === "session.open" || kind === "scene.list") this.applySession(data.data || {});
         else if (kind === "project.open" || kind === "project.reload") this.applyOpened(data.data || {}, kind === "project.open" ? "已打开工程" : "已重载工程");
         else if (kind === "view.render") this.applyRender(data.data || {});
@@ -1830,30 +1843,50 @@ export default class WorkbenchPage {
         this.post({ type: "model.attach", child: path, host, port });
     }
 
-    wardrobeVariantBases() {
-        return this.wardrobeCatalog.garments.filter((garment) => Array.isArray(garment.alternatives) && garment.alternatives.length > 0);
-    }
-
-    wardrobeVisibleGarments() {
-        const needle = String(this.wardrobeFilter || "").trim().toLowerCase();
-        return this.wardrobeCatalog.garments.filter((garment) => {
-            if (garment.variantOf) return false;
-            return !needle || String(garment.id).toLowerCase().includes(needle);
-        });
-    }
-
     onWardrobeFilter(event) {
         this.wardrobeFilter = String(event && event.target ? event.target.value : "");
+        this.wardrobeVisibleGarments = wardrobeVisibleCatalog(this.wardrobeCatalog, this.wardrobeFilter);
     }
 
     syncWardrobeFromTarget() {
         const models = (this.details && this.details.models) || [];
         const model = models.find((entry) => entry.path === this.wardrobeTarget);
-        if (!model || !model.outfit) return false;
+        if (!model) return false;
+        if (model.outfit) {
+            const worn = {};
+            for (const id of model.outfit.worn || []) worn[id] = true;
+            this.wardrobeWorn = worn;
+            this.wardrobeVariants = { ...(model.outfit.variants || {}) };
+            return true;
+        }
+        const catalog = this.wardrobeCatalog;
+        const partPath = (id) => {
+            const entry = catalog.garments.find((garment) => garment.id === id);
+            const part = entry && entry.part ? entry.part : id;
+            const prefix = this.wardrobeTarget + "/";
+            return part.startsWith(prefix) ? part : prefix + part;
+        };
         const worn = {};
-        for (const id of model.outfit.worn || []) worn[id] = true;
+        let found = false;
+        for (const garment of catalog.garments) {
+            if (garment.variantOf) continue;
+            const part = models.find((entry) => entry.path === partPath(garment.id));
+            if (!part) continue;
+            found = true;
+            if (part.visible) worn[garment.id] = true;
+        }
+        if (!found) return false;
+        const variants = {};
+        for (const garment of catalog.garments) {
+            if (!garment.variantOf) continue;
+            const part = models.find((entry) => entry.path === partPath(garment.id));
+            if (part && part.visible) {
+                worn[garment.variantOf] = true;
+                variants[garment.variantOf] = garment.id;
+            }
+        }
         this.wardrobeWorn = worn;
-        this.wardrobeVariants = { ...(model.outfit.variants || {}) };
+        this.wardrobeVariants = variants;
         return true;
     }
 

@@ -521,9 +521,11 @@ export class WorkbenchSession {
         host: string | null;
         port: string | null;
         ports: string[];
+        visible: boolean;
         outfit: ProjectOutfitState | null;
     }[] {
         const records = new Map(this.project.current().models().map((record) => [record.path, record]));
+        const visibleById = new Map(this.project.current().summary().objects.map((object) => [object.id, object.visible]));
         return this.project
             .model.list()
             .map((entry) => {
@@ -552,6 +554,7 @@ export class WorkbenchSession {
                     host: record?.host ?? null,
                     port: record?.port ?? null,
                     ports: Object.keys(entry.ports),
+                    visible: record ? record.objects.every((id) => visibleById.get(id) === true) : false,
                     outfit: readProjectOutfit(record),
                 };
             });
