@@ -265,6 +265,60 @@ export interface GarmentFitted {
     regions: Array<{ region: string; order: number; innerMm: number; outerMm: number }>;
 }
 
+export type ExpressionChannelName = 'blink.left' | 'blink.right' | 'gaze.x' | 'gaze.y' | 'mouth.open' | 'mouth.smile';
+
+export interface ExpressionValue {
+    channel: ExpressionChannelName;
+    value: number;
+}
+
+export interface ExpressionPolicy {
+    channel: ExpressionChannelName;
+    policy: 'preserve' | 'attenuate' | 'block';
+    weight?: number;
+}
+
+export interface ExpressionEmotion {
+    policies: ExpressionPolicy[];
+    contribution: ExpressionValue[];
+}
+
+export interface ExpressionCalibrationChannel {
+    channel: ExpressionChannelName;
+    neutral: number;
+    endpoint: number;
+    min: number;
+    max: number;
+}
+
+export interface ExpressionForbidden {
+    a: ExpressionChannelName;
+    aMin: number;
+    aMax: number;
+    b: ExpressionChannelName;
+    bMin: number;
+    bMax: number;
+    reason: string;
+}
+
+export interface ExpressionCalibration {
+    channels: ExpressionCalibrationChannel[];
+    forbidden: ExpressionForbidden[];
+}
+
+export interface ExpressionResolveRequest {
+    manual: ExpressionValue[];
+    auto: ExpressionValue[];
+    emotions: ExpressionEmotion[];
+    calibration: ExpressionCalibration;
+}
+
+export interface ExpressionResolvedChannel {
+    channel: ExpressionChannelName;
+    value: number;
+    source: 'manual' | 'auto' | 'emotion';
+}
+
 export interface NativeBinding {
     version(): string;
     build(): BuildInfo;
@@ -281,6 +335,8 @@ export interface NativeBinding {
     docSummary(document: string): unknown;
     /** Fits one shared garment pattern to one body through a family interface. */
     garmentFit(request: GarmentFitRequest): GarmentFitted;
+    /** Resolves expression channels through manual, automatic, emotion and calibration rules. */
+    expressionResolve(request: ExpressionResolveRequest): ExpressionResolvedChannel[];
     /** Resolved model instances with derived world roots, attachments and ports. */
     docModelGraph(document: string): Array<{
         key: string;

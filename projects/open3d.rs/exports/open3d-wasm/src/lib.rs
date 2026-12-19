@@ -471,6 +471,74 @@ struct GarmentFittedDto {
     regions: Vec<GarmentFittedRegionDto>,
 }
 
+/// One channel value entry.
+#[wasm_object(deny_unknown_fields)]
+struct ExpressionValueDto {
+    channel: String,
+    value: f32,
+}
+
+/// One emotion policy entry for one channel.
+#[wasm_object(deny_unknown_fields)]
+struct ExpressionPolicyDto {
+    channel: String,
+    policy: String,
+    weight: Option<f32>,
+}
+
+/// One emotion layer over automatic expression sources.
+#[wasm_object(deny_unknown_fields)]
+struct ExpressionEmotionDto {
+    policies: Vec<ExpressionPolicyDto>,
+    contribution: Vec<ExpressionValueDto>,
+}
+
+/// One calibrated channel definition.
+#[wasm_object(deny_unknown_fields)]
+struct ExpressionCalibrationChannelDto {
+    channel: String,
+    neutral: f32,
+    endpoint: f32,
+    min: f32,
+    max: f32,
+}
+
+/// One forbidden joint channel combination.
+#[wasm_object(deny_unknown_fields)]
+struct ExpressionForbiddenDto {
+    a: String,
+    a_min: f32,
+    a_max: f32,
+    b: String,
+    b_min: f32,
+    b_max: f32,
+    reason: String,
+}
+
+/// Calibration state of one face.
+#[wasm_object(deny_unknown_fields)]
+struct ExpressionCalibrationDto {
+    channels: Vec<ExpressionCalibrationChannelDto>,
+    forbidden: Vec<ExpressionForbiddenDto>,
+}
+
+/// One expression resolution request.
+#[wasm_object(deny_unknown_fields)]
+struct ExpressionResolveRequestDto {
+    manual: Vec<ExpressionValueDto>,
+    auto: Vec<ExpressionValueDto>,
+    emotions: Vec<ExpressionEmotionDto>,
+    calibration: ExpressionCalibrationDto,
+}
+
+/// One resolved channel answer.
+#[wasm_object]
+struct ResolvedExpressionDto {
+    channel: String,
+    value: f32,
+    source: String,
+}
+
 /// One authoring command in JavaScript spelling, converted to the typed core enum.
 #[wasm_object(tag = "kind", deny_unknown_fields)]
 enum CommandDto {
@@ -1436,6 +1504,82 @@ fn garment_fit(request: GarmentFitRequestDto) -> Result<GarmentFittedDto, String
             })
             .collect(),
     })
+}
+
+fn expression_channel_named(name: &str) -> std::result::Result<open3d::expression::ExpressionChannel, Error> {
+    open3d::expression::ExpressionChannel::named(name)
+}
+
+fn expression_values_into_core(entries: Vec<ExpressionValueDto>) -> std::result::Result<std::collections::BTreeMap<open3d::expression::ExpressionChannel, f32>, Error> {
+    let mut map = std::collections::BTreeMap::new();
+    for entry in entries {
+        map.insert(expression_channel_named(&entry.channel)?, entry.value);
+    }
+    Ok(map)
+}
+
+/// Resolves expression channels through manual, automatic, emotion and calibration rules.
+#[wasm_function(js_name = "expressionResolve")]
+fn expression_resolve(request: ExpressionResolveRequestDto) -> Result<Vec<ResolvedExpressionDto>, String> {
+    let manual = expression_values_into_core(request.manual).map_err(failure)?;
+    let auto = expression_values_into_core(request.auto).map_err(failure)?;
+    let mut emotions = Vec::with_capacity(request.emotions.len());
+    for layer in request.emotions {
+        let mut policies = std::collections::BTreeMap::new();
+        for entry in layer.policies {
+            let channel = expression_channel_named(&entry.channel).map_err(failure)?;
+            let policy = match entry.policy.as_str() {
+                "preserve" => open3d::expression::AutoPolicy::Preserve,
+                "attenuate" => open3d::expression::AutoPolicy::Attenuate(
+                    entry.weight.ok_or_else(|| failure(Error::invalid_input("attenuate policy needs a weight")))?,
+                ),
+                "block" => open3d::expression::AutoPolicy::Block,
+                other => {
+                    return Err(failure(Error::invalid_input(format!(
+                        "unknown emotion policy `{other}`, expected preserve, attenuate or block"
+                    ))));
+                }
+            };
+            policies.insert(channel, policy);
+        }
+        let contribution = expression_values_into_core(layer.contribution).map_err(failure)?;
+        emotions.push(open3d::expression::EmotionLayer { policies, contribution });
+    }
+    let mut channels = std::collections::BTreeMap::new();
+    for entry in request.calibration.channels {
+        let channel = expression_channel_named(&entry.channel).map_err(failure)?;
+        channels.insert(
+            channel,
+            open3d::expression::ChannelCalibration { neutral: entry.neutral, endpoint: entry.endpoint, min: entry.min, max: entry.max },
+        );
+    }
+    let mut forbidden = Vec::with_capacity(request.calibration.forbidden.len());
+    for entry in request.calibration.forbidden {
+        forbidden.push(open3d::expression::ForbiddenCombination {
+            a: expression_channel_named(&entry.a).map_err(failure)?,
+            a_range: (entry.a_min, entry.a_max),
+            b: expression_channel_named(&entry.b).map_err(failure)?,
+            b_range: (entry.b_min, entry.b_max),
+            reason: entry.reason,
+        });
+    }
+    let calibration = open3d::expression::ExpressionCalibration { channels, forbidden };
+    let input = open3d::expression::PerformanceInput { manual, auto, emotions };
+    let resolved = open3d::expression::resolve_expressions(&input, &calibration).map_err(failure)?;
+    Ok(resolved
+        .channels
+        .into_iter()
+        .map(|(channel, answer)| ResolvedExpressionDto {
+            channel: channel.name().to_owned(),
+            value: answer.value,
+            source: match answer.source {
+                open3d::expression::ChannelSource::Manual => "manual",
+                open3d::expression::ChannelSource::Auto => "auto",
+                open3d::expression::ChannelSource::Emotion => "emotion",
+            }
+            .to_owned(),
+        })
+        .collect())
 }
 
 /// Reports what changed between two document revisions.
