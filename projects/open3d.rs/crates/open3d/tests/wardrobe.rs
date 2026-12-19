@@ -224,6 +224,39 @@ fn a_locked_top_is_never_replaced_automatically_by_a_dress() {
 }
 
 #[test]
+fn missing_sources_and_reverting_to_the_original_set_are_explicit() {
+    let catalog = catalog();
+    let original = worn(&["shirt", "coat.sealed"]);
+    let missing = worn(&["shirt", "ghost"]);
+    let error = evaluate_outfit(&missing, &catalog).expect_err("missing garment source is refused");
+    assert!(error.to_string().contains("ghost"), "{error}");
+
+    let applied = apply_outfit(&original, &catalog, |outfit| {
+        outfit.variants.insert("coat.sealed".into(), "coat.open-back".into());
+    })
+    .expect("open-back variant accepted");
+    assert!(applied.accepted);
+    assert_eq!(applied.undo_steps, 1);
+    assert_eq!(applied.outfit.variants.get("coat.sealed").map(String::as_str), Some("coat.open-back"));
+
+    let reverted = apply_outfit(&applied.outfit, &catalog, |outfit| {
+        outfit.variants.remove("coat.sealed");
+    })
+    .expect("reverted set accepted");
+    assert!(reverted.accepted);
+    assert_eq!(reverted.undo_steps, 1);
+    assert_eq!(reverted.outfit, original, "reverting restores the exact original outfit");
+
+    let pending = apply_outfit(&worn(&["hair.long"]), &catalog, |outfit| {
+        outfit.worn.insert("collar.high".into());
+    })
+    .expect("pending combination accepted as draft");
+    assert!(pending.accepted);
+    assert_eq!(pending.status, WearStatus::Pending, "a pending draft is never reported as verified");
+    assert_eq!(pending.outfit, worn(&["hair.long", "collar.high"]));
+}
+
+#[test]
 fn changing_an_inner_shirt_refits_layers_and_rolls_the_whole_set_back_on_a_strap_range() {
     let catalog = catalog();
     let outfit = worn(&["shirt", "coat.sealed", "strap"]);
