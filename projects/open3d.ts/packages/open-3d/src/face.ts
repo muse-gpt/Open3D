@@ -207,6 +207,76 @@ export function validateFaceControls(values: FaceControlValues): void {
     checkForbiddenZones({ eyeSize: values.eyeSize, eyeSpacing: values.eyeSpacing });
 }
 
+interface RawFaceRecord {
+    readonly id: number;
+    readonly material?: number;
+}
+
+interface RawDefinitionRecord {
+    readonly id: number;
+    readonly name?: string;
+    readonly mesh?: { readonly faces?: readonly RawFaceRecord[] };
+}
+
+interface IrisBinding {
+    readonly slot: number;
+    readonly shared: boolean;
+    readonly definitions: readonly { readonly id: number; readonly faceIds: readonly number[] }[];
+}
+
+/** Resolves the iris material slot from definitions owned by one model instance. */
+function resolveIrisBinding(project: Project, path: string): IrisBinding {
+    const record = project.current().models().find((entry) => entry.path === path);
+    if (!record) throw new RangeError(`model instance \`${path}\` does not exist`);
+    const owned = new Set(record.definitions);
+    const raw = JSON.parse(project.current().text) as { definitions?: readonly RawDefinitionRecord[] };
+    const definitions = (raw.definitions ?? []).filter((definition) => typeof definition.name === 'string');
+    const irisNames = new Set([`${path}/iris.L`, `${path}/iris.R`]);
+    const ownedIris = definitions.filter((definition) => owned.has(definition.id) && irisNames.has(definition.name as string));
+    if (ownedIris.length !== irisNames.size) {
+        throw new RangeError(`model instance \`${path}\` lacks its owned iris definitions`);
+    }
+    const slots = new Set<number>();
+    const bindings = ownedIris.map((definition) => {
+        const faces = definition.mesh?.faces ?? [];
+        const faceIds: number[] = [];
+        for (const face of faces) {
+            if (typeof face.material === 'number') slots.add(face.material);
+            if (typeof face.id === 'number') faceIds.push(face.id);
+        }
+        if (faceIds.length === 0) throw new RangeError(`model instance \`${path}\` has an empty iris definition ${definition.id}`);
+        return { id: definition.id, faceIds };
+    });
+    if (slots.size !== 1) {
+        throw new RangeError(`model instance \`${path}\` has an ambiguous or missing iris material binding`);
+    }
+    const slot = [...slots][0]!;
+    const irisIds = new Set(ownedIris.map((definition) => definition.id));
+    const shared = definitions.some(
+        (definition) =>
+            !irisIds.has(definition.id)
+            && (definition.mesh?.faces ?? []).some((face) => face.material === slot),
+    );
+    return { slot, shared, definitions: bindings };
+}
+
+/** Allocates one isolated material slot for a target instance and rebinds its iris faces. */
+function isolateIrisSlot(project: Project, path: string, binding: IrisBinding, color: string): number {
+    const existing = new Set(project.current().summary().materials.map((entry) => entry.name));
+    let name = `${path}/iris-isolated`;
+    let suffix = 1;
+    while (existing.has(name)) {
+        name = `${path}/iris-isolated.${suffix}`;
+        suffix += 1;
+    }
+    const created = project.edit([{ kind: 'add-material', name, color }]);
+    const slot = (created.results[0] as { slot: number }).slot;
+    for (const definition of binding.definitions) {
+        project.edit([{ kind: 'assign-material', definition: definition.id, by: { kind: 'ids', ids: [...definition.faceIds] }, slot }]);
+    }
+    return slot;
+}
+
 /** Applies calibrated face parameters to one placed head as one undoable rebuild. */
 export function applyFaceParams(project: Project, path: string, values: FaceControlValues): ModelInstanceRef {
     validateFaceControls(values);
@@ -221,14 +291,16 @@ export function applyFaceParams(project: Project, path: string, values: FaceCont
     // Iris colour is an appearance control: update its material slot and stored
     // parameter without rebuilding any geometry or refitting attached pieces.
     if (entries.length === 1 && entries[0][0] === 'irisColor' && typeof entries[0][1] === 'string') {
-        const materials = project.current().summary().materials;
-        const slot = materials.findIndex(
-            (entry) => entry.name === `${path}/iris-gray` || entry.name.endsWith('/iris-gray') || entry.name === 'iris-gray',
-        );
-        if (slot < 0) return project.model.reconfigure(path, { params, preserve: true });
+        const color = entries[0][1];
+        const binding = resolveIrisBinding(project, path);
         return project.transaction(() => {
-            project.edit([{ kind: 'material-update', slot, color: entries[0][1] as string }]);
-            return updateModelParams(project, path, { irisColor: entries[0][1] as string });
+            if (binding.shared) {
+                isolateIrisSlot(project, path, binding, color);
+            }
+            else {
+                project.edit([{ kind: 'material-update', slot: binding.slot, color }]);
+            }
+            return updateModelParams(project, path, { irisColor: color });
         });
     }
     return project.model.reconfigure(path, { params, preserve: true });
