@@ -319,6 +319,129 @@ export interface ExpressionResolvedChannel {
     source: 'manual' | 'auto' | 'emotion';
 }
 
+export type WardrobeStatus = 'verified' | 'pending' | 'incompatible';
+
+export interface WardrobeCapability {
+    id: string;
+    version: number;
+}
+
+export interface WardrobeFit {
+    region: string;
+    order: number;
+    innerGapMm: number;
+    thicknessMm: number;
+    innerMinMm?: number | null;
+    innerMaxMm?: number | null;
+}
+
+export interface WardrobeEntry {
+    name: string;
+    value: string;
+}
+
+export interface WardrobeNumberEntry {
+    name: string;
+    value: number;
+}
+
+export interface WardrobeEvidence {
+    items: string[];
+    revisions: WardrobeEntry[];
+    actions: string[];
+    regions: string[];
+}
+
+export interface WardrobeInteraction {
+    a: string;
+    b: string;
+    regions: string[];
+    actions: string[];
+}
+
+export interface WardrobeGarment {
+    id: string;
+    revision: string;
+    requires: WardrobeCapability[];
+    provides: WardrobeCapability[];
+    occupies: string[];
+    blocks: string[];
+    needsFree: string[];
+    covers: string[];
+    variantOf?: string | null;
+    variantRequires: string[];
+    alternatives: string[];
+    fit?: WardrobeFit | null;
+}
+
+export interface WardrobeCatalog {
+    bodyCapabilities: WardrobeCapability[];
+    bodyRadiusMm: WardrobeNumberEntry[];
+    garments: WardrobeGarment[];
+    evidence: WardrobeEvidence[];
+    interactions: WardrobeInteraction[];
+}
+
+export interface WardrobeOutfit {
+    worn: string[];
+    variants: WardrobeEntry[];
+    locked: string[];
+}
+
+export interface WardrobeDiagnostic {
+    status: WardrobeStatus;
+    code: string;
+    items: string[];
+    region?: string | null;
+    capability?: string | null;
+    version?: number | null;
+    actions: string[];
+    rangeMin?: number | null;
+    rangeMax?: number | null;
+    actualMm?: number | null;
+    alternatives: string[];
+    lockedBy: string[];
+    message: string;
+}
+
+export interface WardrobeReport {
+    status: WardrobeStatus;
+    active: string[];
+    diagnostics: WardrobeDiagnostic[];
+    envelopesMm: WardrobeNumberEntry[];
+    hiddenRegions: string[];
+    coveredRegions: string[];
+}
+
+export interface WardrobeEvaluateRequest {
+    outfit: WardrobeOutfit;
+    catalog: WardrobeCatalog;
+}
+
+export interface WardrobeChange {
+    wear: string[];
+    unwear: string[];
+    variants: WardrobeEntry[];
+    clearVariants: string[];
+    lock: string[];
+    unlock: string[];
+}
+
+export interface WardrobeApplyRequest {
+    current: WardrobeOutfit;
+    catalog: WardrobeCatalog;
+    change: WardrobeChange;
+}
+
+export interface WardrobeCommit {
+    accepted: boolean;
+    status: WardrobeStatus;
+    undoSteps: number;
+    diagnostics: WardrobeDiagnostic[];
+    outfit: WardrobeOutfit;
+    report: WardrobeReport;
+}
+
 export interface NativeBinding {
     version(): string;
     build(): BuildInfo;
@@ -337,6 +460,10 @@ export interface NativeBinding {
     garmentFit(request: GarmentFitRequest): GarmentFitted;
     /** Resolves expression channels through manual, automatic, emotion and calibration rules. */
     expressionResolve(request: ExpressionResolveRequest): ExpressionResolvedChannel[];
+    /** Evaluates one outfit over a capability catalog. */
+    wardrobeEvaluate(request: WardrobeEvaluateRequest): WardrobeReport;
+    /** Applies one outfit change atomically and reports whether it was published. */
+    wardrobeApply(request: WardrobeApplyRequest): WardrobeCommit;
     /** Resolved model instances with derived world roots, attachments and ports. */
     docModelGraph(document: string): Array<{
         key: string;

@@ -543,6 +543,157 @@ struct ResolvedExpressionDto {
     source: String,
 }
 
+/// One capability id and version.
+#[object(deny_unknown_fields)]
+struct WardrobeCapabilityDto {
+    id: String,
+    version: u32,
+}
+
+/// One layer fit declaration.
+#[object(deny_unknown_fields)]
+struct WardrobeFitDto {
+    region: String,
+    order: u32,
+    inner_gap_mm: f32,
+    thickness_mm: f32,
+    inner_min_mm: Option<f32>,
+    inner_max_mm: Option<f32>,
+}
+
+/// One name/value pair used by maps that must cross the boundary as arrays.
+#[object(deny_unknown_fields)]
+struct WardrobeEntryDto {
+    name: String,
+    value: String,
+}
+
+/// One numeric map entry.
+#[object(deny_unknown_fields)]
+struct WardrobeNumberEntryDto {
+    name: String,
+    value: f32,
+}
+
+/// One evidence record.
+#[object(deny_unknown_fields)]
+struct WardrobeEvidenceDto {
+    items: Vec<String>,
+    revisions: Vec<WardrobeEntryDto>,
+    actions: Vec<String>,
+    regions: Vec<String>,
+}
+
+/// One interaction rule needing combined evidence.
+#[object(deny_unknown_fields)]
+struct WardrobeInteractionDto {
+    a: String,
+    b: String,
+    regions: Vec<String>,
+    actions: Vec<String>,
+}
+
+/// One garment declaration.
+#[object(deny_unknown_fields)]
+struct WardrobeGarmentDto {
+    id: String,
+    revision: String,
+    requires: Vec<WardrobeCapabilityDto>,
+    provides: Vec<WardrobeCapabilityDto>,
+    occupies: Vec<String>,
+    blocks: Vec<String>,
+    needs_free: Vec<String>,
+    covers: Vec<String>,
+    variant_of: Option<String>,
+    variant_requires: Vec<String>,
+    alternatives: Vec<String>,
+    fit: Option<WardrobeFitDto>,
+}
+
+/// One wardrobe catalog.
+#[object(deny_unknown_fields)]
+struct WardrobeCatalogDto {
+    body_capabilities: Vec<WardrobeCapabilityDto>,
+    body_radius_mm: Vec<WardrobeNumberEntryDto>,
+    garments: Vec<WardrobeGarmentDto>,
+    evidence: Vec<WardrobeEvidenceDto>,
+    interactions: Vec<WardrobeInteractionDto>,
+}
+
+/// One outfit selection.
+#[object(deny_unknown_fields)]
+struct WardrobeOutfitDto {
+    worn: Vec<String>,
+    variants: Vec<WardrobeEntryDto>,
+    locked: Vec<String>,
+}
+
+/// One structured wardrobe diagnostic.
+#[object]
+struct WardrobeDiagnosticDto {
+    status: String,
+    code: String,
+    items: Vec<String>,
+    region: Option<String>,
+    capability: Option<String>,
+    version: Option<u32>,
+    actions: Vec<String>,
+    range_min: Option<f32>,
+    range_max: Option<f32>,
+    actual_mm: Option<f32>,
+    alternatives: Vec<String>,
+    locked_by: Vec<String>,
+    message: String,
+}
+
+/// One evaluated outfit report.
+#[object]
+struct WardrobeReportDto {
+    status: String,
+    active: Vec<String>,
+    diagnostics: Vec<WardrobeDiagnosticDto>,
+    envelopes_mm: Vec<WardrobeNumberEntryDto>,
+    hidden_regions: Vec<String>,
+    covered_regions: Vec<String>,
+}
+
+/// One outfit evaluation request.
+#[object(deny_unknown_fields)]
+struct WardrobeEvaluateRequestDto {
+    outfit: WardrobeOutfitDto,
+    catalog: WardrobeCatalogDto,
+}
+
+/// One outfit mutation plan.
+#[object(deny_unknown_fields)]
+struct WardrobeChangeDto {
+    wear: Vec<String>,
+    unwear: Vec<String>,
+    variants: Vec<WardrobeEntryDto>,
+    clear_variants: Vec<String>,
+    lock: Vec<String>,
+    unlock: Vec<String>,
+}
+
+/// One atomic outfit change request.
+#[object(deny_unknown_fields)]
+struct WardrobeApplyRequestDto {
+    current: WardrobeOutfitDto,
+    catalog: WardrobeCatalogDto,
+    change: WardrobeChangeDto,
+}
+
+/// One atomic outfit change answer.
+#[object]
+struct WardrobeCommitDto {
+    accepted: bool,
+    status: String,
+    undo_steps: u32,
+    diagnostics: Vec<WardrobeDiagnosticDto>,
+    outfit: WardrobeOutfitDto,
+    report: WardrobeReportDto,
+}
+
 /// One authoring command in JavaScript spelling, converted to the typed core enum.
 #[object(tag = "kind", deny_unknown_fields)]
 enum CommandDto {
@@ -1589,6 +1740,183 @@ fn expression_resolve(request: ExpressionResolveRequestDto) -> Result<Vec<Resolv
             .to_owned(),
         })
         .collect())
+}
+
+fn wardrobe_capability_into_core(dto: WardrobeCapabilityDto) -> open3d::wardrobe::Capability {
+    open3d::wardrobe::Capability { id: dto.id, version: dto.version }
+}
+
+fn wardrobe_catalog_into_core(dto: WardrobeCatalogDto) -> std::result::Result<open3d::wardrobe::Catalog, Error> {
+    let mut catalog = open3d::wardrobe::Catalog {
+        body_capabilities: dto.body_capabilities.into_iter().map(wardrobe_capability_into_core).collect(),
+        ..open3d::wardrobe::Catalog::default()
+    };
+    for entry in dto.body_radius_mm {
+        catalog.body_radius_mm.insert(entry.name, entry.value);
+    }
+    for garment in dto.garments {
+        let fit = match garment.fit {
+            None => None,
+            Some(fit) => {
+                let inner_range_mm = match (fit.inner_min_mm, fit.inner_max_mm) {
+                    (None, None) => None,
+                    (Some(min), Some(max)) => Some((min, max)),
+                    _ => {
+                        return Err(Error::invalid_input(format!(
+                            "wardrobe garment `{}` fit needs both inner_min_mm and inner_max_mm",
+                            garment.id
+                        )));
+                    }
+                };
+                Some(open3d::wardrobe::FitSpec {
+                    region: fit.region,
+                    order: fit.order,
+                    inner_gap_mm: fit.inner_gap_mm,
+                    thickness_mm: fit.thickness_mm,
+                    inner_range_mm,
+                })
+            }
+        };
+        catalog.garments.insert(
+            garment.id.clone(),
+            open3d::wardrobe::Garment {
+                id: garment.id,
+                revision: garment.revision,
+                requires: garment.requires.into_iter().map(wardrobe_capability_into_core).collect(),
+                provides: garment.provides.into_iter().map(wardrobe_capability_into_core).collect(),
+                occupies: garment.occupies,
+                blocks: garment.blocks,
+                needs_free: garment.needs_free,
+                covers: garment.covers,
+                variant_of: garment.variant_of,
+                variant_requires: garment.variant_requires,
+                alternatives: garment.alternatives,
+                fit,
+                deform_regions: Vec::new(),
+            },
+        );
+    }
+    for evidence in dto.evidence {
+        let mut revisions = std::collections::BTreeMap::new();
+        for entry in evidence.revisions {
+            revisions.insert(entry.name, entry.value);
+        }
+        catalog.evidence.push(open3d::wardrobe::Evidence {
+            items: evidence.items,
+            revisions,
+            actions: evidence.actions,
+            regions: evidence.regions,
+        });
+    }
+    for interaction in dto.interactions {
+        catalog.interactions.push(open3d::wardrobe::InteractionRule {
+            a: interaction.a,
+            b: interaction.b,
+            regions: interaction.regions,
+            actions: interaction.actions,
+        });
+    }
+    Ok(catalog)
+}
+
+fn wardrobe_outfit_into_core(dto: WardrobeOutfitDto) -> open3d::wardrobe::Outfit {
+    open3d::wardrobe::Outfit {
+        worn: dto.worn.into_iter().collect(),
+        variants: dto.variants.into_iter().map(|entry| (entry.name, entry.value)).collect(),
+        locked: dto.locked.into_iter().collect(),
+    }
+}
+
+fn wardrobe_outfit_dto(outfit: open3d::wardrobe::Outfit) -> WardrobeOutfitDto {
+    let mut variants: Vec<WardrobeEntryDto> = outfit.variants.into_iter().map(|(name, value)| WardrobeEntryDto { name, value }).collect();
+    variants.sort_by(|a, b| a.name.cmp(&b.name));
+    WardrobeOutfitDto { worn: outfit.worn.into_iter().collect(), variants, locked: outfit.locked.into_iter().collect() }
+}
+
+fn wardrobe_status_name(status: open3d::wardrobe::WearStatus) -> String {
+    status.name().to_owned()
+}
+
+fn wardrobe_diagnostic_dto(diagnostic: open3d::wardrobe::WardrobeDiagnostic) -> WardrobeDiagnosticDto {
+    let (range_min, range_max) = match diagnostic.range_mm {
+        Some((min, max)) => (Some(min), Some(max)),
+        None => (None, None),
+    };
+    WardrobeDiagnosticDto {
+        status: wardrobe_status_name(diagnostic.status),
+        code: diagnostic.code,
+        items: diagnostic.items,
+        region: diagnostic.region,
+        capability: diagnostic.capability,
+        version: diagnostic.version,
+        actions: diagnostic.actions,
+        range_min,
+        range_max,
+        actual_mm: diagnostic.actual_mm,
+        alternatives: diagnostic.alternatives,
+        locked_by: diagnostic.locked_by,
+        message: diagnostic.message,
+    }
+}
+
+fn wardrobe_report_dto(report: open3d::wardrobe::OutfitReport) -> WardrobeReportDto {
+    let mut envelopes: Vec<WardrobeNumberEntryDto> =
+        report.envelopes_mm.into_iter().map(|(name, value)| WardrobeNumberEntryDto { name, value }).collect();
+    envelopes.sort_by(|a, b| a.name.cmp(&b.name));
+    WardrobeReportDto {
+        status: wardrobe_status_name(report.status),
+        active: report.active,
+        diagnostics: report.diagnostics.into_iter().map(wardrobe_diagnostic_dto).collect(),
+        envelopes_mm: envelopes,
+        hidden_regions: report.hidden_regions,
+        covered_regions: report.covered_regions,
+    }
+}
+
+/// Evaluates one outfit over a capability catalog.
+#[function(js_name = "wardrobeEvaluate")]
+fn wardrobe_evaluate(request: WardrobeEvaluateRequestDto) -> Result<WardrobeReportDto> {
+    let catalog = wardrobe_catalog_into_core(request.catalog).map_err(native_error)?;
+    let outfit = wardrobe_outfit_into_core(request.outfit);
+    let report = open3d::wardrobe::evaluate_outfit(&outfit, &catalog).map_err(native_error)?;
+    Ok(wardrobe_report_dto(report))
+}
+
+/// Applies one outfit change atomically and reports whether it was published.
+#[function(js_name = "wardrobeApply")]
+fn wardrobe_apply(request: WardrobeApplyRequestDto) -> Result<WardrobeCommitDto> {
+    let catalog = wardrobe_catalog_into_core(request.catalog).map_err(native_error)?;
+    let current = wardrobe_outfit_into_core(request.current);
+    let change = request.change;
+    let commit = open3d::wardrobe::apply_outfit(&current, &catalog, |next| {
+        for item in change.unwear {
+            next.worn.remove(&item);
+        }
+        for item in change.wear {
+            next.worn.insert(item);
+        }
+        for entry in change.variants {
+            next.variants.insert(entry.name, entry.value);
+        }
+        for base in change.clear_variants {
+            next.variants.remove(&base);
+        }
+        for item in change.unlock {
+            next.locked.remove(&item);
+        }
+        for item in change.lock {
+            next.locked.insert(item);
+        }
+    })
+    .map_err(native_error)?;
+    Ok(WardrobeCommitDto {
+        accepted: commit.accepted,
+        status: wardrobe_status_name(commit.status),
+        undo_steps: u32::from(commit.undo_steps),
+        diagnostics: commit.diagnostics.into_iter().map(wardrobe_diagnostic_dto).collect(),
+        outfit: wardrobe_outfit_dto(commit.outfit),
+        report: wardrobe_report_dto(commit.report),
+    })
 }
 
 /// Reports what changed between two document revisions.
@@ -4090,6 +4418,8 @@ register_module![
     doc_diagnose,
     garment_fit,
     expression_resolve,
+    wardrobe_evaluate,
+    wardrobe_apply,
     transform_rigid,
     rotation_from_axis_angle,
     compose_rigid,
