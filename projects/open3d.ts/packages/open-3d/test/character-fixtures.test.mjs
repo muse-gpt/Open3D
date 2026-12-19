@@ -59,8 +59,21 @@ test('two humanoid topologies and a non-human body share one capability attach c
     close(center(project, 'sleeveA/sleeve'), [180, 120, 0]);
     close(center(project, 'sleeveB/sleeve'), [150, 120, 0]);
 
+    // The four-leg torso length moves its back port and attached armor, then
+    // detaching hides the armor without losing the stored part.
+    project.reconfigureModel('horse', SyntheticFourLeg, { torsoLength: 260 });
+    close(center(project, 'armor/armor'), [20, 40, 0]);
+    close(center(project, 'sleeveA/sleeve'), [180, 120, 0], 1e-2);
+    project.detachModel('armor');
+    assert.equal(project.current().summary().objects.find((entry) => entry.name === 'armor/armor').visible, false);
+    project.undo();
+    close(center(project, 'armor/armor'), [20, 40, 0]);
+    project.redo();
+    project.attachModel('armor', 'horse', 'back', { capability: 'back.armor', version: 1 });
+    close(center(project, 'armor/armor'), [20, 40, 0]);
+
     const reopened = Project.open(project.current().text);
     assert.equal(reopened.current().models().find((entry) => entry.path === 'sleeveA').host, 'bodyA');
     close(center(reopened, 'sleeveA/sleeve'), [180, 120, 0]);
-    close(center(reopened, 'armor/armor'), [0, 40, 0]);
+    close(center(reopened, 'armor/armor'), [20, 40, 0]);
 });
