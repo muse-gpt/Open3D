@@ -9,6 +9,7 @@ import {
     ANIME_FACE_CONTROLS,
     AnimeEyePresetBright,
     AnimeSoftHead,
+    FACE_JOINT_FORBIDDEN_ZONES,
     Project,
     applyFaceLocalPreset,
     applyFaceParams,
@@ -26,8 +27,20 @@ function headProject() {
 test('first-batch controls declare ownership and refuse the nasal-bridge joint zone', () => {
     assert.equal(ANIME_FACE_CONTROLS.length, 5);
     assert.equal(faceControlSpec('irisColor').owner, 'appearance');
+    assert.equal(faceControlSpec('irisColor').status, 'open');
     assert.deepEqual(faceControlSpec('eyeSpacing').affects.includes('gaze'), true);
+    assert.equal(faceControlSpec('eyeSpacing').status, 'open');
     assert.equal(faceControlSpec('mouthWidth').owner, 'neutral');
+    assert.equal(faceControlSpec('mouthWidth').status, 'candidate');
+    for (const control of ANIME_FACE_CONTROLS) {
+        assert.ok(control.baseline !== undefined, `${control.id} declares a baseline`);
+        assert.ok(control.unit, `${control.id} declares a unit`);
+        assert.ok(control.invariants.length > 0, `${control.id} declares invariants`);
+        assert.ok(control.keeps.length > 0, `${control.id} declares what stays untouched`);
+        assert.ok(control.actions.length > 0, `${control.id} lists covering actions`);
+    }
+    assert.equal(Object.isFrozen(FACE_JOINT_FORBIDDEN_ZONES), true);
+    assert.ok(FACE_JOINT_FORBIDDEN_ZONES.some((zone) => zone.a === 'eyeSize' && zone.b === 'eyeSpacing'));
     assert.throws(() => validateFaceControls({ eyeSpacing: 0.9 }), /eyeSpacing/);
     assert.throws(() => validateFaceControls({ eyeSize: 1.2, eyeSpacing: 0.97 }), /nasal-bridge/);
     assert.doesNotThrow(() => validateFaceControls({ eyeSize: 1.06, eyeSpacing: 1.03 }));
