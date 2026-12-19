@@ -1,0 +1,36 @@
+/**
+ * Shared garment fitting over semantic body regions and measurements.
+ *
+ * A fit is derived on the native side: the body map and garment pattern are
+ * never rewritten, and two topologies mapped onto one family interface fit the
+ * same garment source without per-character pattern copies.
+ */
+import { native } from './native.js';
+import type {
+    GarmentAnchor,
+    GarmentBody,
+    GarmentFamily,
+    GarmentFitRegion,
+    GarmentFitRequest,
+    GarmentFitted,
+    GarmentPattern,
+    GarmentRegion,
+    GarmentScale,
+} from './native.js';
+
+export type {
+    GarmentAnchor,
+    GarmentBody,
+    GarmentFamily,
+    GarmentFitRegion,
+    GarmentFitRequest,
+    GarmentFitted,
+    GarmentPattern,
+    GarmentRegion,
+    GarmentScale,
+};
+
+/** Fits one shared garment pattern to one body through its family interface. */
+export function fitGarment(request: GarmentFitRequest): GarmentFitted {
+    return native.garmentFit(request);
+}

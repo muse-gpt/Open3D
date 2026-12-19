@@ -179,6 +179,92 @@ export interface NativePlaybackStatus {
     error?: string | null;
 }
 
+export interface GarmentRegion {
+    name: string;
+    anchor: [number, number, number];
+    axesX: [number, number, number];
+    axesY: [number, number, number];
+    axesZ: [number, number, number];
+    radiusMm: number;
+}
+
+export interface GarmentBody {
+    topology: string;
+    revision: string;
+    vertexCount: number;
+    regions: GarmentRegion[];
+    measurements: Array<{ name: string; value: number }>;
+}
+
+export interface GarmentFamily {
+    id: string;
+    interfaceVersion: number;
+    regions: string[];
+    measurementBounds: Array<{ name: string; min: number; max: number }>;
+    forbiddenMeasurements: Array<{
+        a: string;
+        aMin: number;
+        aMax: number;
+        b: string;
+        bMin: number;
+        bMax: number;
+        reason: string;
+    }>;
+}
+
+export interface GarmentScale {
+    measurement: string;
+    baseline: number;
+    axis: number;
+}
+
+export interface GarmentAnchor {
+    name: string;
+    region: string;
+    offsetMm: [number, number, number];
+    scaleBy?: GarmentScale | null;
+}
+
+export interface GarmentFitRegion {
+    region: string;
+    easeMm: number;
+    thicknessMm: number;
+    innerMinMm?: number | null;
+    innerMaxMm?: number | null;
+    order: number;
+}
+
+export interface GarmentPattern {
+    id: string;
+    revision: string;
+    interfaceVersion: number;
+    anchors: GarmentAnchor[];
+    fitRegions: GarmentFitRegion[];
+    occupies: string[];
+}
+
+export interface GarmentFitRequest {
+    family: GarmentFamily;
+    body: GarmentBody;
+    pattern: GarmentPattern;
+}
+
+export interface GarmentFitted {
+    pattern: string;
+    patternRevision: string;
+    topology: string;
+    bodyRevision: string;
+    anchors: Array<{
+        name: string;
+        point: [number, number, number];
+        axesX: [number, number, number];
+        axesY: [number, number, number];
+        axesZ: [number, number, number];
+        region: string;
+    }>;
+    regions: Array<{ region: string; order: number; innerMm: number; outerMm: number }>;
+}
+
 export interface NativeBinding {
     version(): string;
     build(): BuildInfo;
@@ -193,6 +279,8 @@ export interface NativeBinding {
     docStamp(document: string, request?: { revision: number }): string;
     /** Counts, ids, previews and bounds as a typed object. */
     docSummary(document: string): unknown;
+    /** Fits one shared garment pattern to one body through a family interface. */
+    garmentFit(request: GarmentFitRequest): GarmentFitted;
     /** Resolved model instances with derived world roots, attachments and ports. */
     docModelGraph(document: string): Array<{
         key: string;

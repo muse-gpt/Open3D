@@ -13,7 +13,7 @@
     "files": ["dist", "README.md", "License.md"],
     "scripts": {
         "build": "tsc -p tsconfig.json",
-        "test": "node --test test/contract.test.mjs test/document.test.mjs test/attachment.test.mjs test/face-calibration.test.mjs test/project.test.mjs test/rig.test.mjs test/workbench.test.mjs test/import.test.mjs test/audio.test.mjs",
+        "test": "node --test test/contract.test.mjs test/document.test.mjs test/attachment.test.mjs test/face-calibration.test.mjs test/garment.test.mjs test/project.test.mjs test/rig.test.mjs test/workbench.test.mjs test/import.test.mjs test/audio.test.mjs",
         "typecheck": "tsc -p tsconfig.json --noEmit"
     },
     "engines": { "node": ">=18" },
