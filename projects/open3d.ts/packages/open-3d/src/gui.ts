@@ -8,7 +8,6 @@
  * export all run through the public `Project` and `ModelDocument` APIs here.
  */
 import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ModelDocument } from './document.js';
@@ -38,8 +37,9 @@ import { Project } from './project.js';
 
 /**
  * The desktop host binding: window slot, static content, message queue and
- * event pump owned by WAE. It is a separate addon from the headless SDK export
- * and is loaded only when a workbench actually opens.
+ * event pump owned by WAE and registered on the same native addon as the
+ * headless SDK exports. Loading the addon never opens a window; only an
+ * explicit workbench launch does.
  */
 interface DesktopBinding {
     openWindow(request: Record<string, unknown>): WorkbenchOpenResult;
@@ -50,39 +50,9 @@ interface DesktopBinding {
     isWindowOpen(): boolean;
 }
 
-const desktopRequire = createRequire(import.meta.url);
-const DESKTOP_FILE = 'open-3d-desktop.win32-x64.node';
-let desktopBinding: DesktopBinding | null = null;
-
-/** Loads the desktop host on demand; a headless SDK never reaches this path. */
+/** Returns the single addon's desktop surface without loading a second addon. */
 function desktop(): DesktopBinding {
-    if (desktopBinding !== null) return desktopBinding;
-    const errors: string[] = [];
-    const candidates: string[] = [];
-    if (process.env.OPEN3D_DESKTOP) candidates.push(process.env.OPEN3D_DESKTOP);
-    const mainCandidates = [process.env.OPEN3D_NATIVE, '@wae/open-3d-win32-x64'].filter((value): value is string => typeof value === 'string' && value !== '');
-    for (const main of mainCandidates) {
-        try {
-            const sibling = join(dirname(desktopRequire.resolve(main)), DESKTOP_FILE);
-            if (existsSync(sibling) && !candidates.includes(sibling)) candidates.push(sibling);
-        }
-        catch (error) {
-            errors.push(`${main}: ${error instanceof Error ? error.message : String(error)}`);
-        }
-    }
-    for (const candidate of candidates) {
-        try {
-            desktopBinding = desktopRequire(candidate) as DesktopBinding;
-            return desktopBinding;
-        }
-        catch (error) {
-            errors.push(`${candidate}: ${error instanceof Error ? error.message : String(error)}`);
-        }
-    }
-    throw new Error(
-        'Open3D desktop host is not available. Set OPEN3D_DESKTOP to the desktop addon, or install the platform package that ships it.\n' +
-            `Tried:\n${errors.map((line) => `  - ${line}`).join('\n')}`,
-    );
+    return native as unknown as DesktopBinding;
 }
 
 /** Which desktop entry the host starts: the read-only viewer or the editor. */
@@ -1678,10 +1648,10 @@ export function activeWorkbenchSession(): WorkbenchSession | undefined {
 /** Closes the workbench window and releases its session. */
 export function closeWorkbench(): void {
     active = null;
-    if (desktopBinding !== null) desktopBinding.closeWindow();
+    desktop().closeWindow();
 }
 
 /** Whether a workbench window is currently alive in this process. */
 export function isWorkbenchOpen(): boolean {
-    return desktopBinding !== null && desktopBinding.isWindowOpen();
+    return desktop().isWindowOpen();
 }

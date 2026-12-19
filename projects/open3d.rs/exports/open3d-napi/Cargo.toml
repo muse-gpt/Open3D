@@ -15,4 +15,4 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 open3d = { path = "../../crates/open3d" }
 media-audio = { workspace = true }
-wae-napi = { workspace = true }
+wae-napi = { workspace = true, features = ["desktop"] }

@@ -652,13 +652,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "open3d-desktop"
-version = "0.0.1"
-dependencies = [
- "wae",
-]
-
-[[package]]
 name = "open3d-document"
 version = "0.0.1"
 dependencies = [
@@ -862,18 +855,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
-name = "wae"
-version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=cac807a4d7aead2a7b4188ba258eca9cfe05a0fd#cac807a4d7aead2a7b4188ba258eca9cfe05a0fd"
-dependencies = [
- "wae-desktop",
- "wae-napi",
-]
-
-[[package]]
 name = "wae-desktop"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=cac807a4d7aead2a7b4188ba258eca9cfe05a0fd#cac807a4d7aead2a7b4188ba258eca9cfe05a0fd"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=583ef3555b4b657e525ddadf30ecda33fe5d94ed#583ef3555b4b657e525ddadf30ecda33fe5d94ed"
 dependencies = [
  "webview",
 ]
@@ -881,7 +865,7 @@ dependencies = [
 [[package]]
 name = "wae-macros"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=cac807a4d7aead2a7b4188ba258eca9cfe05a0fd#cac807a4d7aead2a7b4188ba258eca9cfe05a0fd"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=583ef3555b4b657e525ddadf30ecda33fe5d94ed#583ef3555b4b657e525ddadf30ecda33fe5d94ed"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -891,18 +875,19 @@ dependencies = [
 [[package]]
 name = "wae-napi"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=cac807a4d7aead2a7b4188ba258eca9cfe05a0fd#cac807a4d7aead2a7b4188ba258eca9cfe05a0fd"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=583ef3555b4b657e525ddadf30ecda33fe5d94ed#583ef3555b4b657e525ddadf30ecda33fe5d94ed"
 dependencies = [
  "libloading",
  "serde",
  "serde_json",
+ "wae-desktop",
  "wae-macros",
 ]
 
 [[package]]
 name = "wae-wasm"
 version = "0.0.8"
-source = "git+https://github.com/doki-land/wae-framework.git?rev=cac807a4d7aead2a7b4188ba258eca9cfe05a0fd#cac807a4d7aead2a7b4188ba258eca9cfe05a0fd"
+source = "git+https://github.com/doki-land/wae-framework.git?rev=583ef3555b4b657e525ddadf30ecda33fe5d94ed#583ef3555b4b657e525ddadf30ecda33fe5d94ed"
 dependencies = [
  "js-sys",
  "serde_json",
