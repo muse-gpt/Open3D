@@ -96,6 +96,20 @@ pub fn fit_garment_mesh(
     }
     let mut vertices = Vec::with_capacity(source.vertices.len());
     for (index, vertex) in source.vertices.iter().enumerate() {
+        if vertex.anchor.is_some() && vertex.region.is_some() {
+            return Err(Error::invalid_input(format!(
+                "garment mesh `{}` vertex {index} binds both an anchor and a region",
+                source.id
+            ))
+            .with_context("garment", source.id.clone()));
+        }
+        if vertex.local.iter().any(|value| !value.is_finite()) {
+            return Err(Error::invalid_input(format!(
+                "garment mesh `{}` vertex {index} local offset must be finite",
+                source.id
+            ))
+            .with_context("garment", source.id.clone()));
+        }
         let point = if let Some(anchor_name) = &vertex.anchor {
             let Some(anchor) = anchors.get(anchor_name.as_str()) else {
                 return Err(Error::invalid_input(format!(
@@ -145,6 +159,13 @@ pub fn fit_garment_mesh(
         if triangle.iter().any(|vertex| *vertex as usize >= vertices.len()) {
             return Err(Error::invalid_input(format!(
                 "garment mesh `{}` triangle {index} references a missing vertex",
+                source.id
+            ))
+            .with_context("garment", source.id.clone()));
+        }
+        if triangle[0] == triangle[1] || triangle[1] == triangle[2] || triangle[0] == triangle[2] {
+            return Err(Error::invalid_input(format!(
+                "garment mesh `{}` triangle {index} is degenerate",
                 source.id
             ))
             .with_context("garment", source.id.clone()));

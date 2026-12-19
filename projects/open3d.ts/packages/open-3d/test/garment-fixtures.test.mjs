@@ -106,6 +106,37 @@ test('derived garment mesh vertices prove topology reuse, shoulder motion and no
     }
 });
 
+test('missing measurements, duplicate layers and degenerate regions are refused', () => {
+    const body = syntheticBodyMap({ topology: 'a' });
+    const missing = { ...body, measurements: body.measurements.filter((entry) => entry.name !== 'shoulderWidth') };
+    assert.throws(
+        () => fitGarment({ family: SYNTHETIC_HUMANOID_FAMILY, body: missing, pattern: SYNTHETIC_SHORT_COAT_PATTERN }),
+        /missing body measurement `shoulderWidth`|shoulderWidth/,
+    );
+    const duplicate = { ...SYNTHETIC_SHORT_COAT_PATTERN, fitRegions: [...SYNTHETIC_SHORT_COAT_PATTERN.fitRegions, SYNTHETIC_SHORT_COAT_PATTERN.fitRegions[0]] };
+    assert.throws(
+        () => fitGarment({ family: SYNTHETIC_HUMANOID_FAMILY, body, pattern: duplicate }),
+        /duplicate layer order 1/,
+    );
+    const degenerate = {
+        ...body,
+        regions: body.regions.map((entry) => (entry.name === 'chest' ? { ...entry, radiusMm: 0 } : entry)),
+    };
+    assert.throws(
+        () => fitGarment({ family: SYNTHETIC_HUMANOID_FAMILY, body: degenerate, pattern: SYNTHETIC_SHORT_COAT_PATTERN }),
+        /degenerate/,
+    );
+    const both = {
+        ...SYNTHETIC_SHORT_COAT_MESH,
+        vertices: [{ anchor: 'collar', region: 'chest', local: [0, 0, 0], inner: false }],
+        triangles: [],
+    };
+    assert.throws(
+        () => fitGarmentMesh({ family: SYNTHETIC_HUMANOID_FAMILY, body, pattern: SYNTHETIC_SHORT_COAT_PATTERN, source: both }),
+        /both an anchor and a region/,
+    );
+});
+
 test('layered garment geometry reads back 103 107 109 and 104 from vertices', () => {
     const body = syntheticBodyMap({ topology: 'a', chestWidth: 200 });
     const layered = fitGarmentMesh({
