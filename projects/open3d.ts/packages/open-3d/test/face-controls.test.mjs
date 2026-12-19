@@ -59,6 +59,37 @@ test('a local preset rebuilds one head in one undo step and material edits keep 
     assert.equal(project.revision, badRevision, 'refused controls never touch the project');
 });
 
+test('a local eye preset only resets its owned eye channels', () => {
+    const project = Project.create();
+    project.placeModel(AnimeSoftHead, {
+        key: 'head',
+        params: {
+            withHair: 0,
+            faceWidth: 1.1,
+            mouthWidth: 1.12,
+            mouthNeutralLift: 0.4,
+            mouthCorner: 1.08,
+            irisColor: '#d04040',
+            eyeSpacing: 1.05,
+            eyeSize: 1.2,
+            eyeCornerTilt: -6,
+        },
+    });
+    const rebuilt = applyFaceLocalPreset(project, 'head', AnimeEyePresetBright);
+    assert.equal(rebuilt.params.eyeSpacing, 1.03);
+    assert.equal(rebuilt.params.eyeSize, 1.06);
+    assert.equal(rebuilt.params.eyeCornerTilt, 4);
+    const close = (actual, expected, label) => {
+        assert.ok(Math.abs(actual - expected) < 1e-5, `${label}: ${actual} vs ${expected}`);
+    };
+    assert.equal(rebuilt.params.withHair, 0, 'the hair-swap choice stays');
+    close(rebuilt.params.faceWidth, 1.1, 'a non-eye face proportion stays');
+    close(rebuilt.params.mouthWidth, 1.12, 'the neutral mouth width stays');
+    close(rebuilt.params.mouthNeutralLift, 0.4, 'the neutral mouth lift stays');
+    close(rebuilt.params.mouthCorner, 1.08, 'the smile calibration stays');
+    assert.equal(rebuilt.params.irisColor.toLowerCase(), '#d04040', 'the iris colour stays');
+});
+
 test('the workbench protocol applies calibrated face controls and presets', () => {
     const project = headProject();
     const session = new WorkbenchSession(project, { sessionId: 'face-session' });
