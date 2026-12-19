@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { LocalChainSession, createLocalChainState, resolveLocalChains } from '../dist/index.js';
+import { LocalChainSession, Project, WorkbenchSession, createLocalChainState, resolveLocalChains } from '../dist/index.js';
 
 const mainJoints = [
     { name: 'root', head: [0, 0, 0], tail: [0, 100, 0], up: [0, 0, 1] },
@@ -77,6 +77,38 @@ test('detach cleans derived joints and reattach restores the stored action by ve
     assert.deepEqual(restored.activeTracks, ['wing/fore']);
     assert.deepEqual(restored.dormantTracks, []);
     assert.equal(session.resolve().joints.find((entry) => entry.name === 'wing/fore').parent, 'wing/upper');
+});
+
+test('the workbench protocol resolves and applies local chain state without project edits', () => {
+    const project = Project.create();
+    const session = new WorkbenchSession(project, { sessionId: 'local-chain-wb' });
+    let id = 0;
+    const ask = (request) => session.handle({ id: ++id, sessionId: 'local-chain-wb', ...request });
+    const initial = createLocalChainState(mainJoints);
+    const resolved = ask({ type: 'localChain.resolve', state: initial });
+    assert.equal(resolved.ok, true, resolved.error?.message);
+    assert.equal(resolved.data.resolved.mainCount, 3);
+    assert.equal(project.revision, 0);
+
+    const attached = ask({ type: 'localChain.apply', baseRevision: project.revision, state: initial, operation: { kind: 'attach', chain: wing('wing', 1) } });
+    assert.equal(attached.ok, true, attached.error?.message);
+    assert.equal(attached.data.result.changed, true);
+    assert.equal(attached.data.result.state.attached.length, 1);
+    const withTrack = ask({
+        type: 'localChain.apply',
+        state: attached.data.result.state,
+        operation: { kind: 'upsert-track', track: track('wing', 1) },
+    });
+    assert.deepEqual(withTrack.data.result.activeTracks, ['wing/fore']);
+    const detached = ask({ type: 'localChain.apply', state: withTrack.data.result.state, operation: { kind: 'detach', owner: 'wing' } });
+    assert.deepEqual(detached.data.result.removedJoints, ['wing/upper', 'wing/fore', 'wing/tip']);
+    assert.deepEqual(detached.data.result.dormantTracks, ['wing/fore']);
+    assert.equal(project.revision, 0, 'local chain rules never edit the project');
+
+    project.edit([{ kind: 'add-material', name: 'chain-guard', color: '#ffffff' }]);
+    const moved = ask({ type: 'localChain.apply', baseRevision: 0, state: initial, operation: { kind: 'detach', owner: 'wing' } });
+    assert.equal(moved.ok, false);
+    assert.equal(moved.error.code, 'stale_revision');
 });
 
 test('invalid chains and duplicate frames are refused without changing the state', () => {

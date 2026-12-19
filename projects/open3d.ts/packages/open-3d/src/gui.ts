@@ -20,6 +20,8 @@ import { fitGarment } from './garment.js';
 import type { GarmentFitRequest } from './garment.js';
 import { applyOutfit, evaluateOutfit } from './wardrobe.js';
 import type { WardrobeApplyRequest, WardrobeCommit, WardrobeEvaluateRequest, WardrobeOutfit } from './wardrobe.js';
+import { applyLocalChain, resolveLocalChains } from './local_chain.js';
+import type { LocalChainOperation, LocalChainState } from './local_chain.js';
 import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass, Trs as ModelPortOffset } from './document.js';
 import { lookupModelDefinition, registeredModelDefinitions } from './model.js';
 import type { ModelInstanceRef, ModelParamSpec } from './model.js';
@@ -809,6 +811,41 @@ export class WorkbenchSession {
                 const cancelled = this.outfitPreview.changes;
                 this.outfitPreview = null;
                 return { sessionId: this.sessionId, revision: this.project.revision, cancelled, commit: null };
+            }
+            case 'localChain.resolve': {
+                this.checkSession(request);
+                const state = request.state;
+                if (!state || typeof state !== 'object' || Array.isArray(state)) {
+                    throw new Error('invalid_input: localChain.resolve needs a `state` object');
+                }
+                let resolved;
+                try {
+                    resolved = resolveLocalChains(state as LocalChainState);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return { sessionId: this.sessionId, revision: this.project.revision, resolved };
+            }
+            case 'localChain.apply': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const state = request.state;
+                const operation = request.operation;
+                if (!state || typeof state !== 'object' || Array.isArray(state)) {
+                    throw new Error('invalid_input: localChain.apply needs a `state` object');
+                }
+                if (!operation || typeof operation !== 'object' || Array.isArray(operation)) {
+                    throw new Error('invalid_input: localChain.apply needs an `operation` object');
+                }
+                let result;
+                try {
+                    result = applyLocalChain(state as LocalChainState, operation as LocalChainOperation);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return { sessionId: this.sessionId, revision: this.project.revision, result };
             }
             case 'scene.list':
                 this.checkSession(request);
