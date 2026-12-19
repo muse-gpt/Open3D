@@ -190,6 +190,8 @@ export type { ExpressionCalibration, ExpressionCalibrationChannel, ExpressionCha
 export { resolveExpressions } from './expression.js';
 export type { WardrobeApplyRequest, WardrobeCapability, WardrobeCatalog, WardrobeChange, WardrobeCommit, WardrobeDiagnostic, WardrobeEntry, WardrobeEvaluateRequest, WardrobeEvidence, WardrobeFit, WardrobeGarment, WardrobeInteraction, WardrobeNumberEntry, WardrobeOutfit, WardrobeReport, WardrobeStatus } from './wardrobe.js';
 export { applyOutfit, evaluateOutfit } from './wardrobe.js';
+export type { FaceControlOwner, FaceControlSpec, FaceControlValues, FaceLocalPreset } from './face.js';
+export { ANIME_FACE_CONTROLS, AnimeEyePresetBright, AnimeEyePresetCalm, applyFaceLocalPreset, applyFaceParams, faceControlSpec, validateFaceControls } from './face.js';
 export { AnimeFacePresetA, AnimeFacePresetB, AnimeHairBob, AnimeHairLong, AnimeHairPresetBob, AnimeHairPresetLong, AnimeScenePresetStudio, AnimeScenePresetValley, AnimeSoftHead, AnimeStudioScene, AnimeValleyScene, DragonHorn, DragonWing } from './models/index.js';
 export type { ModelPreset, ModelPresetInput, ModelPresetOverride, ModelPresetPart, PresetApplyResult } from './preset.js';
 export { PRESET_SCHEMA, applyPreset, capturePreset, definePreset, listPresets, lookupPreset, parsePreset, serializePreset } from './preset.js';

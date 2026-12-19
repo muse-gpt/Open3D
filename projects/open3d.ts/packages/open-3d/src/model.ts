@@ -820,6 +820,37 @@ export function modelPlace<P extends ModelParams>(project: Project, definition: 
     return placeWithin(project, definition, options, '', undefined, undefined);
 }
 
+/** Updates one model instance's stored parameters without rebuilding its geometry. */
+export function updateModelParams(
+    project: Project,
+    instance: ModelInstanceRef | string,
+    params: Readonly<Record<string, number | string>>,
+): ModelInstanceRef {
+    const path = typeof instance === 'string' ? instance : instance.path;
+    const current = registryOf(project).get(path);
+    if (!current) throw new RangeError(`model instance \`${path}\` does not exist`);
+    const meta = metaByRef.get(current);
+    if (!meta) throw new RangeError(`model instance \`${path}\` has no persisted metadata`);
+    const next: ModelInstanceRef = Object.freeze({
+        ...current,
+        params: Object.freeze({ ...(current.params as Record<string, number | string>), ...params }),
+    });
+    metaByRef.set(next, meta);
+    registryOf(project).set(path, next);
+    project.edit([{ kind: 'record-model', record: recordOf(next) }]);
+    rebuildRegistry(project);
+    const refreshed = registryOf(project).get(path);
+    if (!refreshed) throw new RangeError(`model instance \`${path}\` does not exist after updating its parameters`);
+    const exact: ModelInstanceRef = Object.freeze({
+        ...refreshed,
+        params: Object.freeze({ ...(refreshed.params as Record<string, number | string>), ...params }),
+    });
+    const refreshedMeta = metaByRef.get(refreshed);
+    if (refreshedMeta) metaByRef.set(exact, refreshedMeta);
+    registryOf(project).set(path, exact);
+    return exact;
+}
+
 /** Options for attaching one placed model instance to a host port. */
 export interface ModelAttachOptions {
     /** Rigid offset relative to the port. */
