@@ -192,6 +192,8 @@ export type { WardrobeApplyRequest, WardrobeCapability, WardrobeCatalog, Wardrob
 export { applyOutfit, evaluateOutfit } from './wardrobe.js';
 export type { FaceControlOwner, FaceControlSpec, FaceControlValues, FaceLocalPreset } from './face.js';
 export { ANIME_FACE_CONTROLS, AnimeEyePresetBright, AnimeEyePresetCalm, applyFaceLocalPreset, applyFaceParams, faceControlSpec, validateFaceControls } from './face.js';
+export type { FacePerformanceResult } from './performance.js';
+export { applyFacePerformance, facePerformanceWeights } from './performance.js';
 export { AnimeFacePresetA, AnimeFacePresetB, AnimeHairBob, AnimeHairLong, AnimeHairPresetBob, AnimeHairPresetLong, AnimeScenePresetStudio, AnimeScenePresetValley, AnimeSoftHead, AnimeStudioScene, AnimeValleyScene, DragonHorn, DragonWing, SyntheticBackArmor, SyntheticBodyA, SyntheticBodyB, SyntheticFourLeg, SyntheticSleeve } from './models/index.js';
 export type { ModelPreset, ModelPresetInput, ModelPresetOverride, ModelPresetPart, PresetApplyResult } from './preset.js';
 export { PRESET_SCHEMA, applyPreset, capturePreset, definePreset, listPresets, lookupPreset, parsePreset, serializePreset } from './preset.js';
