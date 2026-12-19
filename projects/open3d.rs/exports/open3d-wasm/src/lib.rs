@@ -440,6 +440,46 @@ struct GarmentFitRequestDto {
     pattern: GarmentPatternDto,
 }
 
+/// One vertex binding in a shared garment mesh source.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentMeshVertexDto {
+    anchor: Option<String>,
+    region: Option<String>,
+    local: [f32; 3],
+    order: Option<u32>,
+    inner: bool,
+}
+
+/// One shared garment mesh source.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentMeshSourceDto {
+    id: String,
+    revision: String,
+    interface_version: u32,
+    vertices: Vec<GarmentMeshVertexDto>,
+    triangles: Vec<[u32; 3]>,
+}
+
+/// One geometry fit request carrying a shared garment mesh.
+#[wasm_object(deny_unknown_fields)]
+struct GarmentMeshFitRequestDto {
+    family: GarmentFamilyDto,
+    body: GarmentBodyDto,
+    pattern: GarmentPatternDto,
+    source: GarmentMeshSourceDto,
+}
+
+/// One derived garment mesh with actual world-space vertices.
+#[wasm_object]
+struct GarmentFittedMeshDto {
+    pattern: String,
+    pattern_revision: String,
+    topology: String,
+    body_revision: String,
+    vertices: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+}
+
 /// One calibrated face control patch in host spelling.
 #[wasm_object(deny_unknown_fields)]
 struct FaceControlPatchDto {
@@ -1914,6 +1954,41 @@ fn garment_fit(request: GarmentFitRequestDto) -> Result<GarmentFittedDto, String
     let pattern = garment_pattern_into_core(request.pattern).map_err(failure)?;
     let fitted = open3d::garment::fit_garment(&family, &body, &pattern).map_err(failure)?;
     Ok(garment_fitted_dto(fitted))
+}
+
+/// Fits a shared garment mesh source and returns its derived world-space vertices.
+#[wasm_function(js_name = "garmentFitMesh")]
+fn garment_fit_mesh(request: GarmentMeshFitRequestDto) -> Result<GarmentFittedMeshDto, String> {
+    let family = garment_family_into_core(request.family).map_err(failure)?;
+    let body = garment_body_into_core(request.body).map_err(failure)?;
+    let pattern = garment_pattern_into_core(request.pattern).map_err(failure)?;
+    let source = open3d::garment_geometry::GarmentMeshSource {
+        id: request.source.id,
+        revision: request.source.revision,
+        interface_version: request.source.interface_version,
+        vertices: request
+            .source
+            .vertices
+            .into_iter()
+            .map(|vertex| open3d::garment_geometry::GarmentMeshVertex {
+                anchor: vertex.anchor,
+                region: vertex.region,
+                local: vertex.local,
+                order: vertex.order,
+                inner: vertex.inner,
+            })
+            .collect(),
+        triangles: request.source.triangles,
+    };
+    let fitted = open3d::garment_geometry::fit_garment_mesh(&family, &body, &pattern, &source).map_err(failure)?;
+    Ok(GarmentFittedMeshDto {
+        pattern: fitted.pattern,
+        pattern_revision: fitted.pattern_revision,
+        topology: fitted.topology,
+        body_revision: fitted.body_revision,
+        vertices: fitted.vertices,
+        triangles: fitted.triangles,
+    })
 }
 
 /// Re-derives one previously fitted garment after its body measurements changed.

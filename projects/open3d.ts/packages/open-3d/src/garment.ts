@@ -13,6 +13,10 @@ import type {
     GarmentFitRegion,
     GarmentFitRequest,
     GarmentFitted,
+    GarmentFittedMesh,
+    GarmentMeshFitRequest,
+    GarmentMeshSource,
+    GarmentMeshVertex,
     GarmentPattern,
     GarmentRefitRequest,
     GarmentRegion,
@@ -26,6 +30,10 @@ export type {
     GarmentFitRegion,
     GarmentFitRequest,
     GarmentFitted,
+    GarmentFittedMesh,
+    GarmentMeshFitRequest,
+    GarmentMeshSource,
+    GarmentMeshVertex,
     GarmentPattern,
     GarmentRefitRequest,
     GarmentRegion,
@@ -40,4 +48,9 @@ export function fitGarment(request: GarmentFitRequest): GarmentFitted {
 /** Re-derives a previously fitted garment after its body measurements changed. */
 export function refitGarment(request: GarmentRefitRequest): GarmentFitted {
     return native.garmentRefit(request);
+}
+
+/** Fits a shared garment mesh source and returns its derived world-space vertices. */
+export function fitGarmentMesh(request: GarmentMeshFitRequest): GarmentFittedMesh {
+    return native.garmentFitMesh(request);
 }

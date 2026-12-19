@@ -84,6 +84,11 @@ pub mod garment {
     pub use open3d_modeling::garment::*;
 }
 
+pub mod garment_geometry {
+    //! Derived garment mesh vertices read back from the fitted envelopes.
+    pub use open3d_modeling::garment_geometry::*;
+}
+
 pub mod wardrobe {
     //! Wardrobe capability rules, layered envelopes and atomic outfit changes.
     pub use open3d_modeling::wardrobe::*;

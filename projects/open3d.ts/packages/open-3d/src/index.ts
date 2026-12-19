@@ -186,10 +186,18 @@ export type {
     ParamValues,
 } from './model.js';
 export { attachModel, defineModel, detachModel, modelInspect, modelInstances, modelPlace, param, reconfigureModel, replaceModel } from './model.js';
-export type { GarmentAnchor, GarmentBody, GarmentFamily, GarmentFitRegion, GarmentFitRequest, GarmentFitted, GarmentPattern, GarmentRefitRequest, GarmentRegion, GarmentScale } from './garment.js';
-export { fitGarment, refitGarment } from './garment.js';
-export type { SyntheticBodyOptions } from './garment-fixtures.js';
-export { SYNTHETIC_HUMANOID_FAMILY, SYNTHETIC_SHORT_COAT_PATTERN, syntheticBodyMap } from './garment-fixtures.js';
+export type { GarmentAnchor, GarmentBody, GarmentFamily, GarmentFitRegion, GarmentFitRequest, GarmentFitted, GarmentFittedMesh, GarmentMeshFitRequest, GarmentMeshSource, GarmentMeshVertex, GarmentPattern, GarmentRefitRequest, GarmentRegion, GarmentScale } from './garment.js';
+export { fitGarment, fitGarmentMesh, refitGarment } from './garment.js';
+export type { SyntheticBodyMesh, SyntheticBodyOptions } from './garment-fixtures.js';
+export {
+    SYNTHETIC_HUMANOID_FAMILY,
+    SYNTHETIC_LAYERED_COAT_MESH,
+    SYNTHETIC_LAYERED_COAT_PATTERN,
+    SYNTHETIC_SHORT_COAT_MESH,
+    SYNTHETIC_SHORT_COAT_PATTERN,
+    syntheticBodyMap,
+    syntheticBodyMesh,
+} from './garment-fixtures.js';
 export type { ExpressionCalibration, ExpressionCalibrationChannel, ExpressionChannelName, ExpressionEmotion, ExpressionForbidden, ExpressionPolicy, ExpressionResolveRequest, ExpressionResolvedChannel, ExpressionValue } from './expression.js';
 export { resolveExpressions } from './expression.js';
 export type { WardrobeApplyRequest, WardrobeCapability, WardrobeCatalog, WardrobeChange, WardrobeCommit, WardrobeDiagnostic, WardrobeEntry, WardrobeEvaluateRequest, WardrobeEvidence, WardrobeFit, WardrobeGarment, WardrobeInteraction, WardrobeNumberEntry, WardrobeOutfit, WardrobeProjectParam, WardrobeProjectPlan, WardrobeProjectRequest, WardrobeProjectVisibility, WardrobeReport, WardrobeStatus } from './wardrobe.js';
