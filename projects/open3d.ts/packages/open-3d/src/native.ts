@@ -193,6 +193,27 @@ export interface NativeBinding {
     docStamp(document: string, request?: { revision: number }): string;
     /** Counts, ids, previews and bounds as a typed object. */
     docSummary(document: string): unknown;
+    /** Resolved model instances with derived world roots, attachments and ports. */
+    docModelGraph(document: string): Array<{
+        key: string;
+        path: string;
+        definitionKey: string;
+        translation: [number, number, number];
+        rotation: [number, number, number, number];
+        host?: string | null;
+        port?: string | null;
+        portCapability?: string | null;
+        portVersion?: number | null;
+        ports: Array<{
+            name: string;
+            point: [number, number, number];
+            normal?: [number, number, number] | null;
+            up?: [number, number, number] | null;
+            rotation?: [number, number, number, number] | null;
+            capability: string;
+            version: number;
+        }>;
+    }>;
     /** Measured topology; the request defaults to every definition at the evaluated stage. */
     docDiagnose(document: string, request?: unknown): unknown;
     /** Live vertices of one definition. */

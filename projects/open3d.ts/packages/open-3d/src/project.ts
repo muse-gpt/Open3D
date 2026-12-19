@@ -12,8 +12,8 @@
  */
 import { ModelDocument } from './document.js';
 import type { ChangeSet, CheckReport, CheckRequest, Command, CommandResults, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
-import { modelInspect, modelInstances, modelPlace, reconfigureModel, replaceModel, resetModelRegistry } from './model.js';
-import type { ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions, ModelReconfigureOptions, ModelReplaceOptions, ParamValues } from './model.js';
+import { attachModel, detachModel, modelInspect, modelInstances, modelPlace, reconfigureModel, replaceModel, resetModelRegistry } from './model.js';
+import type { ModelAttachOptions, ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions, ModelReconfigureOptions, ModelReplaceOptions, ParamValues } from './model.js';
 import { native } from './native.js';
 
 /** The outcome of one accepted batch, or of one undo or redo step. */
@@ -126,6 +126,16 @@ export class Project {
         params?: Partial<ParamValues<ModelParams>>,
     ): ModelInstanceRef {
         return reconfigureModel(this, instance, definitionOrOptions as ModelDef<ModelParams>, params);
+    }
+
+    /** Attaches one placed instance to a named host port in one undoable step. */
+    attachModel(instance: ModelInstanceRef | string, host: ModelInstanceRef | string, port: string, options: ModelAttachOptions = {}): ModelInstanceRef {
+        return attachModel(this, instance, host, port, options);
+    }
+
+    /** Detaches an attached instance, hiding its part while keeping definitions. */
+    detachModel(instance: ModelInstanceRef | string): ModelInstanceRef {
+        return detachModel(this, instance);
     }
 
     /** Swaps a root model instance to another registered definition in one undoable step. */

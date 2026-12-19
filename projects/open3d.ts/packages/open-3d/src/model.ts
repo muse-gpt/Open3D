@@ -1,6 +1,5 @@
-import type { Command, Commit, VertexWeights } from './document.js';
+import type { Command, Commit, ModelPortRecord, ModelRecord, Trs, VertexWeights } from './document.js';
 import { native } from './native.js';
-import type { ModelRecord } from './document.js';
 import type { Project } from './project.js';
 
 /** A numeric parameter declaration for a reusable model module. */
@@ -49,6 +48,10 @@ export interface ModelPort {
     readonly normal?: readonly [number, number, number];
     readonly up?: readonly [number, number, number];
     readonly rotation?: readonly [number, number, number, number];
+    /** Capability this port provides; defaults to its declared name. */
+    readonly capability?: string;
+    /** Interface version of the capability; defaults to one. */
+    readonly version?: number;
 }
 
 export interface ModelBuildOutput {
@@ -65,6 +68,8 @@ export interface ModelContext {
     port(point: readonly [number, number, number], options?: Omit<ModelPort, 'point'>): ModelPort;
     /** Places a child module at a local port or offset; returns its host-space ports. */
     place<P extends ModelParams>(definition: ModelDef<P>, options?: ModelPlaceOptions<P>): ModelInstanceRef;
+    /** Forwards a child port explicitly into the parent's public ports. */
+    forward<P extends ModelParams>(instance: ModelInstanceRef, port: string): ModelPort;
 }
 
 export interface ModelPlaceOptions<P extends ModelParams> {
@@ -402,11 +407,45 @@ function lastSegment(key: string): string {
     return parts[parts.length - 1]!;
 }
 
+/** Internal persistent placement and port metadata kept beside the public record. */
+interface InstanceMeta {
+    root?: Trs;
+    attachment?: { host: string; port: string; capability?: string; version?: number; offset: Trs };
+    /** Local-space ports kept for persistence, including hidden attachment anchors. */
+    localPorts: Record<string, ModelPortRecord>;
+}
+
 const registry = new WeakMap<Project, Map<string, ModelInstanceRef>>();
+const metaByRef = new WeakMap<ModelInstanceRef, InstanceMeta>();
 const definedModels = new Map<string, ModelDef<ModelParams>>();
 let placementDepth = 0;
 
+function localPortRecord(name: string, port: ModelPort): ModelPortRecord {
+    return {
+        name,
+        point: port.point,
+        ...(port.normal ? { normal: port.normal } : {}),
+        ...(port.up ? { up: port.up } : {}),
+        ...(port.rotation ? { rotation: port.rotation } : {}),
+        ...(port.capability ? { capability: port.capability } : {}),
+        ...(port.version !== undefined ? { version: port.version } : {}),
+    };
+}
+
+function portFromRecord(port: ModelPortRecord): ModelPort {
+    return {
+        point: port.point,
+        ...(port.normal ? { normal: port.normal } : {}),
+        ...(port.up ? { up: port.up } : {}),
+        ...(port.rotation ? { rotation: port.rotation } : {}),
+        ...(port.capability ? { capability: port.capability } : {}),
+        ...(port.version !== undefined ? { version: port.version } : {}),
+    };
+}
+
 function recordOf(reference: ModelInstanceRef): ModelRecord {
+    const meta = metaByRef.get(reference);
+    const localPorts = meta?.localPorts ?? {};
     return {
         key: reference.key,
         path: reference.path,
@@ -414,34 +453,42 @@ function recordOf(reference: ModelInstanceRef): ModelRecord {
         params: Object.entries(reference.params).map(([name, value]) =>
             typeof value === 'number' ? { name, number: value } : { name, color: value },
         ),
-        ports: Object.entries(reference.ports).map(([name, port]) => ({
-            name,
-            point: port.point,
-            ...(port.normal ? { normal: port.normal } : {}),
-            ...(port.up ? { up: port.up } : {}),
-            ...(port.rotation ? { rotation: port.rotation } : {}),
-        })),
+        ports: Object.values(localPorts),
         objects: [...reference.objects],
         definitions: [...reference.definitions],
+        ...(meta?.root ? { root: meta.root } : {}),
+        ...(meta?.attachment
+            ? {
+                  host: meta.attachment.host,
+                  port: meta.attachment.port,
+                  ...(meta.attachment.capability ? { portCapability: meta.attachment.capability } : {}),
+                  ...(meta.attachment.version !== undefined ? { portVersion: meta.attachment.version } : {}),
+                  offset: meta.attachment.offset,
+              }
+            : {}),
     };
 }
 
-function referenceOf(record: ModelRecord): ModelInstanceRef {
+function referenceFrom(record: ModelRecord, worldPorts?: Readonly<Record<string, ModelPort>>): ModelInstanceRef {
     const params: Record<string, number | string> = {};
     for (const entry of record.params) {
         if (entry.number !== undefined) params[entry.name] = entry.number;
         else if (entry.color !== undefined) params[entry.name] = entry.color;
     }
+    const localPorts: Record<string, ModelPortRecord> = {};
+    for (const port of record.ports) localPorts[port.name] = { ...port };
     const ports: Record<string, ModelPort> = {};
-    for (const port of record.ports) {
-        ports[port.name] = {
-            point: port.point,
-            ...(port.normal ? { normal: port.normal } : {}),
-            ...(port.up ? { up: port.up } : {}),
-            ...(port.rotation ? { rotation: port.rotation } : {}),
-        };
+    if (worldPorts) {
+        for (const [name, port] of Object.entries(worldPorts)) {
+            if (!name.startsWith('$o3d/')) ports[name] = port;
+        }
     }
-    return Object.freeze({
+    else {
+        for (const [name, port] of Object.entries(localPorts)) {
+            if (!name.startsWith('$o3d/')) ports[name] = portFromRecord(port);
+        }
+    }
+    const reference: ModelInstanceRef = Object.freeze({
         key: record.key,
         path: record.path,
         definitionKey: record.definitionKey,
@@ -450,30 +497,90 @@ function referenceOf(record: ModelRecord): ModelInstanceRef {
         objects: Object.freeze([...record.objects]),
         definitions: Object.freeze([...record.definitions]),
     });
+    metaByRef.set(reference, {
+        localPorts,
+        ...(record.root ? { root: record.root } : {}),
+        ...(record.host && record.port
+            ? {
+                  attachment: {
+                      host: record.host,
+                      port: record.port,
+                      ...(record.portCapability ? { capability: record.portCapability } : {}),
+                      ...(record.portVersion !== undefined ? { version: record.portVersion } : {}),
+                      offset: record.offset ?? { translation: [0, 0, 0], rotation: [0, 0, 0, 1] },
+                  },
+              }
+            : {}),
+    });
+    return reference;
+}
+
+function graphPortsByPath(project: Project): Map<string, Record<string, ModelPort>> {
+    const result = new Map<string, Record<string, ModelPort>>();
+    for (const entry of native.docModelGraph(project.current().text)) {
+        const ports: Record<string, ModelPort> = {};
+        for (const port of entry.ports) {
+            ports[port.name] = {
+                point: port.point,
+                ...(port.normal ? { normal: port.normal } : {}),
+                ...(port.up ? { up: port.up } : {}),
+                ...(port.rotation ? { rotation: port.rotation } : {}),
+                capability: port.capability,
+                version: port.version,
+            };
+        }
+        result.set(entry.path, ports);
+    }
+    return result;
+}
+
+function rebuildRegistry(project: Project): Map<string, ModelInstanceRef> {
+    const worldPorts = graphPortsByPath(project);
+    const map = new Map<string, ModelInstanceRef>();
+    for (const record of project.current().models()) {
+        map.set(record.path, referenceFrom(record, worldPorts.get(record.path) ?? {}));
+    }
+    registry.set(project, map);
+    return map;
 }
 
 function registryOf(project: Project): Map<string, ModelInstanceRef> {
     let map = registry.get(project);
-    if (!map) {
-        map = new Map();
-        for (const record of project.current().models()) {
-            map.set(record.path, referenceOf(record));
-        }
-        registry.set(project, map);
-    }
+    if (!map) map = rebuildRegistry(project);
     return map;
 }
 
-function persistModels(project: Project): void {
+function persistModels(project: Project, before: Command[] = [], after: Command[] = []): void {
     const entries = [...registryOf(project).values()];
-    if (entries.length === 0) return;
-    project.edit(entries.map((entry) => ({ kind: 'record-model' as const, record: recordOf(entry) })));
+    const commands: Command[] = [
+        ...before,
+        ...entries.map((entry) => ({ kind: 'record-model' as const, record: recordOf(entry) })),
+        ...after,
+    ];
+    if (commands.length > 0) project.edit(commands);
+    rebuildRegistry(project);
 }
 
 interface RunResult {
     readonly ports: Readonly<Record<string, ModelPort>>;
+    readonly anchors: Readonly<Record<string, ModelPort>>;
     readonly objects: readonly number[];
     readonly definitions: readonly number[];
+}
+
+function transformPort(rigid: Rigid, port: ModelPort): ModelPort {
+    return {
+        point: rigidPoint(rigid, port.point),
+        ...(port.normal ? { normal: rigidVector(rigid, port.normal) } : {}),
+        ...(port.up ? { up: rigidVector(rigid, port.up) } : {}),
+        ...(port.rotation
+            ? {
+                  rotation: composeBatch(rigid, [{ translation: [0, 0, 0], rotation: port.rotation as Rigid['rotation'] }])[0]!.rotation,
+              }
+            : {}),
+        ...(port.capability ? { capability: port.capability } : {}),
+        ...(port.version !== undefined ? { version: port.version } : {}),
+    };
 }
 
 /** One nested instance override applied while rebuilding a root instance. */
@@ -493,7 +600,6 @@ function runModel<P extends ModelParams>(
     definition: ModelDef<P>,
     overrides: Partial<ParamValues<P>> | undefined,
     namespace: string,
-    rigid: Rigid,
     nested?: NestedRebuildState,
 ): RunResult {
     const values = resolveParams(definition, overrides);
@@ -503,6 +609,7 @@ function runModel<P extends ModelParams>(
     const objects: number[] = [];
     const outputObjects: number[] = [];
     const outputDefinitions: number[] = [];
+    const anchors: Record<string, ModelPort> = {};
     const context: ModelContext = {
         namespace,
         edit(commands: readonly Command[]): Commit {
@@ -516,7 +623,7 @@ function runModel<P extends ModelParams>(
             let nextObject = snapshot.next_object ?? 0;
             const rewritten = commands.map((command) => {
                 const kind = (command as unknown as Record<string, unknown>).kind as string;
-                const mapped = rewrite(command, namespace, rigid, definitionsInBatch, objectsInBatch);
+                const mapped = rewrite(command, namespace, IDENTITY_RIGID, definitionsInBatch, objectsInBatch);
                 if (DEFINITION_COMMAND_KINDS.has(kind)) definitionsInBatch.push(nextDefinition++);
                 if (kind === 'place') objectsInBatch.push(nextObject++);
                 return mapped;
@@ -588,30 +695,39 @@ function runModel<P extends ModelParams>(
         },
         port(point, options = {}) {
             return {
-                point: rigidPoint(rigid, point),
-                ...(options.normal ? { normal: rigidVector(rigid, options.normal) } : {}),
-                ...(options.up ? { up: rigidVector(rigid, options.up) } : {}),
-                ...(options.rotation ? { rotation: composeBatch(rigid, [{ translation: [0, 0, 0], rotation: options.rotation as Rigid['rotation'] }])[0]!.rotation } : {}),
+                point: [...point],
+                ...(options.normal ? { normal: [...options.normal] } : {}),
+                ...(options.up ? { up: [...options.up] } : {}),
+                ...(options.rotation ? { rotation: [...options.rotation] } : {}),
+                ...(options.capability ? { capability: options.capability } : {}),
+                ...(options.version !== undefined ? { version: options.version } : {}),
             };
         },
         place(child, options = {}) {
-            const reference = placeWithin(project, child, options, namespace, rigid, nested);
+            const reference = placeWithin(project, child, options, namespace, nested, anchors);
             outputObjects.push(...reference.objects);
             outputDefinitions.push(...reference.definitions);
             return reference;
+        },
+        forward(instance, port) {
+            const forwarded = instance.ports[port];
+            if (!forwarded) throw new RangeError(`model instance \`${instance.path}\` has no port \`${port}\``);
+            return forwarded;
         },
     };
     const produced = definition.build(context, valuesFrozen as ParamValues<P>) ?? {};
     const ports: Record<string, ModelPort> = {};
     for (const [name, port] of Object.entries(produced.ports ?? {})) {
         ports[name] = {
-            point: rigidPoint(rigid, port.point),
-            ...(port.normal ? { normal: rigidVector(rigid, port.normal) } : {}),
-            ...(port.up ? { up: rigidVector(rigid, port.up) } : {}),
-            ...(port.rotation ? { rotation: composeBatch(rigid, [{ translation: [0, 0, 0], rotation: port.rotation as Rigid['rotation'] }])[0]!.rotation } : {}),
+            point: [...port.point],
+            ...(port.normal ? { normal: [...port.normal] } : {}),
+            ...(port.up ? { up: [...port.up] } : {}),
+            ...(port.rotation ? { rotation: [...port.rotation] } : {}),
+            ...(port.capability ? { capability: port.capability } : {}),
+            ...(port.version !== undefined ? { version: port.version } : {}),
         };
     }
-    return { ports, objects: outputObjects, definitions: outputDefinitions };
+    return { ports, anchors, objects: outputObjects, definitions: outputDefinitions };
 }
 
 function placeWithin<P extends ModelParams>(
@@ -619,8 +735,8 @@ function placeWithin<P extends ModelParams>(
     definition: ModelDef<P>,
     options: ModelPlaceOptions<P>,
     parentNamespace: string,
-    parentRigid: Rigid,
     nested?: NestedRebuildState,
+    anchors?: Record<string, ModelPort>,
 ): ModelInstanceRef {
     const key = options.key ?? lastSegment(definition.key);
     if (!/^[a-z0-9][a-z0-9._-]*$/i.test(key)) {
@@ -635,21 +751,58 @@ function placeWithin<P extends ModelParams>(
     if (override && nested) nested.applied.add(path);
     const effectiveDefinition = (override?.definition as ModelDef<P> | undefined) ?? definition;
     const effectiveParams = (override?.params ?? options.params) as Partial<ParamValues<P>> | undefined;
-    const localRigid = asRigid({ at: options.at, local: options.local });
-    const rigid = rigidCompose(parentRigid, localRigid);
+    const atRigid: Rigid = options.at
+        ? { translation: options.at.point, rotation: (options.at.rotation ?? [0, 0, 0, 1]) as Rigid['rotation'] }
+        : IDENTITY_RIGID;
+    const offsetRigid: Rigid = asRigid({ local: options.local });
+    const placementRigid = rigidCompose(atRigid, offsetRigid);
     placementDepth += 1;
     let reference: ModelInstanceRef;
     try {
-        const result = runModel(project, effectiveDefinition, effectiveParams, path, rigid, nested);
-        reference = {
+        const result = runModel(project, effectiveDefinition, effectiveParams, path, nested);
+        const forwardedPorts: Record<string, ModelPort> = {};
+        for (const [name, port] of Object.entries(result.ports)) {
+            forwardedPorts[name] = parentNamespace ? transformPort(placementRigid, port) : { ...port };
+        }
+        let attachment: InstanceMeta['attachment'];
+        let root: Trs | undefined;
+        if (parentNamespace) {
+            const anchorName = `$o3d/anchor.${key}`;
+            const anchor: ModelPort = options.at
+                ? {
+                      point: [...options.at.point],
+                      ...(options.at.normal ? { normal: [...options.at.normal] } : {}),
+                      ...(options.at.up ? { up: [...options.at.up] } : {}),
+                      ...(options.at.rotation ? { rotation: [...options.at.rotation] } : {}),
+                      ...(options.at.capability ? { capability: options.at.capability } : {}),
+                      ...(options.at.version !== undefined ? { version: options.at.version } : {}),
+                  }
+                : { point: [0, 0, 0] };
+            if (anchors) anchors[anchorName] = anchor;
+            attachment = {
+                host: parentNamespace,
+                port: anchorName,
+                ...(options.at?.capability ? { capability: options.at.capability } : {}),
+                ...(options.at?.version !== undefined ? { version: options.at.version } : {}),
+                offset: { translation: offsetRigid.translation, rotation: offsetRigid.rotation },
+            };
+        }
+        else {
+            root = { translation: placementRigid.translation, rotation: placementRigid.rotation };
+        }
+        reference = Object.freeze({
             key,
             path,
             definitionKey: effectiveDefinition.key,
             params: Object.freeze(resolveParams(effectiveDefinition, effectiveParams)),
-            ports: Object.freeze(result.ports),
+            ports: Object.freeze(forwardedPorts),
             objects: Object.freeze(result.objects),
             definitions: Object.freeze(result.definitions),
-        };
+        });
+        const localPorts: Record<string, ModelPortRecord> = {};
+        for (const [name, port] of Object.entries(result.ports)) localPorts[name] = localPortRecord(name, port);
+        for (const [name, port] of Object.entries(result.anchors)) localPorts[name] = localPortRecord(name, port);
+        metaByRef.set(reference, { localPorts, ...(root ? { root } : {}), ...(attachment ? { attachment } : {}) });
         registryOf(project).set(path, reference);
     }
     finally {
@@ -657,13 +810,61 @@ function placeWithin<P extends ModelParams>(
     }
     if (placementDepth === 0) {
         persistModels(project);
+        return registryOf(project).get(path) ?? reference;
     }
     return reference;
 }
 
 /** Places a reusable model module into a project at the current revision. */
 export function modelPlace<P extends ModelParams>(project: Project, definition: ModelDef<P>, options: ModelPlaceOptions<P> = {}): ModelInstanceRef {
-    return placeWithin(project, definition, options, '', IDENTITY_RIGID);
+    return placeWithin(project, definition, options, '', undefined, undefined);
+}
+
+/** Options for attaching one placed model instance to a host port. */
+export interface ModelAttachOptions {
+    /** Rigid offset relative to the port. */
+    readonly offset?: Trs;
+    /** Capability required from the host port; defaults to the port contract. */
+    readonly capability?: string;
+    /** Interface version required from the host port. */
+    readonly version?: number;
+}
+
+/** Attaches one placed model instance to a named host port as one undoable step. */
+export function attachModel(
+    project: Project,
+    instance: ModelInstanceRef | string,
+    host: ModelInstanceRef | string,
+    port: string,
+    options: ModelAttachOptions = {},
+): ModelInstanceRef {
+    const childPath = typeof instance === 'string' ? instance : instance.path;
+    const hostPath = typeof host === 'string' ? host : host.path;
+    project.edit([
+        {
+            kind: 'attach-model',
+            child: childPath,
+            host: hostPath,
+            port,
+            ...(options.capability ? { capability: options.capability } : {}),
+            ...(options.version !== undefined ? { version: options.version } : {}),
+            ...(options.offset ? { offset: options.offset } : {}),
+        },
+    ]);
+    rebuildRegistry(project);
+    const attached = registryOf(project).get(childPath);
+    if (!attached) throw new RangeError(`model instance \`${childPath}\` does not exist`);
+    return attached;
+}
+
+/** Detaches one attached model instance, hiding its part while keeping definitions. */
+export function detachModel(project: Project, instance: ModelInstanceRef | string): ModelInstanceRef {
+    const path = typeof instance === 'string' ? instance : instance.path;
+    project.edit([{ kind: 'detach-model', path }]);
+    rebuildRegistry(project);
+    const detached = registryOf(project).get(path);
+    if (!detached) throw new RangeError(`model instance \`${path}\` does not exist`);
+    return detached;
 }
 
 /** Raw persisted document views needed to carry references across a rebuild. */
@@ -866,6 +1067,7 @@ function rebuildRootModel(
         : { ...(supplied ?? {}) };
     const resolved = resolveParams(definition, merged as Partial<ParamValues<any>>);
     const backup = new Map(map);
+    const previousMeta = metaByRef.get(previous);
     const subtree = [...map.keys()].filter((entry) => entry === path || entry.startsWith(`${path}/`));
     const oldObjects = new Set<number>();
     const oldDefinitions = new Set<number>();
@@ -896,16 +1098,14 @@ function rebuildRootModel(
                     project.edit(affectedClips.map((clip) => ({ kind: 'clip-remove' as const, name: clip.name })));
                 }
             }
+            // The old records and placements stay in the document until the
+            // final batch replaces them, so an accepted intermediate state is
+            // never observed by attachments or other hosts.
             for (const entry of subtree) map.delete(entry);
-            project.edit([
-                ...subtree.map((entry) => ({ kind: 'forget-model' as const, path: entry })),
-                ...[...oldObjects].map((object) => ({ kind: 'remove-object' as const, object })),
-                ...[...oldDefinitions].map((definitionId) => ({ kind: 'remove-definition' as const, definition: definitionId })),
-            ]);
             placementDepth += 1;
             let result: RunResult;
             try {
-                result = runModel(project, definition, resolved as Partial<ParamValues<any>>, path, IDENTITY_RIGID, nested);
+                result = runModel(project, definition, resolved as Partial<ParamValues<any>>, path, nested);
                 if (nested) {
                     for (const target of nested.overrides.keys()) {
                         if (!nested.applied.has(target)) {
@@ -922,18 +1122,44 @@ function rebuildRootModel(
                     objects: Object.freeze(result.objects),
                     definitions: Object.freeze(result.definitions),
                 };
+                const localPorts: Record<string, ModelPortRecord> = {};
+                for (const [name, port] of Object.entries(result.ports)) localPorts[name] = localPortRecord(name, port);
+                for (const [name, port] of Object.entries(result.anchors)) localPorts[name] = localPortRecord(name, port);
+                metaByRef.set(reference, {
+                    localPorts,
+                    ...(previousMeta?.root ? { root: previousMeta.root } : {}),
+                });
                 map.set(path, reference);
             }
             finally {
                 placementDepth -= 1;
             }
+            let transfer: Command[] = [];
             if (preserve && before) {
                 const after = JSON.parse(project.current().text) as RawDocument;
-                const transfer = preservationCommands(before, oldObjects, oldDefinitions, after, result.objects, result.definitions, affectedClips, label);
-                if (transfer.length > 0) project.edit(transfer);
+                transfer = preservationCommands(before, oldObjects, oldDefinitions, after, result.objects, result.definitions, affectedClips, label);
             }
-            if (placementDepth === 0) persistModels(project);
-            return map.get(path)!;
+            if (placementDepth === 0) {
+                const removedPaths = subtree.filter((entry) => !map.has(entry));
+                const cleanup: Command[] = [
+                    ...removedPaths.map((entry) => ({ kind: 'forget-model' as const, path: entry })),
+                    ...[...oldObjects].map((object) => ({ kind: 'remove-object' as const, object })),
+                    ...[...oldDefinitions].map((definitionId) => ({ kind: 'remove-definition' as const, definition: definitionId })),
+                ];
+                persistModels(project, cleanup, transfer);
+            }
+            else if (transfer.length > 0) {
+                project.edit(transfer);
+            }
+            const refreshed = registryOf(project).get(path)!;
+            const meta = metaByRef.get(refreshed);
+            const exact = Object.freeze({
+                ...refreshed,
+                params: Object.freeze({ ...(resolved as Record<string, number | string>) }),
+            }) as ModelInstanceRef;
+            if (meta) metaByRef.set(exact, meta);
+            registryOf(project).set(path, exact);
+            return exact;
         }
         catch (error) {
             map.clear();

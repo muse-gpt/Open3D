@@ -509,6 +509,24 @@ export type Command =
     | { readonly kind: 'audio-insert-frames'; readonly atFrame: number; readonly frames: number }
     | { readonly kind: 'record-model'; readonly record: ModelRecord }
     | { readonly kind: 'forget-model'; readonly path: string }
+    | {
+          readonly kind: 'attach-model';
+          readonly child: string;
+          readonly host: string;
+          readonly port: string;
+          readonly capability?: string;
+          readonly version?: number;
+          readonly offset?: Trs;
+      }
+    | { readonly kind: 'detach-model'; readonly path: string }
+    | { readonly kind: 'set-model-root'; readonly path: string; readonly transform: Trs }
+    | {
+          readonly kind: 'set-model-port';
+          readonly path: string;
+          readonly port: string;
+          readonly capability: string;
+          readonly version?: number;
+      }
     | { readonly kind: 'remove-object'; readonly object: number }
     | { readonly kind: 'remove-definition'; readonly definition: number }
     | {
@@ -1347,6 +1365,8 @@ export interface ModelPortRecord {
     readonly normal?: Vec3;
     readonly up?: Vec3;
     readonly rotation?: Quaternion;
+    readonly capability?: string;
+    readonly version?: number;
 }
 
 /** Persisted metadata of one placed model instance. */
@@ -1358,6 +1378,35 @@ export interface ModelRecord {
     readonly ports: readonly ModelPortRecord[];
     readonly objects: readonly number[];
     readonly definitions: readonly number[];
+    readonly root?: Trs;
+    readonly host?: string;
+    readonly port?: string;
+    readonly portCapability?: string;
+    readonly portVersion?: number;
+    readonly offset?: Trs;
+}
+
+/** A model instance was attached to a host port. */
+export interface AttachModelResult {
+    readonly kind: 'attach-model';
+    readonly child: string;
+    readonly host: string;
+    readonly port: string;
+    readonly capability: string;
+    readonly version: number;
+}
+
+/** A model instance was detached from its host. */
+export interface DetachModelResult {
+    readonly kind: 'detach-model';
+    readonly path: string;
+    readonly removed: boolean;
+}
+
+/** A model instance root or port contract was updated. */
+export interface ModelPathResult {
+    readonly kind: 'set-model-root' | 'set-model-port';
+    readonly path: string;
 }
 
 /** One model instance record was written or replaced. */
@@ -1688,6 +1737,10 @@ export interface CommandResultMap {
     'audio-insert-frames': AudioInsertFramesResult;
     'record-model': RecordModelResult;
     'forget-model': ForgetModelResult;
+    'attach-model': AttachModelResult;
+    'detach-model': DetachModelResult;
+    'set-model-root': ModelPathResult;
+    'set-model-port': ModelPathResult;
     'remove-object': RemoveObjectResult;
     'remove-definition': RemoveDefinitionResult;
     'assign-material': MaterialResult;
