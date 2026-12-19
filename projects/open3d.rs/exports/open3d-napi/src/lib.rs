@@ -444,6 +444,25 @@ struct GarmentFitRequestDto {
     pattern: GarmentPatternDto,
 }
 
+/// One calibrated face control patch in host spelling.
+#[object(deny_unknown_fields)]
+struct FaceControlPatchDto {
+    eye_spacing: Option<f64>,
+    eye_size: Option<f64>,
+    eye_corner_tilt: Option<f64>,
+    mouth_width: Option<f64>,
+    mouth_neutral_lift: Option<f64>,
+    mouth_corner: Option<f64>,
+    iris_color: Option<String>,
+}
+
+/// One face control validation request carrying an optional current identity.
+#[object(deny_unknown_fields)]
+struct FaceControlValidateRequestDto {
+    patch: FaceControlPatchDto,
+    current: Option<FaceControlPatchDto>,
+}
+
 /// One refit request carrying the previously fitted garment.
 #[object(deny_unknown_fields)]
 struct GarmentRefitRequestDto {
@@ -1738,6 +1757,27 @@ fn garment_pattern_into_core(dto: GarmentPatternDto) -> std::result::Result<open
         fit_regions,
         occupies: dto.occupies,
     })
+}
+
+fn face_control_patch_into_core(dto: FaceControlPatchDto) -> open3d::face_control::FaceControlPatch {
+    open3d::face_control::FaceControlPatch {
+        eye_spacing: dto.eye_spacing,
+        eye_size: dto.eye_size,
+        eye_corner_tilt: dto.eye_corner_tilt,
+        mouth_width: dto.mouth_width,
+        mouth_neutral_lift: dto.mouth_neutral_lift,
+        mouth_corner: dto.mouth_corner,
+        iris_color: dto.iris_color,
+    }
+}
+
+/// Validates calibrated face controls with shared f32 precision, bounds and joint zones.
+#[function(js_name = "faceValidateControls")]
+fn face_validate_controls(request: FaceControlValidateRequestDto) -> Result<bool> {
+    let patch = face_control_patch_into_core(request.patch);
+    let current = request.current.map(face_control_patch_into_core).unwrap_or_default();
+    open3d::face_control::validate_face_controls(&patch, &current).map_err(native_error)?;
+    Ok(true)
 }
 
 fn garment_fitted_dto(fitted: open3d::garment::FittedGarment) -> GarmentFittedDto {
@@ -4738,6 +4778,7 @@ register_module![
     doc_diagnose,
     garment_fit,
     garment_refit,
+    face_validate_controls,
     expression_resolve,
     wardrobe_evaluate,
     wardrobe_apply,

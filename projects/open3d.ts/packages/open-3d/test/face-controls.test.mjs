@@ -96,6 +96,22 @@ test('a local preset rebuilds one head in one undo step and material edits keep 
     assert.equal(narrowed.revision, narrowedRevision);
     // Unrelated controls still work on those heads.
     assert.doesNotThrow(() => applyFaceParams(enlarged, 'head', { mouthWidth: 1.05 }));
+
+    // The 0.98 boundary is stored as f32; fresh and reopened reads share the same rule.
+    const boundary = Project.create();
+    boundary.placeModel(AnimeSoftHead, { key: 'head', params: { withHair: 0, eyeSpacing: 0.98 } });
+    for (const target of [boundary, Project.open(boundary.current().text)]) {
+        const revision = target.revision;
+        assert.throws(() => applyFaceParams(target, 'head', { eyeSize: 1.2 }), /nasal-bridge/);
+        assert.equal(target.revision, revision, 'the closed f32 boundary rejects without touching the project');
+    }
+    const upper = Project.create();
+    upper.placeModel(AnimeSoftHead, { key: 'head', params: { withHair: 0, eyeSize: 1.3 } });
+    for (const target of [upper, Project.open(upper.current().text)]) {
+        const revision = target.revision;
+        assert.throws(() => applyFaceParams(target, 'head', { eyeSpacing: 0.97 }), /nasal-bridge/);
+        assert.equal(target.revision, revision);
+    }
 });
 
 test('a local eye preset only resets its owned eye channels', () => {

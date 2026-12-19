@@ -6,6 +6,8 @@
  */
 import { updateModelParams } from './model.js';
 import type { ModelInstanceRef } from './model.js';
+import { native } from './native.js';
+import type { FaceControlPatch } from './native.js';
 import type { Project } from './project.js';
 
 /** Which authoring layer owns one control. */
@@ -165,46 +167,29 @@ export const AnimeEyePresetBright: FaceLocalPreset = Object.freeze({
 
 const CALIBRATED = new Map(ANIME_FACE_CONTROLS.map((control) => [control.id, control]));
 
-function checkNumber(id: string, value: number, min: number, max: number): void {
-    if (!Number.isFinite(value)) throw new RangeError(`face control \`${id}\` must be a finite number`);
-    if (value < min || value > max) throw new RangeError(`face control \`${id}\` value ${value} is outside [${min}, ${max}]`);
-}
-
-function checkForbiddenZones(observed: Readonly<Record<string, number | string | undefined>>, only?: ReadonlySet<string>): void {
-    for (const zone of FACE_JOINT_FORBIDDEN_ZONES) {
-        if (only !== undefined && !only.has(zone.a) && !only.has(zone.b)) continue;
-        const a = observed[zone.a];
-        const b = observed[zone.b];
-        if (
-            typeof a === 'number'
-            && typeof b === 'number'
-            && a >= zone.aMin
-            && a <= zone.aMax
-            && b >= zone.bMin
-            && b <= zone.bMax
-        ) {
-            throw new RangeError(`face controls \`${zone.a}\` and \`${zone.b}\` enter the forbidden nasal-bridge zone: ${zone.reason}`);
-        }
-    }
+function toControlPatch(values: FaceControlValues | Readonly<Record<string, number | string | undefined>>): FaceControlPatch {
+    const patch: FaceControlPatch = {};
+    if (typeof values.eyeSpacing === 'number') patch.eyeSpacing = values.eyeSpacing;
+    if (typeof values.eyeSize === 'number') patch.eyeSize = values.eyeSize;
+    if (typeof values.eyeCornerTilt === 'number') patch.eyeCornerTilt = values.eyeCornerTilt;
+    if (typeof values.mouthWidth === 'number') patch.mouthWidth = values.mouthWidth;
+    if (typeof values.mouthNeutralLift === 'number') patch.mouthNeutralLift = values.mouthNeutralLift;
+    if (typeof values.mouthCorner === 'number') patch.mouthCorner = values.mouthCorner;
+    if (typeof values.irisColor === 'string') patch.irisColor = values.irisColor;
+    return patch;
 }
 
 /**
- * Validates first-batch calibrated controls, including the joint nasal-bridge
- * margin between eye enlargement and eye-spacing shrink.
+ * Validates first-batch calibrated controls in the Rust domain layer, including
+ * the shared f32 precision and the joint nasal-bridge forbidden zone.
  */
 export function validateFaceControls(values: FaceControlValues): void {
-    const spacing = values.eyeSpacing;
-    const size = values.eyeSize;
-    if (spacing !== undefined) checkNumber('eyeSpacing', spacing, 0.97, 1.05);
-    if (size !== undefined) checkNumber('eyeSize', size, 0.75, 1.3);
-    if (values.mouthWidth !== undefined) checkNumber('mouthWidth', values.mouthWidth, 0.9, 1.1);
-    if (values.mouthNeutralLift !== undefined) checkNumber('mouthNeutralLift', values.mouthNeutralLift, -1, 1);
-    if (values.mouthCorner !== undefined) checkNumber('mouthCorner', values.mouthCorner, 0.9, 1.1);
-    if (values.eyeCornerTilt !== undefined) checkNumber('eyeCornerTilt', values.eyeCornerTilt, -12, 12);
-    if (values.irisColor !== undefined && !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(values.irisColor)) {
-        throw new RangeError('face control `irisColor` must be a #rrggbb colour');
-    }
-    checkForbiddenZones({ eyeSize: values.eyeSize, eyeSpacing: values.eyeSpacing });
+    native.faceValidateControls({ patch: toControlPatch(values) });
+}
+
+/** Validates one patch against the parameters the target instance already carries. */
+export function validateFaceControlEdit(current: FaceControlValues, patch: FaceControlValues): void {
+    native.faceValidateControls({ patch: toControlPatch(patch), current: toControlPatch(current) });
 }
 
 interface RawFaceRecord {
@@ -279,15 +264,12 @@ function isolateIrisSlot(project: Project, path: string, binding: IrisBinding, c
 
 /** Applies calibrated face parameters to one placed head as one undoable rebuild. */
 export function applyFaceParams(project: Project, path: string, values: FaceControlValues): ModelInstanceRef {
-    validateFaceControls(values);
+    const current = project.inspectModel(path)?.params ?? {};
+    // Validate the patch and the current identity together in the Rust domain
+    // layer so saved f32 values and new inputs use one closed interval rule.
+    validateFaceControlEdit(current as FaceControlValues, values);
     const entries = Object.entries(values).filter((entry): entry is [string, number | string] => entry[1] !== undefined);
     const params = Object.fromEntries(entries);
-    // A partial edit must still respect joint zones against the parameters the
-    // placed head already carries, for example enlarged eyes plus a new gap.
-    const current = project.inspectModel(path)?.params ?? {};
-    const observed: Record<string, number | string | undefined> = { ...current };
-    for (const [key, value] of entries) observed[key] = value;
-    checkForbiddenZones(observed, new Set(entries.map((entry) => entry[0])));
     // Iris colour is an appearance control: update its material slot and stored
     // parameter without rebuilding any geometry or refitting attached pieces.
     if (entries.length === 1 && entries[0][0] === 'irisColor' && typeof entries[0][1] === 'string') {

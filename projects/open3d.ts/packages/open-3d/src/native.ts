@@ -269,6 +269,21 @@ export interface GarmentRefitRequest extends GarmentFitRequest {
     previous: GarmentFitted;
 }
 
+export interface FaceControlPatch {
+    eyeSpacing?: number;
+    eyeSize?: number;
+    eyeCornerTilt?: number;
+    mouthWidth?: number;
+    mouthNeutralLift?: number;
+    mouthCorner?: number;
+    irisColor?: string;
+}
+
+export interface FaceControlValidateRequest {
+    patch: FaceControlPatch;
+    current?: FaceControlPatch;
+}
+
 export type ExpressionChannelName = 'blink.left' | 'blink.right' | 'gaze.x' | 'gaze.y' | 'mouth.open' | 'mouth.smile';
 
 export interface ExpressionValue {
@@ -543,6 +558,8 @@ export interface NativeBinding {
     garmentFit(request: GarmentFitRequest): GarmentFitted;
     /** Re-derives a previously fitted garment after its body measurements changed. */
     garmentRefit(request: GarmentRefitRequest): GarmentFitted;
+    /** Validates calibrated face controls with native f32 precision and joint zones. */
+    faceValidateControls(request: FaceControlValidateRequest): boolean;
     /** Resolves expression channels through manual, automatic, emotion and calibration rules. */
     expressionResolve(request: ExpressionResolveRequest): ExpressionResolvedChannel[];
     /** Evaluates one outfit over a capability catalog. */
