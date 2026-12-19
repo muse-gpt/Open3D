@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ModelDocument } from './document.js';
-import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass } from './document.js';
+import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass, Trs as ModelPortOffset } from './document.js';
 import { lookupModelDefinition, registeredModelDefinitions } from './model.js';
 import type { ModelInstanceRef, ModelParamSpec } from './model.js';
 import { native } from './native.js';
@@ -595,6 +595,8 @@ export class WorkbenchSession {
             'export.start',
             'model.reconfigure',
             'model.replace',
+            'model.attach',
+            'model.detach',
             'preset.apply',
             'preset.save',
             'model.liveEnd',
@@ -921,6 +923,44 @@ export class WorkbenchSession {
                     throw inputError(error);
                 }
                 return this.modelAnswer(instance, before, 'model-replace');
+            }
+            case 'model.attach': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const child = request.child;
+                const host = request.host;
+                const port = request.port;
+                if (typeof child !== 'string' || child.trim() === '') throw new Error('invalid_input: model.attach needs a `child` path');
+                if (typeof host !== 'string' || host.trim() === '') throw new Error('invalid_input: model.attach needs a `host` path');
+                if (typeof port !== 'string' || port.trim() === '') throw new Error('invalid_input: model.attach needs a `port` name');
+                const before = this.project.current();
+                let instance: ModelInstanceRef;
+                try {
+                    instance = this.project.attachModel(child, host, port, {
+                        ...(typeof request.capability === 'string' ? { capability: request.capability } : {}),
+                        ...(typeof request.version === 'number' ? { version: request.version } : {}),
+                        ...(request.offset && typeof request.offset === 'object' ? { offset: request.offset as ModelPortOffset } : {}),
+                    });
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return this.modelAnswer(instance, before, 'model-attach');
+            }
+            case 'model.detach': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const path = request.path;
+                if (typeof path !== 'string' || path.trim() === '') throw new Error('invalid_input: model.detach needs a `path`');
+                const before = this.project.current();
+                let instance: ModelInstanceRef;
+                try {
+                    instance = this.project.detachModel(path);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return this.modelAnswer(instance, before, 'model-detach');
             }
             case 'preset.apply': {
                 this.checkSession(request);
