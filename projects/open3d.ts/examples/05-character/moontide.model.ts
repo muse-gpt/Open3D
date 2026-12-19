@@ -37,6 +37,14 @@ function compose(n:number){
         const steps=16
         return add({kind:'add-bezier-tube',name,p0,p1,p2,p3,steps,sides:10,aspect,up:[0,0,1],radii:Array.from({length:steps+1},(_,i)=>r+(end-r)*i/steps)},c)
     }
+    type Arc=[V,V,V,V]
+    // Hair and drapery are bounded by two independent cubic outlines.
+    function panel(name:string,c:Ink,a:Arc,b:Arc,billow:V){
+        for(const flip of [false,true]){
+            add({kind:'add-ruled-patch',name:name+(flip?'.lining':''),leading:[{points:a,weight:1}],
+                trailing:[{points:b,weight:1}],rows:24,columns:8,billow,flip},c)
+        }
+    }
     const profile=(name:string,c:Ink,keys:Key[])=>add({kind:'add-profile-grid',name,profile:keys.map(([y,rx,rz,zc])=>({y,rx,rz,zc})),angles:turns,rows:32,caps:true,capOffset:1,orient:true},c)
     function pendant(name:string,x:number,y:number,z:number,k:number){
         const stone=(scale:number,d:number,c:Ink)=>{
@@ -71,9 +79,14 @@ function compose(n:number){
             eye('sclera','pearl',35,1467,73,22,12,7.5)
             eye('iris-ring','lash',33,1467,80,11.8,12,2.3)
             eye('iris','amethyst',33,1466,81,10.2,10.6,2.2)
+            eye('halo','shadow',33,1462,82,8.4,5.5,1.45)
+            eye('star','pearl',33+s*5,1465,84.2,1.15,1.25,.65)
             eye('pupil','indigo',33,1469,82.7,5.4,7.4,1.4)
             eye('glint','pearl',33-s*4.5,1473,84.1,2.8,2.6,1.4)
             eye('reflection','cyan',35,1460,83,4.1,1.7,.9)
+            eyes.push(curve(tag('lower-lid'),'lip',.28,.68,v(25,1457,79),v(35,1451,80),v(48,1455,77),v(53,1463,72)))
+            eyes.push(curve(tag('lash-tip'),'lash',1.4,.12,v(50,1476,80),v(55,1474,80),v(60,1474,77),v(66,1478,70)))
+            curve(tag('crease'),'rose',.75,.26,v(19,1482,84),v(28,1487,84),v(44,1487,78),v(51,1483,74))
             eyes.push(curve(tag('lash'),'lash',1.1,3.1,v(12,1470,82),v(19,1484,87),v(42,1481,88),v(56,1475,76)))
             eyes.push(tube(tag('winged-lash'),'lash',[[s*47,1478,81,2.6],[s*55,1476,77,3],[s*64,1483,69,.35]]))
             curve(tag('brow'),'blue',1.45,.5,v(17,1494,85),v(28,1499,84),v(47,1498,77),v(59,1491,70))
@@ -86,21 +99,36 @@ function compose(n:number){
                 tube(tag('ridge'+j),'glacier',[[x,y-4,z,r+1],[x,y,z,r+3],[x,y+4,z,r]])
             }
         }
-        const mouth=curve('lips','lip',1.1,1.1,[-11,1423,77],[-4,1421,79],[5,1421,79],[11,1423,77])
-        oval('lower-lip','rose',[0,1419,76],[4,.75,1])
+        const mouth=curve('lips','lip',1.1,1.1,[-12,1425,71],[-5,1421,73],[6,1421,73],[12,1425,71])
+        oval('lower-lip','rose',[0,1419,70],[4,.75,1])
         if(n===3||n===8){
             for(const definition of eyes)edits.push({kind:'morph-field-add',definition,name:'close',fields:[
                 {center:[0,1479,78],sigma:[500,8,500],displacement:[0,-10,0]},
                 {center:[0,1455,78],sigma:[500,8,500],displacement:[0,10,0]}]})
-            edits.push({kind:'morph-field-add',definition:mouth,name:'smile',fields:[{center:[10,1423,77],sigma:[4,8,8],symmetry:'mirror-x',displacement:[0,4,0]}]})
+            edits.push({kind:'morph-field-add',definition:mouth,name:'smile',fields:[{center:[10,1424,71],sigma:[4,8,8],symmetry:'mirror-x',displacement:[0,4,0]}]})
             clips.push({name:'blink',length:24,tracks:[],morphs:[...eyes.map(definition=>({definition,morph:'close',keys:[{at:0,weight:0},{at:10,weight:0},{at:12,weight:1},{at:15,weight:0},{at:24,weight:0}]})),{definition:mouth,morph:'smile',keys:[{at:0,weight:0},{at:12,weight:1},{at:24,weight:0}]}]})
         }
-        profile('crown','silver',[[1508,99,96,-4],[1542,102,99,-6],[1587,81,76,-4],[1613,43,47,0],[1620,8,10,-3]])
+        profile('crown','pearl',[[1508,100,96,-4],[1542,103,101,-6],[1587,83,82,-4],[1613,43,48,0],[1620,8,10,-3]])
         curve('ahoge','pearl',3,.6,[0,1612,12],[-21,1650,9],[15,1680,23],[36,1643,31])
-        for(let i=-4;i<=4;i++){
-            const a=Math.abs(i),tip=i*18+(i===0?12:4)
-            curve('silk-fringe'+i,i%2?'pearl':'silver',22,.5,[i*7,1592,46],[i*19-22,1573,103-a*5],[i*18-16,1510,105-a*4],[tip,1484+a*6,96-a*3],.47)
-        }
+        // Under-fringe follows the brow. Its tips tuck behind the parted locks.
+        panel('under-fringe','silver',[[-86,1499,61],[-48,1520,101],[44,1527,107],[89,1498,62]],
+            [[-87,1557,46],[-63,1640,68],[52,1640,62],[87,1557,43]],[0,0,10])
+        const bangs:[Arc,Arc][]=[
+            [[[-12,1616,28],[-96,1596,51],[-118,1512,76],[-78,1430,84]],[[-6,1615,30],[-42,1596,112],[-87,1507,96],[-78,1430,84]]],
+            [[[-15,1616,28],[-72,1584,94],[-98,1508,83],[-53,1468,82]],[[-5,1615,32],[-30,1582,113],[-61,1520,103],[-53,1468,82]]],
+            [[[4,1615,27],[83,1595,76],[120,1519,61],[76,1434,88]],[[12,1612,30],[43,1571,117],[82,1516,88],[76,1434,88]]],
+            [[[-2,1616,31],[66,1613,87],[89,1509,86],[57,1481,86]],[[1,1617,30],[-10,1555,122],[49,1513,115],[57,1481,86]]],
+            [[[-13,1614,34],[-66,1567,102],[-62,1507,105],[-17,1481,104]],[[4,1614,36],[-22,1570,119],[-49,1517,107],[-17,1481,104]]],
+            [[[-6,1617,31],[-48,1561,101],[-25,1500,118],[11,1483,103]],[[6,1616,30],[13,1562,123],[-8,1523,114],[11,1483,103]]],
+            [[[0,1616,32],[-15,1569,115],[5,1503,121],[48,1494,95]],[[2,1616,35],[42,1587,101],[30,1532,106],[48,1494,95]]]
+        ]
+        bangs.forEach(([a,b],i)=>{
+            panel('fringe'+i,i===1||i===3?'silver':'pearl',a,b,[0,2,9])
+            curve('edge'+i,'glacier',.89,.32,...a)
+            curve('filament'+i,'silver',1,.25,...b)
+        })
+        curve('flyaway','pearl',1.8,.2,[-6,1611,37],[-53,1557,154],[-17,1508,126],[27,1477,109])
+        curve('flyawayR','pearl',1.4,.2,[3,1616,24],[86,1618,93],[119,1513,92],[78,1461,111])
         for(const s of sides){
             const bust=n===3||n===6
             for(let i=0;i<4;i++){
@@ -114,6 +142,10 @@ function compose(n:number){
         }
         for(const s of sides){
             const long=n===5||n===8
+            panel('sweep'+s,'silver',[[s*52,1592,43],[s*198,1414,59],[s*16,1389,131],[s*132,1230,134]],
+                [[s*40,1593,52],[s*161,1473,97],[s*9,1330,156],[s*132,1230,134]],[0,0,12])
+            curve('lock-edge'+s,'glacier',1,.2,[s*40,1593,52],[s*161,1473,97],[s*9,1330,156],[s*132,1230,134])
+            curve('loose'+s,'pearl',1.8,.4,[s*70,1571,51],[s*187,1459,101],[s*20,1360,146],[s*90,1295,147])
             for(let i=0;i<5;i++){
                 const v=(x:number,y:number,z:number):V=>[s*x,y,z]
                 const y=long?812+i*30:1210+i*18
@@ -123,20 +155,27 @@ function compose(n:number){
             curve('wisp'+s,'silver',4,.6,[91*s,1520,49],[158*s,1421,11],[127*s,1378,86],[172*s,1412,60])
             curve('fine'+s,'pearl',2,.3,[81*s,1542,54],[111*s,1407,137],[64*s,1301,122],[139*s,1291,105])
         }
-        knot('hairpin',94,1499,87,25)
-        tube('chain','gold',[[104,1486,79,1.5],[115,1430,94,1],[116,1394,92,1.2]])
-        pendant('drop',116,1396,92,7)
+        knot('hairpin',99,1499,121,26)
+        tube('chain','gold',[[104,1486,123,1.5],[115,1430,116,1],[116,1394,114,1.2]])
+        pendant('drop',116,1396,114,7)
     }
     function costume(full:boolean){
         bone='root'
         const main=n===5?'blue':'pearl'
         profile('neckline','porcelain',[[1250,59,55,0],[1320,51,41,1],[1360,38,36,1],[1425,37,35,1]])
-        profile('collar','blue',[[1314,63,54,0],[1338,45,40,0],[1375,45,41,0]])
+        profile('collar',main,[[1314,63,54,0],[1338,45,41,0],[1360,42,39,0],[1367,45,41,0]])
+        profile('piping','gold',[[1363,45,41,0],[1366,46,42,0],[1368,45,41,0]])
         profile('shoulders','porcelain',[[1190,120,70,-4],[1250,159,71,0],[1287,147,64,1],[1316,72,48,2],[1324,50,42,1]])
         profile('bodice',main,[[full?829:1150,full?158:123,97,0],[full?1000:1164,full?108:132,91,8],[1182,139,108,15],[1220,128,102,16],[1287,87,73,5],[1330,53,55,0]])
         pendant('choker',0,1332,55,13)
         for(let i=0;i<(full?5:4);i++) pendant('gems'+i,0,1282-i*35,[82,107,121,124,115][i],i%2?6:9)
         for(const s of sides){
+            curve('collar-edge'+s,'glacier',2,1,[0,1312,64],[s*16,1339,59],[s*42,1344,25],[s*45,1366,3])
+            curve('yoke'+s,'glacier',1.7,.8,[0,1254,106],[s*69,1271,92],[s*67,1305,40],[s*43,1328,32])
+            if(full){
+                curve('filigree'+s,'shadow',1.4,.65,[s*7,1143,123],[s*95,1146,108],[s*117,1168,97],[s*128,1203,53])
+                curve('drape'+s,'silver',2.7,.7,[s*3,1108,117],[s*86,1121,108],[s*118,1139,73],[s*132,1190,52])
+            }
             curve('edging'+s,'gold',3,1.6,[s*45,1326,31],[s*82,1270,62],[s*142,1253,72],[s*137,1182,4])
             if(!full){
                 tube('cap'+s,'silver',[[s*128,1261,0,42],[s*149,1200,1,46],[s*155,1150,1,37]])
@@ -153,11 +192,19 @@ function compose(n:number){
             for(let i=0;i<5;i++)tube('finger'+s+'.'+i,'porcelain',[[s*(324+9*i),742+i*3,95,6],[s*(329+10*i),711+i*3,101,5.5],[s*(338+i*10),692+Math.abs(2-i)*9,98,3.5]])
             bone='arm'+s
             tube('sleeve'+s,main,[[s*176,1157,11,47],[s*206,1034,14,63],[s*223,966,9,91],[s*248,879,2,99],[s*244,839,-10,116]],.91)
-            curve('ribbon'+s,'shadow',72,16,[s*227,959,-37],[s*298,654,-129],[s*441,466,-120],[s*421,267,-115],.52)
-            curve('ribbonFold'+s,'silver',73,36,[s*226,952,-37],[s*220,683,-28],[s*462,460,-122],[s*370,301,-36],.56)
-            curve('sash'+s,'pearl',59,24,[s*222,940,30],[s*236,695,65],[s*380,453,-42],[s*406,271,-36],.67)
+            const outer:Arc=[[s*317,892,13],[s*276,635,26],[s*558,416,-112],[s*414,207,-96]]
+            const ridge:Arc=[[s*258,880,96],[s*216,657,81],[s*442,474,9],[s*414,207,-96]]
+            const lining:Arc=[[s*162,872,38],[s*144,551,-3],[s*336,396,-88],[s*414,207,-96]]
+            panel('sleeve-fall'+s,main,outer,ridge,[s*37,0,42])
+            panel('sleeve-return'+s,'silver',ridge,lining,[-s*28,0,-22])
+            curve('selvedge'+s,'gold',3,1,...outer)
+            curve('crease'+s,'glacier',2,.5,...ridge)
             curve('trim'+s,'gold',3,2,[s*182,1155,60],[s*194,1025,91],[s*264,934,108],[s*246,838,98])
             bone='root'
+            curve('bodice-seam'+s,'glacier',1.5,1.1,[s*101,1191,95],[s*115,1093,61],[s*59,1009,79],[s*141,868,64])
+            curve('belt-strand'+s,'shadow',1.6,1.6,[s*7,798,125],[s*49,765,136],[s*118,799,106],[s*155,855,67])
+            curve('tie'+s,'gold',1.7,1,[s*153,848,78],[s*198,788,60],[s*171,726,65],[s*186,682,70])
+            pendant('tie-drop'+s,s*186,681,70,10)
             knot('hip'+s,s*146,872,63,34)
             curve('waist'+s,'gold',3,3,[0,811,122],[s*51,818,121],[s*116,822,99],[s*151,875,68])
             pendant('tassel'+s,s*153,797,92,11)
@@ -165,12 +212,21 @@ function compose(n:number){
         }
         if(!full)return
         profile('train',main,[[32,356,274,-85],[77,320,230,-74],[253,252,180,-55],[490,188,144,-27],[712,167,119,-6],[856,161,106,-3]])
-        for(let i=0;i<14;i++){
-            const a=i*2*Math.PI/14,x=Math.sin(a),z=Math.cos(a)
-            curve('pleat'+i,i%2?'silver':main,10,41,[149*x,845,98*z],[178*x,721,133*z-10],[174*x,224,157*z-54],[353*x,41,271*z-83],.68)
+        for(let i=0;i<16;i++){
+            const pleat=(angle:number,depth:number,end:number):Arc=>{
+                const x=Math.sin(angle),z=Math.cos(angle)
+                return [[155*x,846,104*z-3],[180*x,692,128*z-4],
+                    [(170+depth)*x,242,(140+depth)*z-49],[(360+depth)*x,end,(280+depth)*z-85]]
+            }
+            const a=pleat(i*Math.PI/8,4,33),b=pleat((i+0.5)*Math.PI/8,49,12),c=pleat((i+1)*Math.PI/8,4,33)
+            panel('flute'+i,main,a,b,[0,0,0])
+            panel('flute-return'+i,n===5?'indigo':'silver',b,c,[0,0,0])
+            curve('fold'+i,'shadow',1.1,1.7,...a)
+            const [x,y,z]=b[3]
+            tube('hem'+i,'gold',[[...a[3],3],[x,y,z,3],[...c[3],3]])
         }
         pendant('belt',0,813,129,15)
-        for(const s of sides)oval('shoe'+s,'blue',[s*91,31,115],[45,30,122])
+        for(const s of sides)oval('shoe'+s,'blue',[s*91,31,69],[45,30,95])
     }
     function wings(){
         for(const s of sides){
@@ -310,7 +366,7 @@ export function present(n:number,example:string,stem:string){
         const clip=clips.find(c=>c.name==='idle')??clips[0]
         const target:V=[0,y,n===1?95:0]
         const camera={eye:[Math.sin(yaw)*4400,y+4400*pitch,Math.cos(yaw)*4400] as V,target,projection:{kind:'orthographic' as const,verticalSize:size}}
-        const options:RenderOptions={camera,width,height:h,shade:{background:[48,48,76],ambient:.63,light:[-.3,.6,.8]},passes:['material','toon'],...(active?{clip:{name:clip.name,frame:clip.length/2}}:{})}
+        const options:RenderOptions={camera,width,height:h,shade:{background:[48,48,76],ambient:.74,light:[-.3,.6,.8]},passes:['material','toon'],...(active?{clip:{name:clip.name,frame:clip.length/2}}:{})}
         const image=doc.render(options)
         assert.ok(image.coveredPixels>0)
         for(const pass of ['material','toon'] as const){
