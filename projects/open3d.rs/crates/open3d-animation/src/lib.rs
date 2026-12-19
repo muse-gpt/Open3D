@@ -9,6 +9,7 @@
 pub mod clip;
 pub mod command;
 pub mod doc;
+pub mod expression;
 pub mod skeletal;
 
 pub use doc::{RenderClip, RenderPose};
