@@ -72,6 +72,20 @@ test('a local preset rebuilds one head in one undo step and material edits keep 
     const badRevision = project.revision;
     assert.throws(() => applyFaceParams(project, 'head', { eyeSpacing: 0.9 }), /eyeSpacing/);
     assert.equal(project.revision, badRevision, 'refused controls never touch the project');
+
+    // A partial edit is checked against the parameters already on the head.
+    const enlarged = Project.create();
+    enlarged.placeModel(AnimeSoftHead, { key: 'head', params: { withHair: 0, eyeSize: 1.2 } });
+    const enlargedRevision = enlarged.revision;
+    assert.throws(() => applyFaceParams(enlarged, 'head', { eyeSpacing: 0.97 }), /nasal-bridge/);
+    assert.equal(enlarged.revision, enlargedRevision, 'the forbidden joint edit changes nothing');
+    const narrowed = Project.create();
+    narrowed.placeModel(AnimeSoftHead, { key: 'head', params: { withHair: 0, eyeSpacing: 0.97 } });
+    const narrowedRevision = narrowed.revision;
+    assert.throws(() => applyFaceParams(narrowed, 'head', { eyeSize: 1.2 }), /nasal-bridge/);
+    assert.equal(narrowed.revision, narrowedRevision);
+    // Unrelated controls still work on those heads.
+    assert.doesNotThrow(() => applyFaceParams(enlarged, 'head', { mouthWidth: 1.05 }));
 });
 
 test('a local eye preset only resets its owned eye channels', () => {

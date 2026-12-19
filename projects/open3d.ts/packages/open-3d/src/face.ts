@@ -170,6 +170,24 @@ function checkNumber(id: string, value: number, min: number, max: number): void 
     if (value < min || value > max) throw new RangeError(`face control \`${id}\` value ${value} is outside [${min}, ${max}]`);
 }
 
+function checkForbiddenZones(observed: Readonly<Record<string, number | string | undefined>>, only?: ReadonlySet<string>): void {
+    for (const zone of FACE_JOINT_FORBIDDEN_ZONES) {
+        if (only !== undefined && !only.has(zone.a) && !only.has(zone.b)) continue;
+        const a = observed[zone.a];
+        const b = observed[zone.b];
+        if (
+            typeof a === 'number'
+            && typeof b === 'number'
+            && a >= zone.aMin
+            && a <= zone.aMax
+            && b >= zone.bMin
+            && b <= zone.bMax
+        ) {
+            throw new RangeError(`face controls \`${zone.a}\` and \`${zone.b}\` enter the forbidden nasal-bridge zone: ${zone.reason}`);
+        }
+    }
+}
+
 /**
  * Validates first-batch calibrated controls, including the joint nasal-bridge
  * margin between eye enlargement and eye-spacing shrink.
@@ -186,21 +204,7 @@ export function validateFaceControls(values: FaceControlValues): void {
     if (values.irisColor !== undefined && !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(values.irisColor)) {
         throw new RangeError('face control `irisColor` must be a #rrggbb colour');
     }
-    const observed: Readonly<Record<string, number | string | undefined>> = { eyeSize: values.eyeSize, eyeSpacing: values.eyeSpacing };
-    for (const zone of FACE_JOINT_FORBIDDEN_ZONES) {
-        const a = observed[zone.a];
-        const b = observed[zone.b];
-        if (
-            typeof a === 'number'
-            && typeof b === 'number'
-            && a >= zone.aMin
-            && a <= zone.aMax
-            && b >= zone.bMin
-            && b <= zone.bMax
-        ) {
-            throw new RangeError(`face controls \`${zone.a}\` and \`${zone.b}\` enter the forbidden nasal-bridge zone: ${zone.reason}`);
-        }
-    }
+    checkForbiddenZones({ eyeSize: values.eyeSize, eyeSpacing: values.eyeSpacing });
 }
 
 /** Applies calibrated face parameters to one placed head as one undoable rebuild. */
@@ -208,6 +212,12 @@ export function applyFaceParams(project: Project, path: string, values: FaceCont
     validateFaceControls(values);
     const entries = Object.entries(values).filter((entry): entry is [string, number | string] => entry[1] !== undefined);
     const params = Object.fromEntries(entries);
+    // A partial edit must still respect joint zones against the parameters the
+    // placed head already carries, for example enlarged eyes plus a new gap.
+    const current = project.inspectModel(path)?.params ?? {};
+    const observed: Record<string, number | string | undefined> = { ...current };
+    for (const [key, value] of entries) observed[key] = value;
+    checkForbiddenZones(observed, new Set(entries.map((entry) => entry[0])));
     // Iris colour is an appearance control: update its material slot and stored
     // parameter without rebuilding any geometry or refitting attached pieces.
     if (entries.length === 1 && entries[0][0] === 'irisColor' && typeof entries[0][1] === 'string') {
