@@ -13,6 +13,7 @@
         "test": "pnpm --filter @wae/open-3d run test",
         "test:install": "node scripts/check-install.mjs",
         "check:examples": "node scripts/check-examples.mjs",
+        "check:debug": "node scripts/check-debug-native.mjs",
         "check:workbench": "node scripts/check-workbench.mjs",
         "typecheck": "pnpm --filter @wae/open-3d run typecheck"
     }

@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inflateSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 
 import {
     AnimeFacePresetB,
@@ -756,6 +756,77 @@ test('a material names a base, a normal and a metallic-roughness map', () => {
     assert.equal(cleared.summary().materials[0].normalTexture, undefined);
     assert.equal(cleared.summary().materials[0].metallicRoughnessTexture, 2);
     assert.throws(() => mapped.edit([{ kind: 'texture-assign', slot: 0, texture: 7, usage: 'normal' }]), /texture 7 does not exist/);
+});
+
+test('a 2x2 Paeth PNG decodes to the same pixels as an independently encoded copy', () => {
+    // Top row black/white, bottom row (1,1,1) and (145,145,145); the filtered
+    // scanlines exercise the Paeth predictor's signed distance at the corner.
+    const paeth = Buffer.from([
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0, 114, 182, 13,
+        36, 0, 0, 0, 27, 73, 68, 65, 84, 120, 156, 99, 97, 96, 96, 248, 255, 255, 255, 127, 6, 22, 70, 70, 70, 134, 73, 147,
+        38, 49, 0, 0, 55, 131, 5, 190, 111, 194, 47, 157, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]);
+    const crc = (bytes) => {
+        let value = 0xffffffff;
+        for (const byte of bytes) {
+            value ^= byte;
+            for (let bit = 0; bit < 8; bit += 1) value = (value >>> 1) ^ (0xedb88320 & -(value & 1));
+        }
+        return (value ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type, data) => {
+        const head = Buffer.alloc(4);
+        head.writeUInt32BE(data.length);
+        const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+        const tail = Buffer.alloc(4);
+        tail.writeUInt32BE(crc(body));
+        return Buffer.concat([head, body, tail]);
+    };
+    const encode = (bottomRight) => Buffer.concat([
+        Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+        chunk('IHDR', Buffer.from([0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0])),
+        chunk('IDAT', deflateSync(Buffer.from([
+            0, 0, 0, 0, 255, 255, 255, 255, 255,
+            0, 1, 1, 1, 255, bottomRight, bottomRight, bottomRight, 255,
+        ]))),
+        chunk('IEND', Buffer.alloc(0)),
+    ]);
+    const independent = encode(145);
+    const lower = encode(144);
+    const empty = createDocument();
+    const quad = empty.edit([
+        {
+            kind: 'add-mesh',
+            name: 'quad',
+            positions: [[-10, -10, 0], [10, -10, 0], [10, 10, 0], [-10, 10, 0]],
+            faces: [[0, 1, 2, 3]],
+        },
+    ]).document.edit([{ kind: 'place', name: 'quad', definition: 0 }]).document.edit([
+        {
+            kind: 'set-uvs',
+            definition: 0,
+            samples: [
+                { face: 0, corner: 0, uv: [0, 0] },
+                { face: 0, corner: 1, uv: [1, 0] },
+                { face: 0, corner: 2, uv: [1, 1] },
+                { face: 0, corner: 3, uv: [0, 1] },
+            ],
+        },
+    ]).document;
+    const picture = (bytes) => Buffer.from(
+        quad
+            .edit([{ kind: 'texture-add', name: 'fixture', data: bytes.toString('base64') }]).document
+            .edit([{ kind: 'texture-assign', slot: 0, texture: 0 }]).document
+            .render({
+                camera: { eye: [0, 0, 500], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 20 } },
+                width: 64,
+                height: 64,
+                passes: ['material'],
+            })
+            .png('material'),
+    );
+    assert.deepEqual(picture(paeth), picture(independent), 'the filtered PNG paints the same pixels as the unfiltered copy');
+    assert.notDeepEqual(picture(paeth), picture(lower), 'the 145 corner reaches the picture and differs from 144');
 });
 
 test('a checker pass follows the unwrapped atlas', () => {

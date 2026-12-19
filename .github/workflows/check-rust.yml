@@ -44,6 +44,11 @@ jobs:
         run: pnpm run build
       - if: runner.os == 'Windows'
         run: pnpm run test
+      - name: debug native module smoke test
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked -p open3d-napi
+          pnpm run check:debug
       - name: strict typecheck and run all five examples
         if: runner.os == 'Windows'
         run: pnpm run check:examples
