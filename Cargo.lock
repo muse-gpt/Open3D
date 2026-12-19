@@ -591,7 +591,17 @@ dependencies = [
 name = "open3d"
 version = "0.0.1"
 dependencies = [
+ "geometry",
+ "media-mesh",
+ "media-types",
+ "open3d-animation",
+ "open3d-audio",
+ "open3d-document",
+ "open3d-exchange",
+ "open3d-modeling",
  "open3d-types",
+ "open3d-viewport",
+ "serde_json",
 ]
 
 [[package]]
@@ -607,10 +617,71 @@ dependencies = [
 ]
 
 [[package]]
+name = "open3d-animation"
+version = "0.0.1"
+dependencies = [
+ "geometry",
+ "media-mesh",
+ "media-motion",
+ "media-skeletal-animation",
+ "media-types",
+ "open3d-document",
+ "open3d-types",
+]
+
+[[package]]
+name = "open3d-audio"
+version = "0.0.1"
+dependencies = [
+ "media-audio",
+ "media-mesh",
+ "media-types",
+ "open3d-document",
+ "open3d-types",
+]
+
+[[package]]
 name = "open3d-desktop"
 version = "0.0.1"
 dependencies = [
  "wae",
+]
+
+[[package]]
+name = "open3d-document"
+version = "0.0.1"
+dependencies = [
+ "media-mesh",
+ "media-types",
+ "open3d-types",
+ "serde_json",
+]
+
+[[package]]
+name = "open3d-exchange"
+version = "0.0.1"
+dependencies = [
+ "geometry",
+ "media-mesh",
+ "media-types",
+ "open3d-animation",
+ "open3d-document",
+ "open3d-modeling",
+ "open3d-types",
+ "serde_json",
+]
+
+[[package]]
+name = "open3d-modeling"
+version = "0.0.1"
+dependencies = [
+ "geometry",
+ "media-mesh",
+ "media-skeletal-animation",
+ "media-types",
+ "open3d-document",
+ "open3d-types",
+ "serde_json",
 ]
 
 [[package]]
@@ -627,13 +698,21 @@ name = "open3d-types"
 version = "0.0.1"
 dependencies = [
  "geometry",
- "media-audio",
+ "media-types",
+]
+
+[[package]]
+name = "open3d-viewport"
+version = "0.0.1"
+dependencies = [
+ "geometry",
  "media-mesh",
- "media-motion",
- "media-skeletal-animation",
  "media-types",
  "media-viewport",
- "serde_json",
+ "open3d-animation",
+ "open3d-document",
+ "open3d-modeling",
+ "open3d-types",
 ]
 
 [[package]]

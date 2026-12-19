@@ -2,6 +2,12 @@
 resolver = "2"
 members = [
     "projects/open3d.rs/crates/open3d-types",
+    "projects/open3d.rs/crates/open3d-document",
+    "projects/open3d.rs/crates/open3d-modeling",
+    "projects/open3d.rs/crates/open3d-animation",
+    "projects/open3d.rs/crates/open3d-viewport",
+    "projects/open3d.rs/crates/open3d-exchange",
+    "projects/open3d.rs/crates/open3d-audio",
     "projects/open3d.rs/crates/open3d",
     "projects/open3d.rs/crates/open3d-acceptance",
     "projects/open3d.rs/exports/open3d-desktop",

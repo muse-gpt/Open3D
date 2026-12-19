@@ -1,0 +1,21 @@
+[package]
+name = "open3d-exchange"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Open3D exchange: asset import and OBJ/GLB export orchestration with loss reports"
+
+[dependencies]
+open3d-types = { path = "../open3d-types" }
+open3d-document = { path = "../open3d-document" }
+open3d-animation = { path = "../open3d-animation" }
+geometry = { workspace = true }
+media-mesh = { workspace = true }
+media-types = { workspace = true }
+
+[dev-dependencies]
+open3d-modeling = { path = "../open3d-modeling" }
+serde_json = { workspace = true }

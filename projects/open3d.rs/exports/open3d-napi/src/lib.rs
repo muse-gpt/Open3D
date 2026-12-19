@@ -27,9 +27,9 @@ use std::collections::HashMap;
 
 
 use open3d::command::{
-    Axis, BezierSpan, BoneSegment, Command as CoreCommand, CommandResult, FaceSelection, FieldBasis, FieldMask, GaussianField, Hinge,
-    Influence, JointRecord, JointRole, Modifier, Morph, ProfileRow, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove,
-    VertexOffset, UvSample as CoreUvSample, WeightedVertex,
+    AnimationCommand, AnimationResult, AudioCommand, AudioResult, Axis, BezierSpan, BoneSegment, Command as CoreCommand, CommandResult,
+    FaceSelection, FieldBasis, FieldMask, GaussianField, Hinge, Influence, JointRecord, JointRole, ModelingCommand, ModelingResult,
+    Modifier, Morph, ProfileRow, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove, VertexOffset, UvSample as CoreUvSample, WeightedVertex,
 };
 use open3d::{audio, Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
 use std::sync::Mutex;
@@ -716,15 +716,15 @@ fn model_record_dto(record: open3d::command::ModelInstanceRecord) -> ModelRecord
 
 fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
     Ok(match value {
-        CommandDto::AddBoxy { name, size } => CoreCommand::AddBoxy { name, size },
-        CommandDto::AddMesh { name, positions, faces } => CoreCommand::AddMesh { name, positions, faces },
-        CommandDto::Loft { name, sections, closed_profile, cap_ends } => CoreCommand::Loft {
+        CommandDto::AddBoxy { name, size } => CoreCommand::Modeling(ModelingCommand::AddBoxy { name, size }),
+        CommandDto::AddMesh { name, positions, faces } => CoreCommand::Modeling(ModelingCommand::AddMesh { name, positions, faces }),
+        CommandDto::Loft { name, sections, closed_profile, cap_ends } => CoreCommand::Modeling(ModelingCommand::Loft {
             name,
             sections,
             closed_profile: closed_profile.unwrap_or(true),
             cap_ends: cap_ends.unwrap_or(true),
-        },
-        CommandDto::Sweep { name, path, profile, up, scales, twist, cap_ends } => CoreCommand::Sweep {
+        }),
+        CommandDto::Sweep { name, path, profile, up, scales, twist, cap_ends } => CoreCommand::Modeling(ModelingCommand::Sweep {
             name,
             path,
             profile,
@@ -732,12 +732,12 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             scales: scales.unwrap_or_default(),
             twist: twist.unwrap_or_default(),
             cap_ends: cap_ends.unwrap_or(true),
-        },
+        }),
         CommandDto::AddTube { name, points, radii, sides, aspect, up, cap_start, cap_end } => {
-            CoreCommand::AddTube { name, points, radii, sides, aspect, up, cap_start, cap_end }
+            CoreCommand::Modeling(ModelingCommand::AddTube { name, points, radii, sides, aspect, up, cap_start, cap_end })
         }
         CommandDto::AddProfileGrid { name, profile, rows, angles, closed_u, caps, cap_offset, orient } => {
-            CoreCommand::AddProfileGrid {
+            CoreCommand::Modeling(ModelingCommand::AddProfileGrid {
                 name,
                 profile: profile.into_iter().map(|row| ProfileRow { y: row.y, rx: row.rx, rz: row.rz, zc: row.zc }).collect(),
                 rows,
@@ -746,19 +746,19 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
                 caps,
                 cap_offset,
                 orient,
-            }
+            })
         }
         CommandDto::AddEllipsoid { name, center, radii, rows, columns } => {
-            CoreCommand::AddEllipsoid { name, center, radii, rows, columns }
+            CoreCommand::Modeling(ModelingCommand::AddEllipsoid { name, center, radii, rows, columns })
         }
         CommandDto::AddStrand { name, p0, p1, p2, p3, steps, width, thickness, taper_start, taper_end, up } => {
-            CoreCommand::AddStrand { name, p0, p1, p2, p3, steps, width, thickness, taper_start, taper_end, up }
+            CoreCommand::Modeling(ModelingCommand::AddStrand { name, p0, p1, p2, p3, steps, width, thickness, taper_start, taper_end, up })
         }
         CommandDto::AddBezierTube { name, p0, p1, p2, p3, steps, radii, sides, aspect, up, cap_start, cap_end } => {
-            CoreCommand::AddBezierTube { name, p0, p1, p2, p3, steps, radii, sides, aspect, up, cap_start, cap_end }
+            CoreCommand::Modeling(ModelingCommand::AddBezierTube { name, p0, p1, p2, p3, steps, radii, sides, aspect, up, cap_start, cap_end })
         }
         CommandDto::AddRuledPatch { name, leading, trailing, rows, columns, billow, ramp, flip } => {
-            CoreCommand::AddRuledPatch {
+            CoreCommand::Modeling(ModelingCommand::AddRuledPatch {
                 name,
                 leading: leading
                     .into_iter()
@@ -773,10 +773,10 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
                 billow,
                 ramp,
                 flip,
-            }
+            })
         }
         CommandDto::AddEllipsoidPatch { name, center, radii, cone_angle, rings, segments } => {
-            CoreCommand::AddEllipsoidPatch { name, center, radii, cone_angle, rings, segments }
+            CoreCommand::Modeling(ModelingCommand::AddEllipsoidPatch { name, center, radii, cone_angle, rings, segments })
         }
         CommandDto::AddEllipsoidShell {
             name,
@@ -791,7 +791,7 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             edge_slope,
             edge_power,
             top_elevation,
-        } => CoreCommand::AddEllipsoidShell {
+        } => CoreCommand::Modeling(ModelingCommand::AddEllipsoidShell {
             name,
             center,
             outer,
@@ -804,80 +804,80 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             edge_slope,
             edge_power,
             top_elevation,
-        },
-        CommandDto::Bridge { definition, a, b } => CoreCommand::Bridge { definition, a, b },
+        }),
+        CommandDto::Bridge { definition, a, b } => CoreCommand::Modeling(ModelingCommand::Bridge { definition, a, b }),
         CommandDto::MarkSeams { definition, edges, edges_of } => {
-            CoreCommand::MarkSeams { definition, edges, edges_of: edges_of.map(face_selection_into_core) }
+            CoreCommand::Modeling(ModelingCommand::MarkSeams { definition, edges, edges_of: edges_of.map(face_selection_into_core) })
         }
-        CommandDto::Unwrap { definition, padding, resolution } => CoreCommand::Unwrap { definition, padding, resolution },
-        CommandDto::SetUvs { definition, samples } => CoreCommand::SetUvs {
+        CommandDto::Unwrap { definition, padding, resolution } => CoreCommand::Modeling(ModelingCommand::Unwrap { definition, padding, resolution }),
+        CommandDto::SetUvs { definition, samples } => CoreCommand::Modeling(ModelingCommand::SetUvs {
             definition,
             samples: samples
                 .into_iter()
                 .map(|sample| CoreUvSample { face: sample.face, corner: sample.corner, uv: sample.uv })
                 .collect(),
-        },
-        CommandDto::ClearUvs { definition } => CoreCommand::ClearUvs { definition },
+        }),
+        CommandDto::ClearUvs { definition } => CoreCommand::Modeling(ModelingCommand::ClearUvs { definition }),
         CommandDto::SetWeights { definition, weights } => {
-            CoreCommand::SetWeights { definition, weights: weights.into_iter().map(weights_into_core).collect() }
+            CoreCommand::Modeling(ModelingCommand::SetWeights { definition, weights: weights.into_iter().map(weights_into_core).collect() })
         }
-        CommandDto::ClearWeights { definition } => CoreCommand::ClearWeights { definition },
+        CommandDto::ClearWeights { definition } => CoreCommand::Modeling(ModelingCommand::ClearWeights { definition }),
         CommandDto::PaintWeights { definition, joint, point, radius, weight } => {
-            CoreCommand::PaintWeights { definition, joint, point, radius, weight }
+            CoreCommand::Modeling(ModelingCommand::PaintWeights { definition, joint, point, radius, weight })
         }
-        CommandDto::MorphAdd { definition, morph } => CoreCommand::MorphAdd { definition, morph: morph_into_core(morph) },
-        CommandDto::MorphWeight { definition, name, weight } => CoreCommand::MorphWeight { definition, name, weight },
-        CommandDto::MorphRemove { definition, name } => CoreCommand::MorphRemove { definition, name },
+        CommandDto::MorphAdd { definition, morph } => CoreCommand::Modeling(ModelingCommand::MorphAdd { definition, morph: morph_into_core(morph) }),
+        CommandDto::MorphWeight { definition, name, weight } => CoreCommand::Modeling(ModelingCommand::MorphWeight { definition, name, weight }),
+        CommandDto::MorphRemove { definition, name } => CoreCommand::Modeling(ModelingCommand::MorphRemove { definition, name }),
         CommandDto::ModifierAdd { definition, modifier } => {
-            CoreCommand::ModifierAdd { definition, modifier: modifier_into_core(modifier)? }
+            CoreCommand::Modeling(ModelingCommand::ModifierAdd { definition, modifier: modifier_into_core(modifier)? })
         }
         CommandDto::ModifierUpdate { definition, index, modifier } => {
-            CoreCommand::ModifierUpdate { definition, index, modifier: modifier_into_core(modifier)? }
+            CoreCommand::Modeling(ModelingCommand::ModifierUpdate { definition, index, modifier: modifier_into_core(modifier)? })
         }
-        CommandDto::ModifierRemove { definition, index } => CoreCommand::ModifierRemove { definition, index },
-        CommandDto::ModifierReorder { definition, from, to } => CoreCommand::ModifierReorder { definition, from, to },
-        CommandDto::ModifierApply { definition, index } => CoreCommand::ModifierApply { definition, index },
+        CommandDto::ModifierRemove { definition, index } => CoreCommand::Modeling(ModelingCommand::ModifierRemove { definition, index }),
+        CommandDto::ModifierReorder { definition, from, to } => CoreCommand::Modeling(ModelingCommand::ModifierReorder { definition, from, to }),
+        CommandDto::ModifierApply { definition, index } => CoreCommand::Modeling(ModelingCommand::ModifierApply { definition, index }),
         CommandDto::Place { name, definition, transform } => {
-            CoreCommand::Place { name, definition, transform: transform.map(trs_into_core).unwrap_or_default() }
+            CoreCommand::Modeling(ModelingCommand::Place { name, definition, transform: transform.map(trs_into_core).unwrap_or_default() })
         }
         CommandDto::TransformObject { object, transform } => {
-            CoreCommand::TransformObject { object, transform: trs_into_core(transform) }
+            CoreCommand::Modeling(ModelingCommand::TransformObject { object, transform: trs_into_core(transform) })
         }
-        CommandDto::ShowObject { object, visible } => CoreCommand::ShowObject { object, visible },
+        CommandDto::ShowObject { object, visible } => CoreCommand::Modeling(ModelingCommand::ShowObject { object, visible }),
         CommandDto::Extrude { definition, point, distance, tolerance } => {
-            CoreCommand::Extrude { definition, point, distance, tolerance }
+            CoreCommand::Modeling(ModelingCommand::Extrude { definition, point, distance, tolerance })
         }
-        CommandDto::Inset { definition, point, amount, tolerance } => CoreCommand::Inset { definition, point, amount, tolerance },
+        CommandDto::Inset { definition, point, amount, tolerance } => CoreCommand::Modeling(ModelingCommand::Inset { definition, point, amount, tolerance }),
         CommandDto::Mirror { definition, axis, tolerance } => {
-            CoreCommand::Mirror { definition, axis: axis_into_core(&axis)?, tolerance }
+            CoreCommand::Modeling(ModelingCommand::Mirror { definition, axis: axis_into_core(&axis)?, tolerance })
         }
-        CommandDto::Weld { definition, tolerance } => CoreCommand::Weld { definition, tolerance },
-        CommandDto::AddMaterial { name, color } => CoreCommand::AddMaterial { name, color },
-        CommandDto::MaterialUpdate { slot, color } => CoreCommand::MaterialUpdate { slot, color },
-        CommandDto::SkeletonSet { joints } => CoreCommand::SkeletonSet {
+        CommandDto::Weld { definition, tolerance } => CoreCommand::Modeling(ModelingCommand::Weld { definition, tolerance }),
+        CommandDto::AddMaterial { name, color } => CoreCommand::Modeling(ModelingCommand::AddMaterial { name, color }),
+        CommandDto::MaterialUpdate { slot, color } => CoreCommand::Modeling(ModelingCommand::MaterialUpdate { slot, color }),
+        CommandDto::SkeletonSet { joints } => CoreCommand::Animation(AnimationCommand::SkeletonSet {
             joints: joints.into_iter().map(joint_record_into_core).collect::<Result<Vec<_>>>()?,
-        },
-        CommandDto::SkeletonClear => CoreCommand::SkeletonClear,
-        CommandDto::TextureAdd { name, media_type, data } => CoreCommand::TextureAdd { name, media_type, data },
+        }),
+        CommandDto::SkeletonClear => CoreCommand::Animation(AnimationCommand::SkeletonClear),
+        CommandDto::TextureAdd { name, media_type, data } => CoreCommand::Modeling(ModelingCommand::TextureAdd { name, media_type, data }),
         CommandDto::TextureAssign { slot, texture, usage } => {
-            CoreCommand::TextureAssign { slot, texture: texture.0, usage: texture_usage_into_core(usage)? }
+            CoreCommand::Modeling(ModelingCommand::TextureAssign { slot, texture: texture.0, usage: texture_usage_into_core(usage)? })
         }
-        CommandDto::ClipAdd { clip } => CoreCommand::ClipAdd { clip: clip_into_core(clip)? },
-        CommandDto::ClipRemove { name } => CoreCommand::ClipRemove { name },
+        CommandDto::ClipAdd { clip } => CoreCommand::Animation(AnimationCommand::ClipAdd { clip: clip_into_core(clip)? }),
+        CommandDto::ClipRemove { name } => CoreCommand::Animation(AnimationCommand::ClipRemove { name }),
         CommandDto::ConfigureAudio { numerator, denominator, sample_rate, duration_frames } => {
-            CoreCommand::ConfigureAudio { numerator, denominator, sample_rate, duration_frames }
+            CoreCommand::Audio(AudioCommand::ConfigureAudio { numerator, denominator, sample_rate, duration_frames })
         }
         CommandDto::AudioAssetAdd { id, revision, media_type, data } => {
-            CoreCommand::AudioAssetAdd { id, revision, media_type, data }
+            CoreCommand::Audio(AudioCommand::AudioAssetAdd { id, revision, media_type, data })
         }
-        CommandDto::AudioAssetRemove { id } => CoreCommand::AudioAssetRemove { id },
+        CommandDto::AudioAssetRemove { id } => CoreCommand::Audio(AudioCommand::AudioAssetRemove { id }),
         CommandDto::AudioTrackAdd { id, name, track_kind, gain, muted } => {
-            CoreCommand::AudioTrackAdd { id, name, kind: track_kind, gain, muted }
+            CoreCommand::Audio(AudioCommand::AudioTrackAdd { id, name, kind: track_kind, gain, muted })
         }
         CommandDto::AudioTrackUpdate { id, name, gain, muted } => {
-            CoreCommand::AudioTrackUpdate { id, name, gain, muted }
+            CoreCommand::Audio(AudioCommand::AudioTrackUpdate { id, name, gain, muted })
         }
-        CommandDto::AudioTrackRemove { id } => CoreCommand::AudioTrackRemove { id },
+        CommandDto::AudioTrackRemove { id } => CoreCommand::Audio(AudioCommand::AudioTrackRemove { id }),
         CommandDto::AudioClipAdd {
             track,
             id,
@@ -889,7 +889,7 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             fade_in,
             fade_out,
             locked,
-        } => CoreCommand::AudioClipAdd {
+        } => CoreCommand::Audio(AudioCommand::AudioClipAdd {
             track,
             id,
             asset,
@@ -900,62 +900,62 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             fade_in,
             fade_out,
             locked,
-        },
+        }),
         CommandDto::AudioClipUpdate { track, clip, gain, fade_in, fade_out, locked } => {
-            CoreCommand::AudioClipUpdate { track, clip, gain, fade_in, fade_out, locked }
+            CoreCommand::Audio(AudioCommand::AudioClipUpdate { track, clip, gain, fade_in, fade_out, locked })
         }
         CommandDto::AudioClipMove { track, clip, start_frame } => {
-            CoreCommand::AudioClipMove { track, clip, start_frame }
+            CoreCommand::Audio(AudioCommand::AudioClipMove { track, clip, start_frame })
         }
         CommandDto::AudioClipTrim { track, clip, start_frame, source_in, source_out } => {
-            CoreCommand::AudioClipTrim { track, clip, start_frame, source_in, source_out }
+            CoreCommand::Audio(AudioCommand::AudioClipTrim { track, clip, start_frame, source_in, source_out })
         }
         CommandDto::AudioClipSplit { track, clip, at_frame, new_clip } => {
-            CoreCommand::AudioClipSplit { track, clip, at_frame, new_clip }
+            CoreCommand::Audio(AudioCommand::AudioClipSplit { track, clip, at_frame, new_clip })
         }
-        CommandDto::AudioClipRemove { track, clip } => CoreCommand::AudioClipRemove { track, clip },
-        CommandDto::AudioInsertFrames { at_frame, frames } => CoreCommand::AudioInsertFrames { at_frame, frames },
-        CommandDto::RecordModel { record } => CoreCommand::RecordModel { record: model_record_into_core(record)? },
-        CommandDto::ForgetModel { path } => CoreCommand::ForgetModel { path },
-        CommandDto::RemoveObject { object } => CoreCommand::RemoveObject { object },
-        CommandDto::RemoveDefinition { definition } => CoreCommand::RemoveDefinition { definition },
-        CommandDto::AssignMaterial { definition, point, by, slot, tolerance } => CoreCommand::AssignMaterial {
+        CommandDto::AudioClipRemove { track, clip } => CoreCommand::Audio(AudioCommand::AudioClipRemove { track, clip }),
+        CommandDto::AudioInsertFrames { at_frame, frames } => CoreCommand::Audio(AudioCommand::AudioInsertFrames { at_frame, frames }),
+        CommandDto::RecordModel { record } => CoreCommand::Modeling(ModelingCommand::RecordModel { record: model_record_into_core(record)? }),
+        CommandDto::ForgetModel { path } => CoreCommand::Modeling(ModelingCommand::ForgetModel { path }),
+        CommandDto::RemoveObject { object } => CoreCommand::Modeling(ModelingCommand::RemoveObject { object }),
+        CommandDto::RemoveDefinition { definition } => CoreCommand::Modeling(ModelingCommand::RemoveDefinition { definition }),
+        CommandDto::AssignMaterial { definition, point, by, slot, tolerance } => CoreCommand::Modeling(ModelingCommand::AssignMaterial {
             definition,
             point,
             by: by.map(face_selection_into_core),
             slot,
             tolerance,
-        },
+        }),
         CommandDto::OverrideMaterial { object, slot, material } => {
-            CoreCommand::OverrideMaterial { object, slot, material: material.0 }
+            CoreCommand::Modeling(ModelingCommand::OverrideMaterial { object, slot, material: material.0 })
         }
         CommandDto::SelectFaces { definition, by } => {
-            CoreCommand::SelectFaces { definition, by: face_selection_into_core(by) }
+            CoreCommand::Modeling(ModelingCommand::SelectFaces { definition, by: face_selection_into_core(by) })
         }
         CommandDto::GroupFaces { definition, name, by } => {
-            CoreCommand::GroupFaces { definition, name, by: face_selection_into_core(by) }
+            CoreCommand::Modeling(ModelingCommand::GroupFaces { definition, name, by: face_selection_into_core(by) })
         }
-        CommandDto::UngroupFaces { definition, name } => CoreCommand::UngroupFaces { definition, name },
-        CommandDto::Bevel { definition, width, segments, edges, edges_of } => CoreCommand::Bevel {
+        CommandDto::UngroupFaces { definition, name } => CoreCommand::Modeling(ModelingCommand::UngroupFaces { definition, name }),
+        CommandDto::Bevel { definition, width, segments, edges, edges_of } => CoreCommand::Modeling(ModelingCommand::Bevel {
             definition,
             width,
             segments: segments.unwrap_or(1),
             edges,
             edges_of: edges_of.map(face_selection_into_core),
-        },
-        CommandDto::WorldPoint { object, point } => CoreCommand::WorldPoint { object, point },
-        CommandDto::MoveVertices { definition, vertices, delta, moves } => CoreCommand::MoveVertices {
+        }),
+        CommandDto::WorldPoint { object, point } => CoreCommand::Modeling(ModelingCommand::WorldPoint { object, point }),
+        CommandDto::MoveVertices { definition, vertices, delta, moves } => CoreCommand::Modeling(ModelingCommand::MoveVertices {
             definition,
             vertices: vertices.unwrap_or_default(),
             delta,
             moves: moves.map(|moves| moves.into_iter().map(|entry| CoreVertexMove { vertex: entry.vertex, delta: entry.delta }).collect()),
-        },
+        }),
         CommandDto::SmoothVertices { definition, vertices, iterations, strength } => {
-            CoreCommand::SmoothVertices { definition, vertices, iterations, strength }
+            CoreCommand::Modeling(ModelingCommand::SmoothVertices { definition, vertices, iterations, strength })
         }
-        CommandDto::DeleteVertices { definition, vertices } => CoreCommand::DeleteVertices { definition, vertices },
+        CommandDto::DeleteVertices { definition, vertices } => CoreCommand::Modeling(ModelingCommand::DeleteVertices { definition, vertices }),
         CommandDto::AutoWeights { definition, segments, bias, power, max_influences, threshold, max_distance, locked } => {
-            CoreCommand::AutoWeights {
+            CoreCommand::Modeling(ModelingCommand::AutoWeights {
                 definition,
                 segments: segments
                     .into_iter()
@@ -967,19 +967,19 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
                 threshold,
                 max_distance,
                 locked,
-            }
+            })
         }
-        CommandDto::SculptField { definition, fields } => CoreCommand::SculptField {
+        CommandDto::SculptField { definition, fields } => CoreCommand::Modeling(ModelingCommand::SculptField {
             definition,
             fields: fields.into_iter().map(gaussian_field_into_core).collect::<Result<Vec<_>>>()?,
-        },
-        CommandDto::MorphFieldAdd { definition, name, weight, fields } => CoreCommand::MorphFieldAdd {
+        }),
+        CommandDto::MorphFieldAdd { definition, name, weight, fields } => CoreCommand::Modeling(ModelingCommand::MorphFieldAdd {
             definition,
             name,
             weight,
             fields: fields.into_iter().map(gaussian_field_into_core).collect::<Result<Vec<_>>>()?,
-        },
-        CommandDto::MorphRotateAdd { definition, name, pivot, axis, degrees, weight, mask } => CoreCommand::MorphRotateAdd {
+        }),
+        CommandDto::MorphRotateAdd { definition, name, pivot, axis, degrees, weight, mask } => CoreCommand::Modeling(ModelingCommand::MorphRotateAdd {
             definition,
             name,
             pivot,
@@ -987,7 +987,7 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             degrees,
             weight,
             mask: mask.map(field_mask_into_core),
-        },
+        }),
     })
 }
 
@@ -2006,34 +2006,34 @@ fn audio_track_result_dto(kind: &str, track: open3d::command::AudioTrackResult) 
 fn command_result_dto(result: CommandResult) -> CommandResultDto {
     let mut out = CommandResultDto::default();
     match result {
-        CommandResult::AddBoxy(r) => return definition_result_dto("add-boxy", r),
-        CommandResult::AddMesh(r) => return definition_result_dto("add-mesh", r),
-        CommandResult::Loft(r) => return definition_result_dto("loft", r),
-        CommandResult::Sweep(r) => return definition_result_dto("sweep", r),
-        CommandResult::AddTube(r) => return definition_result_dto("add-tube", r),
-        CommandResult::AddProfileGrid(r) => return definition_result_dto("add-profile-grid", r),
-        CommandResult::AddRuledPatch(r) => return definition_result_dto("add-ruled-patch", r),
-        CommandResult::AddEllipsoidPatch(r) => return definition_result_dto("add-ellipsoid-patch", r),
-        CommandResult::AddEllipsoidShell(r) => return definition_result_dto("add-ellipsoid-shell", r),
-        CommandResult::AddEllipsoid(r) => return definition_result_dto("add-ellipsoid", r),
-        CommandResult::AddStrand(r) => return definition_result_dto("add-strand", r),
-        CommandResult::Bridge(r) => return definition_result_dto("bridge", r),
-        CommandResult::ClearUvs(r) => return definition_result_dto("clear-uvs", r),
-        CommandResult::Mirror(r) => return definition_result_dto("mirror", r),
-        CommandResult::Weld(r) => return definition_result_dto("weld", r),
-        CommandResult::AddBezierTube(r) => {
+        CommandResult::Modeling(ModelingResult::AddBoxy(r)) => return definition_result_dto("add-boxy", r),
+        CommandResult::Modeling(ModelingResult::AddMesh(r)) => return definition_result_dto("add-mesh", r),
+        CommandResult::Modeling(ModelingResult::Loft(r)) => return definition_result_dto("loft", r),
+        CommandResult::Modeling(ModelingResult::Sweep(r)) => return definition_result_dto("sweep", r),
+        CommandResult::Modeling(ModelingResult::AddTube(r)) => return definition_result_dto("add-tube", r),
+        CommandResult::Modeling(ModelingResult::AddProfileGrid(r)) => return definition_result_dto("add-profile-grid", r),
+        CommandResult::Modeling(ModelingResult::AddRuledPatch(r)) => return definition_result_dto("add-ruled-patch", r),
+        CommandResult::Modeling(ModelingResult::AddEllipsoidPatch(r)) => return definition_result_dto("add-ellipsoid-patch", r),
+        CommandResult::Modeling(ModelingResult::AddEllipsoidShell(r)) => return definition_result_dto("add-ellipsoid-shell", r),
+        CommandResult::Modeling(ModelingResult::AddEllipsoid(r)) => return definition_result_dto("add-ellipsoid", r),
+        CommandResult::Modeling(ModelingResult::AddStrand(r)) => return definition_result_dto("add-strand", r),
+        CommandResult::Modeling(ModelingResult::Bridge(r)) => return definition_result_dto("bridge", r),
+        CommandResult::Modeling(ModelingResult::ClearUvs(r)) => return definition_result_dto("clear-uvs", r),
+        CommandResult::Modeling(ModelingResult::Mirror(r)) => return definition_result_dto("mirror", r),
+        CommandResult::Modeling(ModelingResult::Weld(r)) => return definition_result_dto("weld", r),
+        CommandResult::Modeling(ModelingResult::AddBezierTube(r)) => {
             out.kind = "add-bezier-tube".to_owned();
             out.definition = Some(r.definition);
             out.preview = Some(summary_dto(r.preview));
             out.samples = Some(r.samples);
         }
-        CommandResult::MarkSeams(r) => {
+        CommandResult::Modeling(ModelingResult::MarkSeams(r)) => {
             out.kind = "mark-seams".to_owned();
             out.definition = Some(r.definition);
             out.seams = Some(r.seams);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::Unwrap(r) => {
+        CommandResult::Modeling(ModelingResult::Unwrap(r)) => {
             out.kind = "unwrap".to_owned();
             out.definition = Some(r.definition);
             out.islands = Some(r.islands);
@@ -2045,153 +2045,153 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             out.resolution = Some(r.resolution);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::SetUvs(r) => {
+        CommandResult::Modeling(ModelingResult::SetUvs(r)) => {
             out.kind = "set-uvs".to_owned();
             out.definition = Some(r.definition);
             out.corners = Some(r.corners);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::SetWeights(r) => {
+        CommandResult::Modeling(ModelingResult::SetWeights(r)) => {
             out.kind = "set-weights".to_owned();
             out.definition = Some(r.definition);
             out.weighted = Some(r.weighted);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::ClearWeights(r) => {
+        CommandResult::Modeling(ModelingResult::ClearWeights(r)) => {
             out.kind = "clear-weights".to_owned();
             out.definition = Some(r.definition);
             out.weighted = Some(r.weighted);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::PaintWeights(r) => {
+        CommandResult::Modeling(ModelingResult::PaintWeights(r)) => {
             out.kind = "paint-weights".to_owned();
             out.definition = Some(r.definition);
             out.painted = Some(r.painted);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::MorphAdd(r) => {
+        CommandResult::Modeling(ModelingResult::MorphAdd(r)) => {
             out.kind = "morph-add".to_owned();
             out.definition = Some(r.definition);
             out.index = Some(r.index);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::MorphWeight(r) => {
+        CommandResult::Modeling(ModelingResult::MorphWeight(r)) => {
             out.kind = "morph-weight".to_owned();
             out.definition = Some(r.definition);
             out.weight = Some(r.weight);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::MorphRemove(r) => {
+        CommandResult::Modeling(ModelingResult::MorphRemove(r)) => {
             out.kind = "morph-remove".to_owned();
             out.definition = Some(r.definition);
             out.name = Some(r.name);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::ModifierAdd(r) => {
+        CommandResult::Modeling(ModelingResult::ModifierAdd(r)) => {
             out.kind = "modifier-add".to_owned();
             out.definition = Some(r.definition);
             out.index = Some(r.index);
             out.modifiers = Some(r.modifiers);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::ModifierRemove(r) => {
+        CommandResult::Modeling(ModelingResult::ModifierRemove(r)) => {
             out.kind = "modifier-remove".to_owned();
             out.definition = Some(r.definition);
             out.removed_name = Some(r.removed);
             out.modifiers = Some(r.modifiers);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::ModifierUpdate(r) => {
+        CommandResult::Modeling(ModelingResult::ModifierUpdate(r)) => {
             out.kind = "modifier-update".to_owned();
             out.definition = Some(r.definition);
             out.index = Some(r.index);
             out.modifiers = Some(r.modifiers);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::ModifierReorder(r) => {
+        CommandResult::Modeling(ModelingResult::ModifierReorder(r)) => {
             out.kind = "modifier-reorder".to_owned();
             out.definition = Some(r.definition);
             out.from = Some(r.from);
             out.to = Some(r.to);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::ModifierApply(r) => {
+        CommandResult::Modeling(ModelingResult::ModifierApply(r)) => {
             out.kind = "modifier-apply".to_owned();
             out.definition = Some(r.definition);
             out.modifiers = Some(r.modifiers);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::Place(r) => {
+        CommandResult::Modeling(ModelingResult::Place(r)) => {
             out.kind = "place".to_owned();
             out.object = Some(r.object);
             out.world_bounds = r.world_bounds.map(bounds_dto);
         }
-        CommandResult::TransformObject(r) => {
+        CommandResult::Modeling(ModelingResult::TransformObject(r)) => {
             out.kind = "transform-object".to_owned();
             out.object = Some(r.object);
             out.world_bounds = r.world_bounds.map(bounds_dto);
         }
-        CommandResult::ShowObject(r) => {
+        CommandResult::Modeling(ModelingResult::ShowObject(r)) => {
             out.kind = "show-object".to_owned();
             out.object = Some(r.object);
             out.visible = Some(r.visible);
         }
-        CommandResult::Extrude(r) => {
+        CommandResult::Modeling(ModelingResult::Extrude(r)) => {
             out.kind = "extrude".to_owned();
             out.definition = Some(r.definition);
             out.face = Some(Nullable(Some(r.face)));
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::Inset(r) => {
+        CommandResult::Modeling(ModelingResult::Inset(r)) => {
             out.kind = "inset".to_owned();
             out.definition = Some(r.definition);
             out.face = Some(Nullable(Some(r.face)));
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::AddMaterial(r) => {
+        CommandResult::Modeling(ModelingResult::AddMaterial(r)) => {
             out.kind = "add-material".to_owned();
             out.slot = Some(r.slot);
             out.name = Some(r.name);
             out.color = Some(r.color);
         }
-        CommandResult::MaterialUpdate(r) => {
+        CommandResult::Modeling(ModelingResult::MaterialUpdate(r)) => {
             out.kind = "material-update".to_owned();
             out.slot = Some(r.slot);
             out.name = Some(r.name);
             out.color = Some(r.color);
         }
-        CommandResult::SkeletonSet(r) => {
+        CommandResult::Animation(AnimationResult::SkeletonSet(r)) => {
             out.kind = "skeleton-set".to_owned();
             out.joints = Some(r.joints);
             out.records = Some(r.records.into_iter().map(joint_record_dto).collect());
         }
-        CommandResult::SkeletonClear(r) => {
+        CommandResult::Animation(AnimationResult::SkeletonClear(r)) => {
             out.kind = "skeleton-clear".to_owned();
             out.joints = Some(r.joints);
         }
-        CommandResult::TextureAdd(r) => {
+        CommandResult::Modeling(ModelingResult::TextureAdd(r)) => {
             out.kind = "texture-add".to_owned();
             out.texture = Some(Nullable(Some(r.texture)));
             out.name = Some(r.name);
             out.bytes = Some(r.bytes);
         }
-        CommandResult::TextureAssign(r) => {
+        CommandResult::Modeling(ModelingResult::TextureAssign(r)) => {
             out.kind = "texture-assign".to_owned();
             out.slot = Some(r.slot);
             out.texture = Some(Nullable(r.texture));
             out.usage = Some(open3d::command::texture_usage_name(r.usage).to_owned());
         }
-        CommandResult::ClipAdd(r) => {
+        CommandResult::Animation(AnimationResult::ClipAdd(r)) => {
             out.kind = "clip-add".to_owned();
             out.name = Some(r.name);
             out.clips = Some(r.clips);
         }
-        CommandResult::ClipRemove(r) => {
+        CommandResult::Animation(AnimationResult::ClipRemove(r)) => {
             out.kind = "clip-remove".to_owned();
             out.removed_name = Some(r.removed);
             out.clips = Some(r.clips);
         }
-        CommandResult::ConfigureAudio(r) => {
+        CommandResult::Audio(AudioResult::ConfigureAudio(r)) => {
             out.kind = "configure-audio".to_owned();
             out.numerator = Some(r.numerator);
             out.denominator = Some(r.denominator);
@@ -2199,7 +2199,7 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             out.duration_frames = Some(r.duration_frames);
             out.total_samples = Some(r.total_samples);
         }
-        CommandResult::AudioAssetAdd(r) => {
+        CommandResult::Audio(AudioResult::AudioAssetAdd(r)) => {
             out.kind = "audio-asset-add".to_owned();
             out.id = Some(r.id);
             out.revision = Some(r.revision);
@@ -2209,124 +2209,124 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             out.digest = Some(r.digest);
             out.assets = Some(r.assets);
         }
-        CommandResult::AudioAssetRemove(r) => {
+        CommandResult::Audio(AudioResult::AudioAssetRemove(r)) => {
             out.kind = "audio-asset-remove".to_owned();
             out.removed_name = Some(r.removed);
             out.assets = Some(r.assets);
         }
-        CommandResult::AudioTrackAdd(r) => return audio_track_result_dto("audio-track-add", r),
-        CommandResult::AudioTrackUpdate(r) => return audio_track_result_dto("audio-track-update", r),
-        CommandResult::AudioTrackRemove(r) => {
+        CommandResult::Audio(AudioResult::AudioTrackAdd(r)) => return audio_track_result_dto("audio-track-add", r),
+        CommandResult::Audio(AudioResult::AudioTrackUpdate(r)) => return audio_track_result_dto("audio-track-update", r),
+        CommandResult::Audio(AudioResult::AudioTrackRemove(r)) => {
             out.kind = "audio-track-remove".to_owned();
             out.removed_name = Some(r.removed);
             out.tracks = Some(r.tracks);
         }
-        CommandResult::AudioClipAdd(r) => fill_audio_clip_result(&mut out, "audio-clip-add", r),
-        CommandResult::AudioClipUpdate(r) => fill_audio_clip_result(&mut out, "audio-clip-update", r),
-        CommandResult::AudioClipMove(r) => fill_audio_clip_result(&mut out, "audio-clip-move", r),
-        CommandResult::AudioClipTrim(r) => fill_audio_clip_result(&mut out, "audio-clip-trim", r),
-        CommandResult::AudioClipSplit(r) => {
+        CommandResult::Audio(AudioResult::AudioClipAdd(r)) => fill_audio_clip_result(&mut out, "audio-clip-add", r),
+        CommandResult::Audio(AudioResult::AudioClipUpdate(r)) => fill_audio_clip_result(&mut out, "audio-clip-update", r),
+        CommandResult::Audio(AudioResult::AudioClipMove(r)) => fill_audio_clip_result(&mut out, "audio-clip-move", r),
+        CommandResult::Audio(AudioResult::AudioClipTrim(r)) => fill_audio_clip_result(&mut out, "audio-clip-trim", r),
+        CommandResult::Audio(AudioResult::AudioClipSplit(r)) => {
             out.kind = "audio-clip-split".to_owned();
             out.track = Some(r.track);
             out.left = Some(audio_clip_dto(r.left));
             out.right = Some(audio_clip_dto(r.right));
         }
-        CommandResult::AudioClipRemove(r) => {
+        CommandResult::Audio(AudioResult::AudioClipRemove(r)) => {
             out.kind = "audio-clip-remove".to_owned();
             out.track = Some(r.track);
             out.removed_name = Some(r.removed);
             out.clips = Some(r.clips);
         }
-        CommandResult::AudioInsertFrames(r) => {
+        CommandResult::Audio(AudioResult::AudioInsertFrames(r)) => {
             out.kind = "audio-insert-frames".to_owned();
             out.duration_frames = Some(r.duration_frames);
             out.total_samples = Some(r.total_samples);
             out.moved = Some(r.moved);
             out.locked_clips = Some(r.locked_clips);
         }
-        CommandResult::RecordModel(r) => {
+        CommandResult::Modeling(ModelingResult::RecordModel(r)) => {
             out.kind = "record-model".to_owned();
             out.path = Some(r.path);
             out.models = Some(r.models);
         }
-        CommandResult::ForgetModel(r) => {
+        CommandResult::Modeling(ModelingResult::ForgetModel(r)) => {
             out.kind = "forget-model".to_owned();
             out.path = Some(r.path);
             out.removed_flag = Some(r.removed);
             out.models = Some(r.models);
         }
-        CommandResult::RemoveObject(r) => {
+        CommandResult::Modeling(ModelingResult::RemoveObject(r)) => {
             out.kind = "remove-object".to_owned();
             out.object = Some(r.object);
             out.name = Some(r.name);
         }
-        CommandResult::RemoveDefinition(r) => {
+        CommandResult::Modeling(ModelingResult::RemoveDefinition(r)) => {
             out.kind = "remove-definition".to_owned();
             out.definition = Some(r.definition);
             out.name = Some(r.name);
         }
-        CommandResult::AssignMaterial(r) => {
+        CommandResult::Modeling(ModelingResult::AssignMaterial(r)) => {
             out.kind = "assign-material".to_owned();
             out.definition = Some(r.definition);
             out.face = Some(Nullable(r.face));
             out.faces_list = Some(r.faces);
             out.slot = Some(r.slot);
         }
-        CommandResult::OverrideMaterial(r) => {
+        CommandResult::Modeling(ModelingResult::OverrideMaterial(r)) => {
             out.kind = "override-material".to_owned();
             out.object = Some(r.object);
             out.slot = Some(r.slot);
             out.material = Some(Nullable(r.material));
         }
-        CommandResult::SelectFaces(r) => {
+        CommandResult::Modeling(ModelingResult::SelectFaces(r)) => {
             out.kind = "select-faces".to_owned();
             out.definition = Some(r.definition);
             out.faces_list = Some(r.faces);
         }
-        CommandResult::GroupFaces(r) => {
+        CommandResult::Modeling(ModelingResult::GroupFaces(r)) => {
             out.kind = "group-faces".to_owned();
             out.definition = Some(r.definition);
             out.name = Some(r.name);
             out.faces_list = Some(r.faces);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::UngroupFaces(r) => {
+        CommandResult::Modeling(ModelingResult::UngroupFaces(r)) => {
             out.kind = "ungroup-faces".to_owned();
             out.definition = Some(r.definition);
             out.name = Some(r.name);
             out.removed_flag = Some(r.removed);
         }
-        CommandResult::Bevel(r) => {
+        CommandResult::Modeling(ModelingResult::Bevel(r)) => {
             out.kind = "bevel".to_owned();
             out.definition = Some(r.definition);
             out.edges = Some(r.edges);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::WorldPoint(r) => {
+        CommandResult::Modeling(ModelingResult::WorldPoint(r)) => {
             out.kind = "world-point".to_owned();
             out.object = Some(r.object);
             out.point = Some(r.point);
         }
-        CommandResult::MoveVertices(r) => {
+        CommandResult::Modeling(ModelingResult::MoveVertices(r)) => {
             out.kind = "move-vertices".to_owned();
             out.definition = Some(r.definition);
             out.moved = Some(r.moved);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::SmoothVertices(r) => {
+        CommandResult::Modeling(ModelingResult::SmoothVertices(r)) => {
             out.kind = "smooth-vertices".to_owned();
             out.definition = Some(r.definition);
             out.smoothed = Some(r.smoothed);
             out.iterations = Some(r.iterations);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::DeleteVertices(r) => {
+        CommandResult::Modeling(ModelingResult::DeleteVertices(r)) => {
             out.kind = "delete-vertices".to_owned();
             out.definition = Some(r.definition);
             out.deleted = Some(r.deleted);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::SculptField(r) => {
+        CommandResult::Modeling(ModelingResult::SculptField(r)) => {
             out.kind = "sculpt-field".to_owned();
             out.definition = Some(r.definition);
             out.affected = Some(r.affected);
@@ -2335,21 +2335,21 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             );
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::MorphFieldAdd(r) => {
+        CommandResult::Modeling(ModelingResult::MorphFieldAdd(r)) => {
             out.kind = "morph-field-add".to_owned();
             out.definition = Some(r.definition);
             out.index = Some(r.index);
             out.offsets = Some(r.offsets);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::MorphRotateAdd(r) => {
+        CommandResult::Modeling(ModelingResult::MorphRotateAdd(r)) => {
             out.kind = "morph-rotate-add".to_owned();
             out.definition = Some(r.definition);
             out.index = Some(r.index);
             out.offsets = Some(r.offsets);
             out.preview = Some(summary_dto(r.preview));
         }
-        CommandResult::AutoWeights(r) => {
+        CommandResult::Modeling(ModelingResult::AutoWeights(r)) => {
             out.kind = "auto-weights".to_owned();
             out.definition = Some(r.definition);
             out.bound = Some(r.bound);

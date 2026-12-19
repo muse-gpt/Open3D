@@ -6,14 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Open3D base library: authoring protocol, document operations and rig evaluation"
+description = "Open3D base types: frozen authoring contract, rigid-frame batches and shared summary records"
 
 [dependencies]
 geometry = { workspace = true }
-media-audio = { workspace = true }
-media-mesh = { workspace = true }
-media-motion = { workspace = true }
-media-skeletal-animation = { workspace = true }
 media-types = { workspace = true }
-media-viewport = { workspace = true }
-serde_json = { workspace = true }

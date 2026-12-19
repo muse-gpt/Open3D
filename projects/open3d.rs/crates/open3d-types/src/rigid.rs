@@ -4,10 +4,9 @@
 //! whole batch as native arrays of points, directions and frames, never as
 //! JSON text. Host spellings stay in the export projections.
 
-use geometry::{Quat, Vec3};
+use geometry::{Affine3, Mat3, Quat, Vec3};
 use media_types::Error;
 
-pub use crate::doc::RigidFrame;
 
 /// One batch transform: a frame and the points and directions to move.
 #[derive(Debug, Clone)]
@@ -102,6 +101,86 @@ pub fn compose(request: &ComposeRequest) -> Result<ComposeResult, Error> {
     Ok(ComposeResult { frames })
 }
 
+/// A rigid frame: millimetres and an `[x, y, z, w]` unit quaternion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigidFrame {
+    /// Translation in millimetres.
+    pub translation: Vec3,
+    /// Rotation as an `[x, y, z, w]` quaternion.
+    pub rotation: [f32; 4],
+}
+
+impl RigidFrame {
+    pub(crate) fn quat(self) -> Quat {
+        Quat { w: self.rotation[3], x: self.rotation[0], y: self.rotation[1], z: self.rotation[2] }
+    }
+
+    pub(crate) fn from_quat(translation: Vec3, quat: Quat) -> Self {
+        Self { translation, rotation: [quat.x, quat.y, quat.z, quat.w] }
+    }
+
+    pub(crate) fn finite(self) -> Result<Self, Error> {
+        if self.translation.iter().all(|value| value.is_finite()) && self.rotation.iter().all(|value| value.is_finite()) {
+            Ok(self)
+        }
+        else {
+            Err(Error::invalid_input("a rigid frame member is not a finite number"))
+        }
+    }
+}
+
+/// A local transform: translation, pivot, rotation and scale.
+///
+/// The pivot form is the one the authoring contract states:
+/// `T(translation) · T(pivot) · R · S · T(−pivot)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trs {
+    /// Translation in millimetres.
+    pub translation: Vec3,
+    /// Rotation as an `[x, y, z, w]` quaternion.
+    pub rotation: [f32; 4],
+    /// Positive scale on each axis.
+    pub scale: Vec3,
+    /// Pivot in millimetres.
+    pub pivot: Vec3,
+}
+
+impl Default for Trs {
+    fn default() -> Self {
+        Self { translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], pivot: [0.0; 3] }
+    }
+}
+
+impl Trs {
+    /// The transform as a column-major affine matrix, refusing non-finite or
+    /// non-positive members: `T(translation) · T(pivot) · R · S · T(−pivot)`.
+    pub fn affine(&self) -> Result<Affine3, Error> {
+        let finite = self.translation.iter().all(|value| value.is_finite())
+            && self.rotation.iter().all(|value| value.is_finite())
+            && self.scale.iter().all(|value| value.is_finite())
+            && self.pivot.iter().all(|value| value.is_finite());
+        if !finite {
+            return Err(Error::invalid_input("a transform member is not a finite number"));
+        }
+        if self.scale.iter().any(|value| *value <= 1e-6) {
+            return Err(Error::invalid_input("scale must be positive on every axis, mirroring is not a transform"));
+        }
+        let [x, y, z, w] = self.rotation;
+        let length = (x * x + y * y + z * z + w * w).sqrt();
+        if !(length > 1e-6) {
+            return Err(Error::invalid_input("rotation quaternion is zero"));
+        }
+        let rotation = Quat { w: w / length, x: x / length, y: y / length, z: z / length };
+        let scale = Mat3 {
+            x: [self.scale[0], 0.0, 0.0],
+            y: [0.0, self.scale[1], 0.0],
+            z: [0.0, 0.0, self.scale[2]],
+        };
+        let inner = Affine3 { m: rotation.to_mat3().then(&scale), t: [0.0; 3] };
+        let pivoted = Affine3::around_pivot(self.pivot, &inner);
+        Ok(Affine3::translate(self.translation).then(&pivoted))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,5 +224,73 @@ mod tests {
         assert!(error.message.contains("non-zero"), "{error}");
         let error = rotation_from_axis_angle([0.0, 0.0, 1.0], f32::NAN).unwrap_err();
         assert!(error.message.contains("degrees"), "{error}");
+    }
+
+    #[test]
+    fn a_transform_reads_as_translation_pivot_rotation_scale() {
+        // Turn 90 degrees about +X around the pivot, then move 10 mm up.
+        let trs = Trs {
+            translation: [0.0, 10.0, 0.0],
+            rotation: [0.707_106_77, 0.0, 0.0, 0.707_106_77],
+            scale: [1.0, 1.0, 1.0],
+            pivot: [0.0, 0.0, 50.0],
+        };
+        let world = trs.affine().expect("affine").apply_point([0.0, 0.0, 0.0]);
+        // The pivot keeps (0, 0, 50) still, so the origin, 50 mm below it on -Z,
+        // swings to 50 mm above it on +Y, and the translation adds another 10.
+        assert!((world[1] - 60.0).abs() < 1e-3, "{world:?}");
+        assert!((world[2] - 50.0).abs() < 1e-3, "{world:?}");
+    }
+
+    #[test]
+    fn a_mirroring_scale_is_refused_rather_than_flipping_winding() {
+        let trs = Trs { scale: [-1.0, 1.0, 1.0], ..Trs::default() };
+        let error = trs.affine().expect_err("negative scale");
+        assert!(error.message.contains("mirroring"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_rigid_batch_rotates_points_and_only_turns_directions() {
+        let frame = RigidFrame {
+            translation: [10.0, 20.0, 30.0],
+            rotation: [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2],
+        };
+        let answer = transform(&TransformRequest {
+            frame,
+            points: vec![[1.0, 0.0, 0.0]],
+            vectors: vec![[1.0, 0.0, 0.0]],
+        })
+        .expect("a batch");
+        let point = answer.points[0];
+        assert!((point[0] - 10.0).abs() < 1e-4, "{point:?}");
+        assert!((point[1] - 21.0).abs() < 1e-4, "{point:?}");
+        assert!((point[2] - 30.0).abs() < 1e-4, "{point:?}");
+        let vector = answer.vectors[0];
+        assert!(vector[0].abs() < 1e-4, "a direction ignores translation");
+        assert!((vector[1] - 1.0).abs() < 1e-4);
+        let zero = transform(&TransformRequest {
+            frame: RigidFrame { translation: [0.0; 3], rotation: [0.0; 4] },
+            points: vec![[0.0; 3]],
+            vectors: Vec::new(),
+        });
+        assert!(zero.is_ok(), "a zero quaternion normalises away instead of failing");
+    }
+
+    #[test]
+    fn composing_a_batch_applies_the_outer_frame_last() {
+        let outer = RigidFrame {
+            translation: [100.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2],
+        };
+        let inner = RigidFrame { translation: [10.0, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0] };
+        let answer = compose(&ComposeRequest { outer, inners: vec![inner] }).expect("composed");
+        let frame = answer.frames[0];
+        assert!((frame.translation[0] - 100.0).abs() < 1e-4, "{:?}", frame.translation);
+        assert!((frame.translation[1] - 10.0).abs() < 1e-4, "{:?}", frame.translation);
+        assert!(
+            (frame.rotation[3] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4,
+            "the outer turn survives: {:?}",
+            frame.rotation
+        );
     }
 }

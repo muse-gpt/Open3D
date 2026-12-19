@@ -1,39 +1,42 @@
 //! Open3D facade.
 //!
-//! Export surfaces and consumers depend on this crate, never on the base
-//! library directly. Each module is a pure re-export, so the public paths stay
-//! stable when the implementation moves inside `open3d-types`.
+//! Export surfaces and consumers depend on this crate, never on the domain
+//! crates directly. Each module is a pure re-export over the six domain
+//! crates, so the public paths stay stable while the implementation moves.
 
 #![deny(missing_docs)]
 
-pub use open3d_types as types;
+pub mod batch;
+pub mod session;
 
-/// Domain failure type shared by every core operation.
-pub use open3d_types::Error;
+pub use session::{Project, SessionApplyResult, SessionStep};
 
 pub mod audio {
     //! Timeline audio tracks, assets, mixing, export and waveforms.
-    pub use open3d_types::audio::*;
+    pub use open3d_audio::*;
 }
 
 pub mod change {
     //! Document change set types and canonical reason names.
-    pub use open3d_types::change::*;
+    pub use open3d_document::change::*;
 }
 
 pub mod check {
     //! Health check report types and anchors.
-    pub use open3d_types::check::*;
+    pub use open3d_modeling::check::*;
 }
 
 pub mod clip {
     //! Clip declarations and the shared loop and ease vocabulary.
-    pub use open3d_types::clip::*;
+    pub use open3d_animation::clip::*;
 }
 
 pub mod command {
     //! Typed authoring commands and their helper records.
-    pub use open3d_types::command::*;
+    pub use crate::batch::{Command, CommandResult};
+    pub use open3d_animation::command::*;
+    pub use open3d_audio::command::*;
+    pub use open3d_modeling::command::*;
 }
 
 pub mod contract {
@@ -42,13 +45,28 @@ pub mod contract {
 }
 
 pub mod doc {
-    //! Document authoring: batches, revisions, summaries, exports and picks.
-    pub use open3d_types::doc::*;
+    //! Document authoring: batches, revisions, summaries, exports and evaluations.
+    pub use crate::batch::{apply_commands, ApplyResult};
+    pub use open3d_animation::doc::{
+        check_document, check_typed, evaluate_document, evaluate_typed, CheckOptions, EvaluatedJoint, EvaluatedMorph, EvaluatedObject,
+        EvaluationResult, EvaluateOptions, RenderClip, RenderPose,
+    };
+    pub use open3d_document::doc::{diff_typed, new_document, stamp_typed};
+    pub use open3d_document::{DocumentSession, Snapshot};
+    pub use open3d_exchange::{
+        import_asset, AssetFormat, export_glb_document, export_glb_typed, GlbExport, GlbOptions, ImportedAsset,
+    };
+    pub use open3d_modeling::doc::{
+        diagnose_document, diagnose_typed, export_obj_document, export_obj_typed, summary_document, summary_typed, vertices_document,
+        vertices_typed, DiagnosedEdge, DiagnoseOptions, DiagnoseResult, DocumentCounts, DocumentSummaryResult, ExportObjRequest,
+        MeshDiagnosis, MeshSummary, MaterialOverrideSummary, ObjectSummary, VerticesResult,
+    };
+    pub use open3d_types::{Bounds, MaterialSummary, RigidFrame, Trs, VertexRecord};
 }
 
 pub mod review {
     //! Typed render and pick interface with raw pass bytes.
-    pub use open3d_types::review::*;
+    pub use open3d_viewport::*;
 }
 
 pub mod rigid {
@@ -58,5 +76,15 @@ pub mod rigid {
 
 pub mod skeletal_animation {
     //! Skeletons, skinning, inverse kinematics and clip sampling.
-    pub use open3d_types::skeletal_animation::*;
+    pub use open3d_animation::skeletal::*;
 }
+
+pub use open3d_animation as animation;
+pub use open3d_document as document;
+pub use open3d_exchange as exchange;
+pub use open3d_modeling as modeling;
+pub use open3d_types as types;
+pub use open3d_viewport as viewport;
+
+/// Domain failure type shared by every core operation.
+pub use open3d_types::Error;

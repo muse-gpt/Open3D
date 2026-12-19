@@ -1,0 +1,20 @@
+[package]
+name = "open3d-modeling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Open3D modelling: mesh, material, texture and instance commands with summaries and diagnostics"
+
+[dependencies]
+open3d-types = { path = "../open3d-types" }
+open3d-document = { path = "../open3d-document" }
+geometry = { workspace = true }
+media-mesh = { workspace = true }
+media-skeletal-animation = { workspace = true }
+media-types = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

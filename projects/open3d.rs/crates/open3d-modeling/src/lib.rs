@@ -1,0 +1,11 @@
+//! Open3D modelling domain.
+//!
+//! Mesh, material, texture and instance authoring commands run against the
+//! caller's document copy; summaries, diagnostics and the static OBJ export
+//! read the same document. The crate never commits a transaction on its own.
+
+#![deny(missing_docs)]
+
+pub mod check;
+pub mod command;
+pub mod doc;
