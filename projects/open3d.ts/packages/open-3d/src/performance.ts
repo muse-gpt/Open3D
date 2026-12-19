@@ -16,6 +16,14 @@ interface FaceTarget {
 const FACE_TARGETS: readonly FaceTarget[] = Object.freeze([
     Object.freeze({ channel: 'blink.left', part: 'eyelid.L', morph: 'blink' }),
     Object.freeze({ channel: 'blink.right', part: 'eyelid.R', morph: 'blink' }),
+    Object.freeze({ channel: 'gaze.x', part: 'iris.L', morph: 'gaze-x' }),
+    Object.freeze({ channel: 'gaze.x', part: 'iris.R', morph: 'gaze-x' }),
+    Object.freeze({ channel: 'gaze.x', part: 'pupil.L', morph: 'gaze-x' }),
+    Object.freeze({ channel: 'gaze.x', part: 'pupil.R', morph: 'gaze-x' }),
+    Object.freeze({ channel: 'gaze.y', part: 'iris.L', morph: 'gaze-y' }),
+    Object.freeze({ channel: 'gaze.y', part: 'iris.R', morph: 'gaze-y' }),
+    Object.freeze({ channel: 'gaze.y', part: 'pupil.L', morph: 'gaze-y' }),
+    Object.freeze({ channel: 'gaze.y', part: 'pupil.R', morph: 'gaze-y' }),
     Object.freeze({ channel: 'mouth.open', part: 'face', morph: 'mouth-open' }),
     Object.freeze({ channel: 'mouth.smile', part: 'face', morph: 'smile' }),
 ]);

@@ -479,6 +479,31 @@ export default defineModel({
             axis: [1, 0, 0],
             degrees: 68,
         });
+        // Gaze morphs turn the coloured iris and pupil patches around each eye
+        // centre; signed weights drive both directions from one stable name.
+        for (const [definition, side] of [
+            [irisLId, 1],
+            [irisRId, -1],
+            [pupilLId, 1],
+            [pupilRId, -1],
+        ] as const) {
+            commands.push({
+                kind: 'morph-rotate-add',
+                definition,
+                name: 'gaze-x',
+                pivot: eyeCentre(side),
+                axis: [0, 1, 0],
+                degrees: 22,
+            });
+            commands.push({
+                kind: 'morph-rotate-add',
+                definition,
+                name: 'gaze-y',
+                pivot: eyeCentre(side),
+                axis: [-1, 0, 0],
+                degrees: 18,
+            });
+        }
         m.edit(commands);
         // Monochrome clay passes keep readable eye structure through two darker
         // gray slots: iris and ink for pupils, lashes and brows.
