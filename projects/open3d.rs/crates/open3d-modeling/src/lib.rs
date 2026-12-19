@@ -9,5 +9,6 @@
 pub mod check;
 pub mod command;
 pub mod doc;
+pub mod garment;
 pub mod model;
 pub mod wardrobe;

@@ -74,6 +74,11 @@ pub mod expression {
     pub use open3d_animation::expression::*;
 }
 
+pub mod garment {
+    //! Shared garment fitting over semantic body regions and measurements.
+    pub use open3d_modeling::garment::*;
+}
+
 pub mod wardrobe {
     //! Wardrobe capability rules, layered envelopes and atomic outfit changes.
     pub use open3d_modeling::wardrobe::*;
