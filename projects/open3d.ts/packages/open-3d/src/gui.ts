@@ -16,8 +16,8 @@ import { AnimeEyePresetBright, AnimeEyePresetCalm, applyFaceLocalPreset, applyFa
 import type { FaceControlValues, FaceLocalPreset } from './face.js';
 import { applyFacePerformance } from './performance.js';
 import type { ExpressionResolveRequest } from './native.js';
-import { fitGarment } from './garment.js';
-import type { GarmentFitRequest } from './garment.js';
+import { fitGarment, refitGarment } from './garment.js';
+import type { GarmentFitRequest, GarmentRefitRequest } from './garment.js';
 import { applyOutfit, evaluateOutfit } from './wardrobe.js';
 import type { WardrobeApplyRequest, WardrobeCommit, WardrobeEvaluateRequest, WardrobeOutfit } from './wardrobe.js';
 import { applyLocalChain, resolveLocalChains } from './local_chain.js';
@@ -706,6 +706,22 @@ export class WorkbenchSession {
                 let fitted;
                 try {
                     fitted = fitGarment(payload as GarmentFitRequest);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return { sessionId: this.sessionId, revision: this.project.revision, fitted };
+            }
+            case 'garment.refit': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const payload = request.garment;
+                if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+                    throw new Error('invalid_input: garment.refit needs a `garment` request object');
+                }
+                let fitted;
+                try {
+                    fitted = refitGarment(payload as GarmentRefitRequest);
                 }
                 catch (error) {
                     throw inputError(error);
