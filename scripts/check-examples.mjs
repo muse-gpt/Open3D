@@ -21,13 +21,24 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const examplesRoot = join(root, 'projects/open3d.ts/examples');
 const sdk = join(root, 'projects/open3d.ts/packages/open-3d');
 
-const EXAMPLES = [
+const REGRESSION = [
     { directory: '01-hinge', name: '01-hinge', saved: 'hinge.json', objects: 3 },
     { directory: '02-elbow', name: '02-elbow', saved: 'elbow.json', objects: 2 },
     { directory: '03-expression', name: '03-expression', saved: 'expression.json', objects: 6 },
     { directory: '04-wing-tail', name: '04-wing-tail', saved: 'wing-tail.json', objects: 17 },
     { directory: '05-character', name: '05-character', saved: 'character-blockout.json', objects: 53 },
     { directory: '08-anime-studio', name: '08-anime-studio', saved: 'anime-studio.json', objects: 50 },
+];
+
+const EXAMPLES = [
+    { directory: '01-hinge', name: '01-hinge', saved: 'hinge.json' },
+    { directory: '02-elbow', name: '02-elbow', saved: 'elbow.json' },
+    { directory: '03-expression', name: '03-expression', saved: 'expression.json' },
+    { directory: '04-wing-tail', name: '04-wing-tail', saved: 'wing-tail.json' },
+    { directory: '05-character', name: '05-character', saved: 'character-blockout.json' },
+    { directory: '06-head-study', name: '06-head-study', saved: 'head-study.json' },
+    { directory: '07-wing-study', name: '07-wing-study', saved: 'wing-study.json' },
+    { directory: '08-anime-studio', name: '08-anime-studio', saved: 'anime-studio.json' },
 ];
 
 function run(command, args, cwd) {
@@ -48,7 +59,7 @@ function run(command, args, cwd) {
 function typecheck() {
     const tsc = join(sdk, 'node_modules/typescript/bin/tsc');
     const types = join(sdk, 'node_modules/@types');
-    const entries = EXAMPLES.map((example) => join(examplesRoot, example.directory, 'index.ts'));
+    const entries = [...EXAMPLES.map(e=>join(examplesRoot,e.directory,'index.ts')), ...REGRESSION.map(e=>join(examplesRoot,e.directory,'regression.ts'))];
     if (!existsSync(join(sdk, 'dist/index.d.ts'))) {
         throw new Error('missing dist/index.d.ts, run `pnpm run build` first');
     }
@@ -118,13 +129,15 @@ typecheck();
 console.log(`strict typecheck passed for ${EXAMPLES.length} examples`);
 
 const { Project } = await import(pathToFileURL(join(sdk, 'dist/index.js')).href);
-const outputs = mkdtempSync(join(tmpdir(), 'open3d-examples-'));
+const outputs = process.env.OPEN3D_SHOWCASE || mkdtempSync(join(tmpdir(), 'open3d-examples-'));
 let passed = 0;
 try {
-    for (const example of EXAMPLES) {
+    for (const example of [...EXAMPLES, ...REGRESSION]) {
+        const regression = REGRESSION.includes(example);
+        if (regression && process.env.OPEN3D_SHOWCASE) continue;
         const directory = join(examplesRoot, example.directory);
-        const outDir = join(outputs, example.name);
-        run(process.execPath, ['--experimental-strip-types', 'index.ts', outDir], directory);
+        const outDir = join(outputs, regression ? 'regressions' : 'gallery', example.name);
+        run(process.execPath, ['--experimental-strip-types', regression ? 'regression.ts' : 'index.ts', outDir], directory);
         const { report, saved, renders } = verify(example, outDir);
         // The saved project must reopen in a separate Project and agree with the
         // recorded revision and object count.
@@ -133,17 +146,28 @@ try {
         assert.equal(project.revision, expectedRevision, `${example.name}: saved project reopens at the recorded revision`);
         const summary = project.current().summary();
         const reopenedRevision = project.revision;
-        assert.equal(summary.counts.objects, example.objects, `${example.name}: saved project keeps its ${example.objects} placements`);
+        if (!regression) {
+            assert.equal(summary.counts.objects, report.objects);
+            assert.ok(summary.counts.joints >= 2 && summary.counts.clips >= 1);
+            const glb = readFileSync(join(outDir,example.saved.replace('.json','.glb')));
+            const parsed = JSON.parse(glb.subarray(20,20+glb.readUInt32LE(12)).toString('utf8'));
+            assert.equal(parsed.animations.length, summary.counts.clips);
+            assert.equal(parsed.skins.length, report.objects);
+            const [rest,pose] = ['front-material.png','action-material.png'].map(file=>report.renders.find(r=>r.file===file));
+            assert.deepEqual(rest.camera,pose.camera);
+            assert.ok(!readFileSync(join(outDir,rest.file)).equals(readFileSync(join(outDir,pose.file))), example.name+' must visibly change pose');
+        }
+        else assert.equal(summary.counts.objects, example.objects, `${example.name}: saved project keeps its ${example.objects} placements`);
         assert.ok(summary.counts.visibleObjects > 0, `${example.name}: saved project has visible placements`);
         project.close();
-        passed += 1;
+        if (!regression) passed += 1;
         console.log(`example ${example.name}: ${renders} renders, revision ${reopenedRevision}, ${summary.counts.objects} placements`);
     }
     assert.equal(passed, EXAMPLES.length, 'every example ran, none skipped');
     console.log(`examples gate passed: ${passed}/${EXAMPLES.length}`);
 }
 finally {
-    if (process.env.OPEN3D_EXAMPLES_KEEP || !outputs.startsWith(tmpdir()) || !outputs.includes('open3d-examples-')) {
+    if (process.env.OPEN3D_SHOWCASE || process.env.OPEN3D_EXAMPLES_KEEP || !outputs.startsWith(tmpdir()) || !outputs.includes('open3d-examples-')) {
         console.log(`kept ${outputs}`);
     }
     else {

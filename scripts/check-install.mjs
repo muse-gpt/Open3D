@@ -267,10 +267,19 @@ try {
         const character = join(workspace, 'character');
         mkdirSync(character, { recursive: true });
         const example = join(root, 'projects/open3d.ts/examples/05-character');
+        copyFileSync(join(example, 'regression.ts'), join(character, 'regression.ts'));
         copyFileSync(join(example, 'index.ts'), join(character, 'index.ts'));
+        copyFileSync(join(example, 'moontide.model.ts'), join(character, 'moontide.model.ts'));
+        const showcase = spawnSync(process.execPath, ['--experimental-strip-types', 'index.ts', join(workspace,'moontide')], {
+            cwd: character, encoding: 'utf8', env: environment, shell: false,
+        });
+        if (showcase.status !== 0) throw new Error(showcase.stderr);
+        const model = readFileSync(join(workspace, 'moontide', 'character-blockout.glb'));
+        const scene = JSON.parse(model.subarray(20,20+model.readUInt32LE(12)).toString('utf8'));
+        if (!(scene.skins.length > 100 && scene.animations.length === 2)) throw new Error('Missing Moontide rig or clips');
         copyFileSync(join(example, 'character-blockout.model.ts'), join(character, 'character-blockout.model.ts'));
         const outDir = join(workspace, 'character-out');
-        const built = spawnSync(process.execPath, ['--experimental-strip-types', 'index.ts', outDir], {
+        const built = spawnSync(process.execPath, ['--experimental-strip-types', 'regression.ts', outDir], {
             cwd: character,
             encoding: 'utf8',
             env: environment,
