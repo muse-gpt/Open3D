@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { ModelDocument } from './document.js';
 import { AnimeEyePresetBright, AnimeEyePresetCalm, applyFaceLocalPreset, applyFaceParams } from './face.js';
 import type { FaceControlValues, FaceLocalPreset } from './face.js';
+import { applyFacePerformance } from './performance.js';
+import type { ExpressionResolveRequest } from './native.js';
 import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass, Trs as ModelPortOffset } from './document.js';
 import { lookupModelDefinition, registeredModelDefinitions } from './model.js';
 import type { ModelInstanceRef, ModelParamSpec } from './model.js';
@@ -601,6 +603,7 @@ export class WorkbenchSession {
             'model.detach',
             'face.apply',
             'face.preset',
+            'performance.apply',
             'preset.apply',
             'preset.save',
             'model.liveEnd',
@@ -1004,6 +1007,43 @@ export class WorkbenchSession {
                     throw inputError(error);
                 }
                 return this.modelAnswer(instance, before, 'face-preset');
+            }
+            case 'performance.apply': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const path = request.path;
+                if (typeof path !== 'string' || path.trim() === '') throw new Error('invalid_input: performance.apply needs a `path`');
+                const performance = request.performance;
+                if (!performance || typeof performance !== 'object' || Array.isArray(performance)) {
+                    throw new Error('invalid_input: performance.apply needs a `performance` object');
+                }
+                const before = this.project.current();
+                let result;
+                try {
+                    result = applyFacePerformance(this.project, path, performance as ExpressionResolveRequest);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                const after = this.project.current();
+                return {
+                    sessionId: this.sessionId,
+                    revision: this.project.revision,
+                    changed: after.changesSince(before),
+                    results: [
+                        {
+                            kind: 'performance-apply',
+                            path,
+                            channels: result.channels,
+                            applied: result.applied,
+                        },
+                    ],
+                    summary: after.summary(),
+                    details: this.details(),
+                    dirty: this.dirty,
+                    canUndo: this.canUndo,
+                    canRedo: this.canRedo,
+                };
             }
             case 'preset.apply': {
                 this.checkSession(request);

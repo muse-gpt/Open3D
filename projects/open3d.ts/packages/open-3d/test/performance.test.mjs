@@ -13,6 +13,7 @@ import {
     applyFacePerformance,
     defineModel,
     facePerformanceWeights,
+    WorkbenchSession,
 } from '../dist/index.js';
 
 const calibration = {
@@ -90,4 +91,31 @@ test('a face without the requested morph refuses the performance whole and names
         /missing expression capability.*blink\.left/,
     );
     assert.equal(project.revision, revision, 'a refused performance changes nothing');
+});
+
+test('the workbench protocol applies one resolved performance step', () => {
+    const project = Project.create();
+    project.placeModel(AnimeSoftHead, { key: 'head', params: { withHair: 0 } });
+    const session = new WorkbenchSession(project, { sessionId: 'performance-session' });
+    const answer = session.handle({
+        id: 1,
+        sessionId: 'performance-session',
+        type: 'performance.apply',
+        baseRevision: project.revision,
+        path: 'head',
+        performance: {
+            manual: [{ channel: 'mouth.smile', value: 0.5 }],
+            auto: [{ channel: 'blink.left', value: 0.8 }],
+            emotions: [{ policies: [{ channel: 'blink.left', policy: 'attenuate', weight: 0.25 }], contribution: [] }],
+            calibration,
+        },
+    });
+    assert.equal(answer.ok, true, answer.error?.message);
+    assert.equal(answer.data.results[0].kind, 'performance-apply');
+    const weights = facePerformanceWeights(project, 'head');
+    assert.ok(Math.abs(weights['eyelid.L.blink'] - 0.6) < 1e-5);
+    assert.ok(Math.abs(weights['face.smile'] - 0.5) < 1e-5);
+    assert.equal(answer.data.canUndo, true);
+    project.undo();
+    assert.ok(Math.abs((facePerformanceWeights(project, 'head')['face.smile'] ?? 0)) < 1e-5, 'one undo removes the performance step');
 });
