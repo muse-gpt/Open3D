@@ -626,6 +626,7 @@ dependencies = [
  "media-skeletal-animation",
  "media-types",
  "open3d-document",
+ "open3d-modeling",
  "open3d-types",
 ]
 

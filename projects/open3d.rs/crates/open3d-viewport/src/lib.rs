@@ -208,6 +208,8 @@ pub fn camera(
 
 /// Renders one resident revision through one camera and returns the pass bytes.
 pub fn render_document(document: &media_mesh::MeshDocument, request: &RenderRequest) -> Result<RenderResult, Error> {
+    let resolved = open3d_modeling::model::resolve_models(document)?;
+    let document = &resolved;
     let subject = subject_document(document, request.pose.as_ref(), request.clip.as_ref())?;
     let review = media_viewport::review(&subject, &request.camera, request.width, request.height, &request.options)?;
     let mut passes = Vec::new();
@@ -227,6 +229,8 @@ pub fn render_typed(document: &str, request: &RenderRequest) -> Result<RenderRes
 
 /// Picks the frontmost surface at one pixel of a resident revision.
 pub fn pick_document(document: &media_mesh::MeshDocument, request: &PickRequest) -> Result<PickResult, Error> {
+    let resolved = open3d_modeling::model::resolve_models(document)?;
+    let document = &resolved;
     if request.width == 0 || request.height == 0 || request.x >= request.width || request.y >= request.height {
         return Err(Error::invalid_input(format!(
             "pick: pixel ({}, {}) is outside a {}x{} frame",

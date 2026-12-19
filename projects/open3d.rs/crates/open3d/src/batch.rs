@@ -79,6 +79,7 @@ pub fn apply_commands(document: &str, commands: &[Command], base: Option<u32>) -
         let result = execute(&mut document, command).map_err(|error| error.with_context("command", index.to_string()))?;
         results.push(result);
     }
+    open3d_modeling::model::validate_models(&document)?;
     document.validate()?;
     let changes = document.changes_since(&before);
     let revision = document.revision;

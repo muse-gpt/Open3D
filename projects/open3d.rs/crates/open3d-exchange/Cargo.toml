@@ -11,11 +11,11 @@ description = "Open3D exchange: asset import and OBJ/GLB export orchestration wi
 [dependencies]
 open3d-types = { path = "../open3d-types" }
 open3d-document = { path = "../open3d-document" }
+open3d-modeling = { path = "../open3d-modeling" }
 open3d-animation = { path = "../open3d-animation" }
 geometry = { workspace = true }
 media-mesh = { workspace = true }
 media-types = { workspace = true }
 
 [dev-dependencies]
-open3d-modeling = { path = "../open3d-modeling" }
 serde_json = { workspace = true }

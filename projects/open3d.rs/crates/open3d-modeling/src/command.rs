@@ -633,6 +633,75 @@ pub enum ModelingCommand {
         /// Vertices the turn moves; absent moves all live vertices.
         mask: Option<FieldMask>,
     },
+    /// Attaches one model instance to a named host port with a rigid offset.
+    AttachModel {
+        /// Attached child instance path.
+        child: String,
+        /// Host instance path.
+        host: String,
+        /// Host port name.
+        port: String,
+        /// Required capability; defaults to the port's declared capability.
+        capability: Option<String>,
+        /// Required interface version; defaults to the port's declared version.
+        version: Option<u32>,
+        /// Rigid offset relative to the port.
+        offset: Trs,
+    },
+    /// Detaches one model instance while keeping its definitions.
+    DetachModel {
+        /// Attached child instance path.
+        path: String,
+    },
+    /// Replaces one model instance's root placement.
+    SetModelRoot {
+        /// Model instance path.
+        path: String,
+        /// New root transform relative to world space.
+        transform: Trs,
+    },
+    /// Declares one port's capability and interface version.
+    SetModelPort {
+        /// Model instance path.
+        path: String,
+        /// Port name.
+        port: String,
+        /// Capability the port provides.
+        capability: String,
+        /// Interface version of the capability.
+        version: u32,
+    },
+}
+
+/// A model instance was attached to a host port.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttachModelResult {
+    /// Attached child path.
+    pub child: String,
+    /// Host instance path.
+    pub host: String,
+    /// Host port name.
+    pub port: String,
+    /// Capability the relation was bound to.
+    pub capability: String,
+    /// Interface version the relation was bound to.
+    pub version: u32,
+}
+
+/// A model instance was detached from its host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetachModelResult {
+    /// Detached instance path.
+    pub path: String,
+    /// Whether the instance had an attachment to remove.
+    pub detached: bool,
+}
+
+/// A model instance root placement or port contract was updated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelPathResult {
+    /// Model instance path.
+    pub path: String,
 }
 
 /// One definition was created or edited; carries its preview.
@@ -1198,6 +1267,14 @@ pub enum ModelingResult {
     MorphRotateAdd(MorphBakeResult),
     /// Automatic skin weights were bound.
     AutoWeights(AutoWeightsResult),
+    /// A model instance was attached to a host port.
+    AttachModel(AttachModelResult),
+    /// A model instance was detached from its host.
+    DetachModel(DetachModelResult),
+    /// A model instance root placement was replaced.
+    SetModelRoot(ModelPathResult),
+    /// A model instance port capability was declared.
+    SetModelPort(ModelPathResult),
 }
 
 /// Canonical name of one texture map usage.

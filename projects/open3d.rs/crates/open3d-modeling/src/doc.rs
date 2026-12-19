@@ -12,7 +12,7 @@ use media_types::Error;
 use open3d_document::decode_document;
 use open3d_types::{Bounds, MaterialSummary, VertexRecord};
 
-use crate::command::{AssignMaterialResult, AutoWeightsResult, BevelResult, BezierTubeResult, DeletedVerticesResult, DefinitionResult, FaceEditResult, ForgetModelResult, GroupFacesResult, MaterialResult, ModelingCommand, ModelingResult, ModifierAddResult, ModifierApplyResult, ModifierRemoveResult, ModifierReorderResult, ModifierUpdateResult, MorphAddResult, MorphBakeResult, MorphRemoveResult, MorphWeightResult, MovedVerticesResult, OverrideMaterialResult, PaintedWeightsResult, PlacementResult, RecordModelResult, RemoveDefinitionResult, RemoveObjectResult, SculptFieldResult, SeamResult, SelectionResult, ShapeFieldLayer, ShowObjectResult, SmoothedVerticesResult, TextureAddResult, TextureAssignResult, UngroupFacesResult, UnwrapResult, UvWriteResult, WeightedResult, WorldPointResult};
+use crate::command::{AssignMaterialResult, AttachModelResult, AutoWeightsResult, BevelResult, BezierTubeResult, DeletedVerticesResult, DefinitionResult, DetachModelResult, FaceEditResult, ForgetModelResult, GroupFacesResult, MaterialResult, ModelPathResult, ModelingCommand, ModelingResult, ModifierAddResult, ModifierApplyResult, ModifierRemoveResult, ModifierReorderResult, ModifierUpdateResult, MorphAddResult, MorphBakeResult, MorphRemoveResult, MorphWeightResult, MovedVerticesResult, OverrideMaterialResult, PaintedWeightsResult, PlacementResult, RecordModelResult, RemoveDefinitionResult, RemoveObjectResult, SculptFieldResult, SeamResult, SelectionResult, ShapeFieldLayer, ShowObjectResult, SmoothedVerticesResult, TextureAddResult, TextureAssignResult, UngroupFacesResult, UnwrapResult, UvWriteResult, WeightedResult, WorldPointResult};
 
 /// Plain differences below this many millimetres count as "the same spot".
 const DEFAULT_TOLERANCE: f32 = 0.01;
@@ -123,6 +123,8 @@ fn bounds_of(aabb: geometry::Aabb3) -> Bounds {
 }
 /// Ids, names, counts and world bounds of a resident document.
 pub fn summary_document(document: &MeshDocument) -> Result<DocumentSummaryResult, Error> {
+    let resolved = crate::model::resolve_models(document)?;
+    let document = &resolved;
     let counts = document.summary();
     let mut objects = Vec::with_capacity(document.objects().len());
     for object in document.objects() {
@@ -344,6 +346,8 @@ pub struct ExportObjRequest {
 
 /// Static OBJ text of one definition, or of every visible placement merged, from a resident document.
 pub fn export_obj_document(document: &MeshDocument, request: &ExportObjRequest) -> Result<String, Error> {
+    let resolved = crate::model::resolve_models(document)?;
+    let document = &resolved;
     let materials = document.materials().iter().map(|slot| slot.name.clone()).collect::<Vec<_>>();
     let options = ObjOptions { name: request.name.clone(), materials, precision: request.precision };
     let mesh = match request.definition {
@@ -726,6 +730,36 @@ pub fn run_modeling(document: &mut MeshDocument, command: &ModelingCommand) -> R
         ModelingCommand::ForgetModel { path } => {
             let removed = document.remove_model(path);
             Ok(ModelingResult::ForgetModel(ForgetModelResult { path: path.clone(), removed, models: document.models().len() }))
+        }
+        ModelingCommand::AttachModel { child, host, port, capability, version, offset } => {
+            let attached = crate::model::attach_model(
+                document,
+                child,
+                host,
+                port,
+                capability.as_deref(),
+                *version,
+                *offset,
+            )?;
+            Ok(ModelingResult::AttachModel(AttachModelResult {
+                child: attached.child,
+                host: attached.host,
+                port: attached.port,
+                capability: attached.capability,
+                version: attached.version,
+            }))
+        }
+        ModelingCommand::DetachModel { path } => {
+            crate::model::detach_model(document, path)?;
+            Ok(ModelingResult::DetachModel(DetachModelResult { path: path.clone(), detached: true }))
+        }
+        ModelingCommand::SetModelRoot { path, transform } => {
+            crate::model::set_model_root(document, path, *transform)?;
+            Ok(ModelingResult::SetModelRoot(ModelPathResult { path: path.clone() }))
+        }
+        ModelingCommand::SetModelPort { path, port, capability, version } => {
+            crate::model::set_model_port(document, path, port, capability, *version)?;
+            Ok(ModelingResult::SetModelPort(ModelPathResult { path: path.clone() }))
         }
         ModelingCommand::RemoveObject { object } => {
             let removed = document.remove_object(ObjectId(*object))?;

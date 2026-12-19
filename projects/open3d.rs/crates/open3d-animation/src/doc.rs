@@ -151,6 +151,8 @@ pub struct EvaluationResult {
 
 /// Evaluates a resident document at one instant and answers the complete native state.
 pub fn evaluate_document(document: &MeshDocument, options: &EvaluateOptions) -> Result<EvaluationResult, Error> {
+    let resolved = open3d_modeling::model::resolve_models(document)?;
+    let document = &resolved;
     let fps = options.fps.unwrap_or_else(default_fps);
     if !(fps.is_finite() && fps > 0.0) {
         return Err(Error::invalid_input(format!("evaluate: {fps} frames per second is not a rate")));
@@ -302,6 +304,8 @@ pub struct CheckOptions {
 
 /// Checks a resident document at rest and at one evaluated instant, answering a report.
 pub fn check_document(document: &MeshDocument, options: &CheckOptions) -> Result<media_mesh::CheckReport, Error> {
+    let resolved = open3d_modeling::model::resolve_models(document)?;
+    let document = &resolved;
     let state = match (&options.pose, &options.clip) {
         (Some(_), Some(_)) => return Err(Error::invalid_input("check takes a pose or a clip, not both")),
         (Some(pose), None) => {
