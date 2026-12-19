@@ -113,6 +113,15 @@ test('atomic outfit changes publish once, refuse locked replacements and roll ba
     assert.equal(range.rangeMin, 100);
     assert.equal(range.rangeMax, 110);
     assert.ok(range.actualMm > 110);
+
+    assert.throws(
+        () => evaluateOutfit({ outfit: outfit(['shirt'], { variants: [{ name: 'shirt', value: 'ghost.variant' }] }), catalog }),
+        /ghost\.variant/,
+    );
+    assert.throws(
+        () => evaluateOutfit({ outfit: outfit(['shirt'], { variants: [{ name: 'shirt', value: 'coat.open-back' }] }), catalog }),
+        /does not belong/,
+    );
 });
 
 test('the workbench protocol evaluates and applies wardrobe rules without project edits', () => {

@@ -281,15 +281,30 @@ fn resolve_active(outfit: &Outfit, catalog: &Catalog) -> Vec<String> {
 /// # Errors
 /// An outfit naming a garment missing from the catalog is refused.
 pub fn evaluate_outfit(outfit: &Outfit, catalog: &Catalog) -> Result<OutfitReport, Error> {
-    let active = resolve_active(outfit, catalog);
-    let mut diagnostics = Vec::new();
-    let mut status = WearStatus::Verified;
-
     for id in &outfit.worn {
         if !catalog.garments.contains_key(id) {
             return Err(Error::invalid_input(format!("garment `{id}` is not in the catalog")));
         }
     }
+    for (base, variant) in &outfit.variants {
+        let Some(garment) = catalog.garments.get(variant) else {
+            return Err(Error::invalid_input(format!(
+                "garment variant `{variant}` for `{base}` is not in the catalog"
+            ))
+            .with_context("garment", variant.clone())
+            .with_context("base", base.clone()));
+        };
+        if garment.variant_of.as_deref() != Some(base.as_str()) {
+            return Err(Error::invalid_input(format!(
+                "garment variant `{variant}` does not belong to base garment `{base}`"
+            ))
+            .with_context("garment", variant.clone())
+            .with_context("base", base.clone()));
+        }
+    }
+    let active = resolve_active(outfit, catalog);
+    let mut diagnostics = Vec::new();
+    let mut status = WearStatus::Verified;
 
     // Capability requirements see the body plus every other active garment.
     for id in &active {

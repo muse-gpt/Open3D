@@ -231,6 +231,21 @@ fn missing_sources_and_reverting_to_the_original_set_are_explicit() {
     let error = evaluate_outfit(&missing, &catalog).expect_err("missing garment source is refused");
     assert!(error.to_string().contains("ghost"), "{error}");
 
+    let bad_variant = Outfit {
+        worn: ["coat.sealed".into()].into_iter().collect(),
+        variants: BTreeMap::from([("coat.sealed".into(), "ghost.variant".into())]),
+        ..Outfit::default()
+    };
+    let error = evaluate_outfit(&bad_variant, &catalog).expect_err("missing variant source is refused");
+    assert!(error.to_string().contains("ghost.variant"), "{error}");
+    let mismatched = Outfit {
+        worn: ["shirt".into()].into_iter().collect(),
+        variants: BTreeMap::from([("shirt".into(), "coat.open-back".into())]),
+        ..Outfit::default()
+    };
+    let error = evaluate_outfit(&mismatched, &catalog).expect_err("wrong base variant is refused");
+    assert!(error.to_string().contains("does not belong"), "{error}");
+
     let applied = apply_outfit(&original, &catalog, |outfit| {
         outfit.variants.insert("coat.sealed".into(), "coat.open-back".into());
     })
