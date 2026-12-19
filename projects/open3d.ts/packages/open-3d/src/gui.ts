@@ -436,7 +436,7 @@ export class WorkbenchSession {
             canRedo: this.canRedo,
             ...(instance === undefined
                 ? {}
-                : { model: { path: instance.path, key: instance.key, definitionKey: instance.definitionKey, params: instance.params } }),
+                : { model: { path: instance.path, key: instance.key, definitionKey: instance.definitionKey, params: instance.params, calibration: instance.calibration } }),
         };
     }
 
@@ -541,6 +541,7 @@ export class WorkbenchSession {
                     key: instance.key,
                     definitionKey: instance.definitionKey,
                     params: instance.params,
+                    calibration: instance.calibration,
                     ports: instance.ports,
                     objects: instance.objects,
                     definitions: instance.definitions,
@@ -1089,6 +1090,7 @@ export class WorkbenchSession {
                 if (typeof path !== 'string' || path.trim() === '') throw new Error('invalid_input: model.reconfigure needs a `path`');
                 const params = readParams(request.params, false) ?? {};
                 const preserve = request.preserve === undefined ? true : Boolean(request.preserve);
+                const mode = request.mode === 'asset' ? 'asset' : 'character';
                 if (request.live === true) {
                     if (!this.liveModel || this.liveModel.path !== path) {
                         if (this.liveModel) this.endLiveModel();
@@ -1099,7 +1101,7 @@ export class WorkbenchSession {
                 const before = this.project.current();
                 let instance: ModelInstanceRef;
                 try {
-                    instance = this.project.model.reconfigure(path, { params, preserve });
+                    instance = this.project.model.reconfigure(path, { params, preserve, mode });
                 }
                 catch (error) {
                     throw inputError(error);
@@ -1135,10 +1137,11 @@ export class WorkbenchSession {
                 }
                 const params = readParams(request.params, true);
                 const preserve = request.preserve === undefined ? true : Boolean(request.preserve);
+                const mode = request.mode === 'asset' ? 'asset' : 'character';
                 const before = this.project.current();
                 let instance: ModelInstanceRef;
                 try {
-                    instance = this.project.model.replace(path, definition, { ...(params === undefined ? {} : { params }), preserve });
+                    instance = this.project.model.replace(path, definition, { ...(params === undefined ? {} : { params }), preserve, mode });
                 }
                 catch (error) {
                     throw inputError(error);

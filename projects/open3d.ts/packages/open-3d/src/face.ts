@@ -264,10 +264,11 @@ function isolateIrisSlot(project: Project, path: string, binding: IrisBinding, c
 
 /** Applies calibrated face parameters to one placed head as one undoable rebuild. */
 export function applyFaceParams(project: Project, path: string, values: FaceControlValues): ModelInstanceRef {
-    const current = project.inspectModel(path)?.params ?? {};
-    // Validate the patch and the current identity together in the Rust domain
-    // layer so saved f32 values and new inputs use one closed interval rule.
-    validateFaceControlEdit(current as FaceControlValues, values);
+    const current = project.inspectModel(path);
+    if (!current) throw new RangeError(`model instance \`${path}\` does not exist`);
+    // Validate the complete merged identity in the Rust domain layer so saved
+    // f32 values and new inputs use one closed interval and joint-zone rule.
+    validateFaceControls({ ...current.params, ...values } as FaceControlValues);
     const entries = Object.entries(values).filter((entry): entry is [string, number | string] => entry[1] !== undefined);
     const params = Object.fromEntries(entries);
     // Iris colour is an appearance control: update its material slot and stored
@@ -282,10 +283,10 @@ export function applyFaceParams(project: Project, path: string, values: FaceCont
             else {
                 project.edit([{ kind: 'material-update', slot: binding.slot, color }]);
             }
-            return updateModelParams(project, path, { irisColor: color });
+            return updateModelParams(project, path, { irisColor: color }, 'calibrated');
         });
     }
-    return project.model.reconfigure(path, { params, preserve: true });
+    return project.model.reconfigure(path, { params, preserve: true, mode: 'character' });
 }
 
 /** Applies one vetted local preset to one placed head without changing other identities. */

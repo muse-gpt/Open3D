@@ -1194,7 +1194,7 @@ fn model_record_into_core(record: ModelRecordDto) -> Result<open3d::command::Mod
         if entry.name.trim().is_empty() {
             return Err(failure(Error::invalid_input("model record parameter needs a name")));
         }
-        if entry.name.starts_with("$o3d/") {
+        if entry.name.starts_with("$o3d/") && entry.name != "$o3d/calibration" {
             continue;
         }
         let value = match (entry.number, entry.color) {
@@ -1258,7 +1258,7 @@ fn model_record_dto(record: open3d::command::ModelInstanceRecord) -> ModelRecord
     let params = record
         .params
         .iter()
-        .filter(|(name, _)| !name.starts_with("$o3d/"))
+        .filter(|(name, _)| !name.starts_with("$o3d/") || name.as_str() == "$o3d/calibration")
         .map(|(name, value)| match value {
             open3d::command::ModelParamValue::Number(number) => ModelParamDto { name: name.clone(), number: Some(*number), color: None },
             open3d::command::ModelParamValue::Text(color) => ModelParamDto { name: name.clone(), number: None, color: Some(color.clone()) },
