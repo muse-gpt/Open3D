@@ -134,12 +134,63 @@ test('a GLB export lists baked modifiers, dropped shape keys and hidden placemen
     assert.deepEqual(plain.current().exportGlbReport().losses, [], 'a plain scene reports no losses');
 });
 
+test('an external GLB image resolves by URI and a missing resource names its path', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 4, 3, 2]);
+    const source = Project.create();
+    source.edit([
+        { kind: 'add-mesh', name: 'quad', positions: [[-10, -10, 0], [10, -10, 0], [10, 10, 0], [-10, 10, 0]], faces: [[0, 1, 2, 3]] },
+        { kind: 'place', name: 'quad', definition: 0 },
+        {
+            kind: 'set-uvs',
+            definition: 0,
+            samples: [
+                { face: 0, corner: 0, uv: [0, 0] },
+                { face: 0, corner: 1, uv: [1, 0] },
+                { face: 0, corner: 2, uv: [1, 1] },
+                { face: 0, corner: 3, uv: [0, 1] },
+            ],
+        },
+        { kind: 'texture-add', name: 'checker', data: png.toString('base64') },
+        { kind: 'texture-assign', slot: 0, texture: 0 },
+    ]);
+    const embedded = Buffer.from(source.current().exportGlb());
+    const jsonLength = embedded.readUInt32LE(12);
+    const json = JSON.parse(embedded.subarray(20, 20 + jsonLength).toString('utf8'));
+    const binaryStart = 20 + jsonLength;
+    const binaryLength = embedded.readUInt32LE(binaryStart);
+    const binary = embedded.subarray(binaryStart + 8, binaryStart + 8 + binaryLength);
+    json.images = [{ uri: 'textures/checker.png', name: 'checker' }];
+    const jsonBytes = Buffer.from(JSON.stringify(json), 'utf8');
+    const jsonPad = (4 - (jsonBytes.length % 4)) % 4;
+    const jsonChunk = Buffer.concat([jsonBytes, Buffer.alloc(jsonPad, 0x20)]);
+    const binaryPad = (4 - (binary.length % 4)) % 4;
+    const binaryChunk = Buffer.concat([binary, Buffer.alloc(binaryPad, 0)]);
+    const total = 12 + 8 + jsonChunk.length + (binaryChunk.length ? 8 + binaryChunk.length : 0);
+    const external = Buffer.alloc(total);
+    external.writeUInt32LE(0x46546c67, 0);
+    external.writeUInt32LE(2, 4);
+    external.writeUInt32LE(total, 8);
+    external.writeUInt32LE(jsonChunk.length, 12);
+    external.writeUInt32LE(0x4e4f534a, 16);
+    jsonChunk.copy(external, 20);
+    if (binaryChunk.length) {
+        external.writeUInt32LE(binaryChunk.length, 20 + jsonChunk.length);
+        external.writeUInt32LE(0x004e4942, 24 + jsonChunk.length);
+        binaryChunk.copy(external, 28 + jsonChunk.length);
+    }
+
+    await assert.rejects(
+        () => importAsset({ format: 'glb', source: external }),
+        /textures\/checker\.png/,
+        'a missing external resource is refused with its exact URI',
+    );
+    const { project, report } = await importAsset({ format: 'glb', source: external, resources: { 'textures/checker.png': png } });
+    assert.equal(report.textures, 1, 'the supplied external image becomes a document texture');
+    assert.equal(project.current().summary().counts.textures, 1);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'dae', source: new Uint8Array() }), /invalid_input/);
-    await assert.rejects(
-        () => importAsset({ format: 'obj', source: new TextEncoder().encode(obj), resources: { 'lid.mtl': new Uint8Array([1]) } }),
-        /resources/,
-    );
     const controller = new AbortController();
     controller.abort();
     await assert.rejects(() => importAsset({ format: 'obj', source: new TextEncoder().encode(obj), signal: controller.signal }), /cancelled/);

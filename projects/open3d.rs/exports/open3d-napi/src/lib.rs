@@ -2815,6 +2815,13 @@ struct ImportReportDto {
     warnings: Vec<String>,
 }
 
+/// One external resource referenced by a glTF `uri`.
+#[object(deny_unknown_fields)]
+struct ImportResourceDto {
+    path: String,
+    bytes: Bytes,
+}
+
 /// Answer of one asset import: canonical document text and its report.
 #[object]
 struct ImportAssetAnswer {
@@ -2822,11 +2829,17 @@ struct ImportAssetAnswer {
     report: ImportReportDto,
 }
 
-/// Imports an OBJ text or GLB binary as a fresh document.
+/// Imports an OBJ text or GLB binary as a fresh document with optional external resources.
 #[function(js_name = "docImportAsset")]
-fn doc_import_asset(format: String, bytes: Bytes) -> Result<ImportAssetAnswer> {
+fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportResourceDto>>) -> Result<ImportAssetAnswer> {
     let format = doc::AssetFormat::parse(&format).map_err(native_error)?;
-    let imported = doc::import_asset(format, &bytes.0).map_err(native_error)?;
+    let mut resolved = std::collections::BTreeMap::new();
+    for entry in resources.unwrap_or_default() {
+        if resolved.insert(entry.path.clone(), entry.bytes.0).is_some() {
+            return Err(native_error(Error::invalid_input(format!("duplicate import resource `{}`", entry.path))));
+        }
+    }
+    let imported = doc::import_asset_with_resources(format, &bytes.0, &resolved).map_err(native_error)?;
     Ok(ImportAssetAnswer {
         document: imported.document,
         report: ImportReportDto {

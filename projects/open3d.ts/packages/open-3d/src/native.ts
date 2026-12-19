@@ -708,8 +708,12 @@ export interface NativeBinding {
     };
     /** Builds a unit quaternion from an axis and a turn in degrees. */
     rotationFromAxisAngle(axis: readonly [number, number, number], degrees: number): [number, number, number, number];
-    /** Imports an OBJ text or GLB binary as a fresh document plus its report. */
-    docImportAsset(format: string, bytes: Uint8Array): { document: string; report: NativeImportReport };
+    /** Imports an OBJ text or GLB binary as a fresh document plus its report, resolving optional external resources by URI. */
+    docImportAsset(
+        format: string,
+        bytes: Uint8Array,
+        resources?: ReadonlyArray<{ readonly path: string; readonly bytes: Uint8Array }>,
+    ): { document: string; report: NativeImportReport };
     /** Reads the timeline audio state; `state` is null before any timeline exists. */
     audioState(document: string): { state: NativeAudioState | null };
     /** Mixes a project frame window into interleaved stereo samples. */

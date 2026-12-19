@@ -18,7 +18,7 @@ export interface ImportAssetRequest {
     readonly format: ImportFormat;
     /** File bytes. An `ArrayBuffer` is read without copying. */
     readonly source: ArrayBuffer | Uint8Array;
-    /** External companion files; a non-empty map is refused until a reader consumes it. */
+    /** External companion files keyed by the exact glTF `uri` they satisfy. */
     readonly resources?: Record<string, Uint8Array>;
     /** Aborts before the work starts; an already-aborted signal is refused as `cancelled`. */
     readonly signal?: AbortSignal;
@@ -53,11 +53,12 @@ export async function importAsset(request: ImportAssetRequest): Promise<Imported
     if (format !== 'obj' && format !== 'glb') {
         throw new Error(`invalid_input: import format \`${request.format}\` is not \`obj\` or \`glb\``);
     }
-    if (request.resources && Object.keys(request.resources).length > 0) {
-        throw new Error('invalid_input: external resources are not supported; pass a self-contained GLB or OBJ');
-    }
     const bytes = request.source instanceof Uint8Array ? request.source : new Uint8Array(request.source);
-    const answer = native.docImportAsset(format, bytes);
+    const resources = Object.entries(request.resources ?? {}).map(([path, data]) => ({
+        path,
+        bytes: data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer),
+    }));
+    const answer = native.docImportAsset(format, bytes, resources);
     return {
         project: Project.open(answer.document),
         report: {
