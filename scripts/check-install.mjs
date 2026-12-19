@@ -34,6 +34,9 @@ assert.throws(() => workbenchContentDir('Z:/missing-open3d-ui'), /gui_missing/, 
 const build = native.build();
 assert.equal(typeof build.sourceRev, 'string', 'the addon answers its source revision');
 assert.equal(build.profile === 'release' || build.profile === 'debug', true, 'the addon names its profile');
+for (const name of ['openWindow', 'pumpWindowEvents', 'postWindowMessage', 'postWindowBinary', 'closeWindow', 'isWindowOpen']) {
+    assert.equal(typeof native[name], 'function', \`the single addon exports \${name}\`);
+}
 
 const project = Project.create();
 const { revision } = project.edit([
