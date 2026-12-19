@@ -444,6 +444,15 @@ struct GarmentFitRequestDto {
     pattern: GarmentPatternDto,
 }
 
+/// One refit request carrying the previously fitted garment.
+#[object(deny_unknown_fields)]
+struct GarmentRefitRequestDto {
+    family: GarmentFamilyDto,
+    body: GarmentBodyDto,
+    pattern: GarmentPatternDto,
+    previous: GarmentFittedDto,
+}
+
 /// One derived fitted anchor.
 #[object]
 struct GarmentFittedAnchorDto {
@@ -1731,14 +1740,8 @@ fn garment_pattern_into_core(dto: GarmentPatternDto) -> std::result::Result<open
     })
 }
 
-/// Fits one shared garment pattern to one body through its family interface.
-#[function(js_name = "garmentFit")]
-fn garment_fit(request: GarmentFitRequestDto) -> Result<GarmentFittedDto> {
-    let family = garment_family_into_core(request.family).map_err(native_error)?;
-    let body = garment_body_into_core(request.body).map_err(native_error)?;
-    let pattern = garment_pattern_into_core(request.pattern).map_err(native_error)?;
-    let fitted = open3d::garment::fit_garment(&family, &body, &pattern).map_err(native_error)?;
-    Ok(GarmentFittedDto {
+fn garment_fitted_dto(fitted: open3d::garment::FittedGarment) -> GarmentFittedDto {
+    GarmentFittedDto {
         pattern: fitted.pattern,
         pattern_revision: fitted.pattern_revision,
         topology: fitted.topology,
@@ -1765,7 +1768,57 @@ fn garment_fit(request: GarmentFitRequestDto) -> Result<GarmentFittedDto> {
                 outer_mm: region.outer_mm,
             })
             .collect(),
-    })
+    }
+}
+
+fn garment_fitted_into_core(dto: GarmentFittedDto) -> open3d::garment::FittedGarment {
+    open3d::garment::FittedGarment {
+        pattern: dto.pattern,
+        pattern_revision: dto.pattern_revision,
+        topology: dto.topology,
+        body_revision: dto.body_revision,
+        anchors: dto
+            .anchors
+            .into_iter()
+            .map(|anchor| open3d::garment::FittedAnchor {
+                name: anchor.name,
+                point: anchor.point,
+                axes: [anchor.axes_x, anchor.axes_y, anchor.axes_z],
+                region: anchor.region,
+            })
+            .collect(),
+        regions: dto
+            .regions
+            .into_iter()
+            .map(|region| open3d::garment::FittedRegion {
+                region: region.region,
+                order: region.order,
+                inner_mm: region.inner_mm,
+                outer_mm: region.outer_mm,
+            })
+            .collect(),
+    }
+}
+
+/// Fits one shared garment pattern to one body through its family interface.
+#[function(js_name = "garmentFit")]
+fn garment_fit(request: GarmentFitRequestDto) -> Result<GarmentFittedDto> {
+    let family = garment_family_into_core(request.family).map_err(native_error)?;
+    let body = garment_body_into_core(request.body).map_err(native_error)?;
+    let pattern = garment_pattern_into_core(request.pattern).map_err(native_error)?;
+    let fitted = open3d::garment::fit_garment(&family, &body, &pattern).map_err(native_error)?;
+    Ok(garment_fitted_dto(fitted))
+}
+
+/// Re-derives one previously fitted garment after its body measurements changed.
+#[function(js_name = "garmentRefit")]
+fn garment_refit(request: GarmentRefitRequestDto) -> Result<GarmentFittedDto> {
+    let family = garment_family_into_core(request.family).map_err(native_error)?;
+    let body = garment_body_into_core(request.body).map_err(native_error)?;
+    let pattern = garment_pattern_into_core(request.pattern).map_err(native_error)?;
+    let previous = garment_fitted_into_core(request.previous);
+    let fitted = open3d::garment::refit_garment(&family, &body, &pattern, &previous).map_err(native_error)?;
+    Ok(garment_fitted_dto(fitted))
 }
 
 fn expression_channel_named(name: &str) -> std::result::Result<open3d::expression::ExpressionChannel, Error> {
@@ -4684,6 +4737,7 @@ register_module![
     doc_model_graph,
     doc_diagnose,
     garment_fit,
+    garment_refit,
     expression_resolve,
     wardrobe_evaluate,
     wardrobe_apply,

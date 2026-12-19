@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Project, WorkbenchSession, fitGarment } from '../dist/index.js';
+import { Project, WorkbenchSession, fitGarment, refitGarment } from '../dist/index.js';
 
 const IDENTITY = {
     axesX: [1, 0, 0],
@@ -81,6 +81,22 @@ test('shoulder measurements refit anchors and joint forbidden zones report the m
     assert.throws(
         () => fitGarment({ family, body: body('topology-a', 1200, 420, 200), pattern }),
         /shoulderWidth/,
+    );
+});
+
+test('wearing then editing and editing then wearing converge on the same derived fit', () => {
+    const before = body('topology-a', 1200, 300, 200);
+    const after = body('topology-a', 1200, 360, 200);
+    const wornThenEdited = fitGarment({ family, body: before, pattern });
+    const refitted = refitGarment({ family, body: after, pattern, previous: wornThenEdited });
+    const editedThenWorn = fitGarment({ family, body: after, pattern });
+    assert.deepEqual(refitted, editedThenWorn, 'both operation orders reach one derived fit');
+    assert.ok(Math.abs(refitted.anchors.find((entry) => entry.name === 'strap.L').point[0] - 60) < 1e-3);
+    assert.equal(refitted.regions[0].innerMm, 104);
+    assert.equal(refitted.regions[0].outerMm, 106);
+    assert.throws(
+        () => refitGarment({ family, body: after, pattern: { ...pattern, revision: '4' }, previous: wornThenEdited }),
+        /revision/,
     );
 });
 
