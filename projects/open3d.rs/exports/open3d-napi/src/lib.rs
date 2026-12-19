@@ -694,6 +694,108 @@ struct WardrobeCommitDto {
     report: WardrobeReportDto,
 }
 
+/// One main skeleton joint of a local chain state.
+#[object(deny_unknown_fields)]
+struct LocalChainMainJointDto {
+    name: String,
+    parent: Option<String>,
+    head: [f32; 3],
+    tail: [f32; 3],
+    up: [f32; 3],
+}
+
+/// One local bone in an attachment chain declaration.
+#[object(deny_unknown_fields)]
+struct LocalChainJointDto {
+    name: String,
+    parent: Option<String>,
+    head: [f32; 3],
+    tail: [f32; 3],
+    up: [f32; 3],
+}
+
+/// One attachment chain declaration.
+#[object(deny_unknown_fields)]
+struct LocalChainDto {
+    owner: String,
+    capability: String,
+    version: u32,
+    parent_joint: String,
+    joints: Vec<LocalChainJointDto>,
+}
+
+/// One key of a local action track.
+#[object(deny_unknown_fields)]
+struct LocalChainKeyDto {
+    frame: u32,
+    degrees: f32,
+}
+
+/// One stored action track on an attachment local joint.
+#[object(deny_unknown_fields)]
+struct LocalChainTrackDto {
+    owner: String,
+    capability: String,
+    version: u32,
+    joint: String,
+    keys: Vec<LocalChainKeyDto>,
+}
+
+/// Serializable local chain state shared by both bindings.
+#[object(deny_unknown_fields)]
+struct LocalChainStateDto {
+    main_joints: Vec<LocalChainMainJointDto>,
+    attached: Vec<LocalChainDto>,
+    tracks: Vec<LocalChainTrackDto>,
+}
+
+/// One operation applied to a local chain state.
+#[object(tag = "kind", deny_unknown_fields)]
+enum LocalChainOperationDto {
+    Attach { chain: LocalChainDto },
+    Detach { owner: String },
+    UpsertTrack { track: LocalChainTrackDto },
+}
+
+/// One local chain state request with an operation.
+#[object(deny_unknown_fields)]
+struct LocalChainApplyRequestDto {
+    state: LocalChainStateDto,
+    operation: LocalChainOperationDto,
+}
+
+/// One state change and its resolved track activation.
+#[object]
+struct LocalChainApplyDto {
+    state: LocalChainStateDto,
+    changed: bool,
+    removed_joints: Vec<String>,
+    active_tracks: Vec<String>,
+    dormant_tracks: Vec<String>,
+}
+
+/// One resolved joint in the local chain skeleton.
+#[object]
+struct LocalChainResolvedJointDto {
+    index: u32,
+    name: String,
+    local_name: String,
+    owner: Option<String>,
+    parent: Option<String>,
+    head: [f32; 3],
+    tail: [f32; 3],
+    up: [f32; 3],
+}
+
+/// Resolved main and local joints with active and dormant tracks.
+#[object]
+struct LocalChainResolvedDto {
+    main_count: u32,
+    joints: Vec<LocalChainResolvedJointDto>,
+    active_tracks: Vec<String>,
+    dormant_tracks: Vec<String>,
+}
+
 /// One authoring command in JavaScript spelling, converted to the typed core enum.
 #[object(tag = "kind", deny_unknown_fields)]
 enum CommandDto {
@@ -1916,6 +2018,171 @@ fn wardrobe_apply(request: WardrobeApplyRequestDto) -> Result<WardrobeCommitDto>
         diagnostics: commit.diagnostics.into_iter().map(wardrobe_diagnostic_dto).collect(),
         outfit: wardrobe_outfit_dto(commit.outfit),
         report: wardrobe_report_dto(commit.report),
+    })
+}
+
+fn local_chain_into_core(chain: LocalChainDto) -> open3d::local_chain::LocalChain {
+    open3d::local_chain::LocalChain {
+        owner: chain.owner,
+        capability: chain.capability,
+        version: chain.version,
+        parent_joint: chain.parent_joint,
+        joints: chain
+            .joints
+            .into_iter()
+            .map(|joint| open3d::local_chain::ChainJoint {
+                name: joint.name,
+                parent: joint.parent,
+                head: joint.head,
+                tail: joint.tail,
+                up: joint.up,
+            })
+            .collect(),
+    }
+}
+
+fn local_chain_dto(chain: &open3d::local_chain::LocalChain) -> LocalChainDto {
+    LocalChainDto {
+        owner: chain.owner.clone(),
+        capability: chain.capability.clone(),
+        version: chain.version,
+        parent_joint: chain.parent_joint.clone(),
+        joints: chain
+            .joints
+            .iter()
+            .map(|joint| LocalChainJointDto {
+                name: joint.name.clone(),
+                parent: joint.parent.clone(),
+                head: joint.head,
+                tail: joint.tail,
+                up: joint.up,
+            })
+            .collect(),
+    }
+}
+
+fn local_chain_track_into_core(track: LocalChainTrackDto) -> open3d::local_chain::LocalActionTrack {
+    open3d::local_chain::LocalActionTrack {
+        owner: track.owner,
+        capability: track.capability,
+        version: track.version,
+        joint: track.joint,
+        keys: track
+            .keys
+            .into_iter()
+            .map(|key| open3d::local_chain::LocalActionKey { frame: key.frame, degrees: key.degrees })
+            .collect(),
+    }
+}
+
+fn local_chain_state_into_core(dto: LocalChainStateDto) -> std::result::Result<open3d::local_chain::LocalChainState, Error> {
+    let main_joints = dto
+        .main_joints
+        .into_iter()
+        .map(|joint| open3d::local_chain::MainJoint {
+            name: joint.name,
+            parent: joint.parent,
+            head: joint.head,
+            tail: joint.tail,
+            up: joint.up,
+        })
+        .collect();
+    let mut state = open3d::local_chain::LocalChainState::new(main_joints)?;
+    for chain in dto.attached {
+        state.attach(local_chain_into_core(chain))?;
+    }
+    for track in dto.tracks {
+        state.upsert_track(local_chain_track_into_core(track))?;
+    }
+    Ok(state)
+}
+
+fn local_chain_state_dto(state: &open3d::local_chain::LocalChainState) -> LocalChainStateDto {
+    LocalChainStateDto {
+        main_joints: state
+            .main_joints()
+            .iter()
+            .map(|joint| LocalChainMainJointDto {
+                name: joint.name.clone(),
+                parent: joint.parent.clone(),
+                head: joint.head,
+                tail: joint.tail,
+                up: joint.up,
+            })
+            .collect(),
+        attached: state.attached().values().map(local_chain_dto).collect(),
+        tracks: state
+            .tracks()
+            .iter()
+            .map(|track| LocalChainTrackDto {
+                owner: track.owner.clone(),
+                capability: track.capability.clone(),
+                version: track.version,
+                joint: track.joint.clone(),
+                keys: track.keys.iter().map(|key| LocalChainKeyDto { frame: key.frame, degrees: key.degrees }).collect(),
+            })
+            .collect(),
+    }
+}
+
+fn local_chain_resolved_dto(resolved: open3d::local_chain::ResolvedLocalSkeleton) -> LocalChainResolvedDto {
+    LocalChainResolvedDto {
+        main_count: resolved.main_count as u32,
+        joints: resolved
+            .joints
+            .into_iter()
+            .map(|joint| LocalChainResolvedJointDto {
+                index: joint.index as u32,
+                name: joint.name,
+                local_name: joint.local_name,
+                owner: joint.owner,
+                parent: joint.parent,
+                head: joint.head,
+                tail: joint.tail,
+                up: joint.up,
+            })
+            .collect(),
+        active_tracks: resolved.active_tracks,
+        dormant_tracks: resolved.dormant_tracks,
+    }
+}
+
+/// Resolves main and attachment local joints and reports active or sleeping tracks.
+#[function(js_name = "localChainResolve")]
+fn local_chain_resolve(state: LocalChainStateDto) -> Result<LocalChainResolvedDto> {
+    let state = local_chain_state_into_core(state).map_err(native_error)?;
+    let resolved = state.resolve().map_err(native_error)?;
+    Ok(local_chain_resolved_dto(resolved))
+}
+
+/// Applies one local chain attach, detach or track write and answers the next state.
+#[function(js_name = "localChainApply")]
+fn local_chain_apply(request: LocalChainApplyRequestDto) -> Result<LocalChainApplyDto> {
+    let mut state = local_chain_state_into_core(request.state).map_err(native_error)?;
+    let changed;
+    let mut removed_joints = Vec::new();
+    match request.operation {
+        LocalChainOperationDto::Attach { chain } => {
+            let report = state.attach(local_chain_into_core(chain)).map_err(native_error)?;
+            changed = report.changed;
+        }
+        LocalChainOperationDto::Detach { owner } => {
+            let report = state.detach(&owner).map_err(native_error)?;
+            changed = report.changed;
+            removed_joints = report.removed_joints;
+        }
+        LocalChainOperationDto::UpsertTrack { track } => {
+            state.upsert_track(local_chain_track_into_core(track)).map_err(native_error)?;
+            changed = true;
+        }
+    }
+    let resolved = state.resolve().map_err(native_error)?;
+    Ok(LocalChainApplyDto {
+        state: local_chain_state_dto(&state),
+        changed,
+        removed_joints,
+        active_tracks: resolved.active_tracks,
+        dormant_tracks: resolved.dormant_tracks,
     })
 }
 
@@ -4420,6 +4687,8 @@ register_module![
     expression_resolve,
     wardrobe_evaluate,
     wardrobe_apply,
+    local_chain_resolve,
+    local_chain_apply,
     transform_rigid,
     rotation_from_axis_angle,
     compose_rigid,

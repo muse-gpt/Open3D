@@ -192,6 +192,8 @@ export type { ExpressionCalibration, ExpressionCalibrationChannel, ExpressionCha
 export { resolveExpressions } from './expression.js';
 export type { WardrobeApplyRequest, WardrobeCapability, WardrobeCatalog, WardrobeChange, WardrobeCommit, WardrobeDiagnostic, WardrobeEntry, WardrobeEvaluateRequest, WardrobeEvidence, WardrobeFit, WardrobeGarment, WardrobeInteraction, WardrobeNumberEntry, WardrobeOutfit, WardrobeReport, WardrobeStatus } from './wardrobe.js';
 export { applyOutfit, evaluateOutfit } from './wardrobe.js';
+export type { LocalChain, LocalChainApplyResult, LocalChainJoint, LocalChainKey, LocalChainMainJoint, LocalChainOperation, LocalChainResolved, LocalChainResolvedJoint, LocalChainState, LocalChainTrack } from './local_chain.js';
+export { LocalChainSession, applyLocalChain, createLocalChainState, resolveLocalChains } from './local_chain.js';
 export type { FaceControlOwner, FaceControlSpec, FaceControlValues, FaceLocalPreset } from './face.js';
 export { ANIME_FACE_CONTROLS, AnimeEyePresetBright, AnimeEyePresetCalm, applyFaceLocalPreset, applyFaceParams, faceControlSpec, validateFaceControls } from './face.js';
 export type { FacePerformanceResult } from './performance.js';
