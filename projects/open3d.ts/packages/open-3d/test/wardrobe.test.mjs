@@ -272,6 +272,7 @@ test('outfit previews confirm, cancel, repeat and reject a stale project revisio
     assert.equal(unchanged.ok, true, unchanged.error?.message);
     assert.equal(unchanged.data.commit.undoSteps, 0, 'an already selected outfit does not create history');
     assert.equal(project.revision, revision + 2, 'an unchanged confirmation keeps the revision');
+    assert.ok(unchanged.data.summary && unchanged.data.details, 'an unchanged confirmation still answers the current scene');
 
     // A project edit between preview and confirm refuses the stale preview whole.
     const stale = ask({ type: 'wardrobe.preview', wardrobe: { target: 'left', catalog, change: emptyChange({ clearVariants: ['coat.sealed'] }) } });
@@ -336,6 +337,13 @@ test('a confirmed outfit commit changes one character, survives undo and cold re
     assert.equal(stored['$o3d/outfit.variant.coat.sealed'], 'coat.open-back');
     assert.equal(stored['$o3d/outfit.status'], 'verified');
     assert.equal(stored['$o3d/outfit.revision.wing'], '1');
+    const leftDetails = confirmed.data.details.models.find((entry) => entry.path === 'left');
+    assert.deepEqual(leftDetails.outfit, {
+        worn: ['coat.sealed', 'wing'],
+        variants: { 'coat.sealed': 'coat.open-back' },
+        locked: [],
+        status: 'verified',
+    }, 'the workbench reads the stored outfit back for the editor');
 
     project.undo();
     assert.equal(project.revision, revision + 2);
@@ -355,6 +363,14 @@ test('a confirmed outfit commit changes one character, survives undo and cold re
     const reopenedSession = new WorkbenchSession(reopened, { sessionId: 'wardrobe-reopen' });
     let reopenId = 0;
     const askReopen = (request) => reopenedSession.handle({ id: ++reopenId, sessionId: 'wardrobe-reopen', ...request });
+    const reopenedInfo = askReopen({ type: 'session.open' });
+    assert.equal(reopenedInfo.ok, true, reopenedInfo.error?.message);
+    assert.deepEqual(reopenedInfo.data.details.models.find((entry) => entry.path === 'left').outfit, {
+        worn: ['coat.sealed', 'wing'],
+        variants: { 'coat.sealed': 'coat.open-back' },
+        locked: [],
+        status: 'verified',
+    }, 'a cold reopen exposes the saved outfit to the editor');
     const back = askReopen({
         type: 'wardrobe.preview',
         baseRevision: reopened.revision,

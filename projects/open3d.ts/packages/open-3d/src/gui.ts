@@ -28,7 +28,7 @@ import type {
 } from './wardrobe.js';
 import { applyLocalChain, resolveLocalChains } from './local_chain.js';
 import type { LocalChainOperation, LocalChainState } from './local_chain.js';
-import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass, Trs as ModelPortOffset } from './document.js';
+import type { CheckRequest, Command, EvaluateRequest, ModelRecord, RenderImage, RenderOptions, RenderPass, Trs as ModelPortOffset } from './document.js';
 import { lookupModelDefinition, registeredModelDefinitions } from './model.js';
 import type { ModelInstanceRef, ModelParamSpec } from './model.js';
 import { native } from './native.js';
@@ -211,6 +211,34 @@ function summarizeOutfitChange(before: WardrobeOutfit, after: WardrobeOutfit): O
         lock: after.locked.filter((id) => !before.locked.includes(id)),
         unlock: before.locked.filter((id) => !after.locked.includes(id)),
     };
+}
+
+/** Stored outfit state of one character, read back from its model record. */
+interface ProjectOutfitState {
+    readonly worn: string[];
+    readonly variants: Record<string, string>;
+    readonly locked: string[];
+    readonly status: string | null;
+}
+
+/** Reads the reserved `$o3d/outfit.*` parameters, or null when none were written yet. */
+function readProjectOutfit(record: ModelRecord | undefined): ProjectOutfitState | null {
+    if (!record) return null;
+    const prefix = '$o3d/outfit.';
+    if (!record.params.some((entry) => entry.name.startsWith(prefix))) return null;
+    const worn: string[] = [];
+    const variants: Record<string, string> = {};
+    const locked: string[] = [];
+    let status: string | null = null;
+    for (const entry of record.params) {
+        if (!entry.name.startsWith(prefix)) continue;
+        const tail = entry.name.slice(prefix.length);
+        if (tail.startsWith('worn.') && typeof entry.number === 'number' && entry.number !== 0) worn.push(tail.slice(5));
+        else if (tail.startsWith('locked.') && typeof entry.number === 'number' && entry.number !== 0) locked.push(tail.slice(7));
+        else if (tail.startsWith('variant.') && typeof entry.color === 'string') variants[tail.slice(8)] = entry.color;
+        else if (tail === 'status' && typeof entry.color === 'string') status = entry.color;
+    }
+    return { worn: worn.sort(), variants, locked: locked.sort(), status };
 }
 
 /** Splits an SDK error message like `invalid_input: ...` into code and text. */
@@ -493,6 +521,7 @@ export class WorkbenchSession {
         host: string | null;
         port: string | null;
         ports: string[];
+        outfit: ProjectOutfitState | null;
     }[] {
         const records = new Map(this.project.current().models().map((record) => [record.path, record]));
         return this.project
@@ -523,6 +552,7 @@ export class WorkbenchSession {
                     host: record?.host ?? null,
                     port: record?.port ?? null,
                     ports: Object.keys(entry.ports),
+                    outfit: readProjectOutfit(record),
                 };
             });
     }
@@ -867,7 +897,19 @@ export class WorkbenchSession {
                 };
                 if (!plan.accepted || !plan.changed) {
                     this.outfitPreview = null;
-                    return { sessionId: this.sessionId, revision: this.project.revision, target: plan.target, commit, changes, visibility: [] };
+                    return {
+                        sessionId: this.sessionId,
+                        revision: this.project.revision,
+                        target: plan.target,
+                        commit,
+                        changes,
+                        visibility: [],
+                        summary: this.project.current().summary(),
+                        details: this.details(),
+                        dirty: this.dirty,
+                        canUndo: this.canUndo,
+                        canRedo: this.canRedo,
+                    };
                 }
                 const record = this.project.current().models().find((entry) => entry.path === plan.target);
                 if (!record) {

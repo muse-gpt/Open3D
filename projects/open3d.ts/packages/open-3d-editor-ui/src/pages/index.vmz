@@ -278,17 +278,22 @@
                             <option value="">选择角色实例</option>
                             <option v-for="model in modelViews" :key="'wardrobe-' + model.path" :value="model.path">{{ model.path }}</option>
                         </select>
+                        <button class="btn" type="button" :disabled="busy || !wardrobeTarget" data-action="wardrobe-refresh" @click="refreshWardrobe">读回当前装束</button>
+                    </div>
+                    <div class="group timeline">
+                        <input class="filter mono" type="text" placeholder="筛选服装目录" :value="wardrobeFilter" data-field="wardrobe-filter" @input="onWardrobeFilter" />
                     </div>
                     <div class="group">
                         <button
                             type="button"
-                            v-for="garment in wardrobeCatalog.garments"
+                            v-for="garment in wardrobeVisibleGarments"
                             :key="garment.id"
                             :class="wardrobeWorn[garment.id] ? 'btn on' : 'btn'"
                             :disabled="busy"
                             :data-garment="garment.id"
                             @click="toggleWardrobeGarment"
                         >{{ garment.id }}</button>
+                        <span class="hint" v-if="!wardrobeVisibleGarments.length">没有匹配的服装</span>
                     </div>
                     <div class="group timeline" v-for="base in wardrobeVariantBases" :key="'variant-' + base.id">
                         <span class="hint">{{ base.id }} 变体</span>
@@ -312,19 +317,22 @@
                     <p class="hint" v-if="wardrobeHint" data-testid="wardrobe-hint">{{ wardrobeHint }}</p>
                     <div v-if="wardrobePreview" class="wardrobe-preview" data-testid="wardrobe-preview">
                         <div class="group timeline">
-                            <span class="row-tag mono" :data-status="wardrobePreview.status">{{ wardrobePreview.status }}</span>
+                            <span class="row-tag mono" :data-status="wardrobePreview.status">{{ wardrobePreview.statusLabel }}</span>
                             <span class="hint">{{ wardrobePreview.accepted ? (wardrobePreview.changed ? "可提交" : "无变化") : "不可提交" }}</span>
                         </div>
+                        <p class="hint" v-if="wardrobePreview.pendingNote" data-testid="wardrobe-pending">{{ wardrobePreview.pendingNote }}</p>
                         <p class="hint mono">穿着：{{ wardrobePreview.wornText }}</p>
                         <p class="hint mono" v-if="wardrobePreview.wearText">加穿：{{ wardrobePreview.wearText }}</p>
                         <p class="hint mono" v-if="wardrobePreview.unwearText">脱下：{{ wardrobePreview.unwearText }}</p>
                         <p class="hint mono" v-if="wardrobePreview.variantText">换变体：{{ wardrobePreview.variantText }}</p>
+                        <p class="hint mono">部件：{{ wardrobePreview.visibilityText }}</p>
+                        <p class="hint mono">区域：{{ wardrobePreview.regionsText }}</p>
                         <button
                             type="button"
                             class="finding mono"
-                            v-for="diagnostic in wardrobePreview.diagnostics"
+                            v-for="diagnostic in wardrobePreview.diagnosticRows"
                             :key="diagnostic.code + '-' + diagnostic.message"
-                        >{{ diagnostic.status }} · {{ diagnostic.code }} · {{ diagnostic.message }}<span v-if="diagnostic.alternatives.length"> 可替代：{{ diagnostic.alternatives.join("、") }}</span><span v-if="diagnostic.lockedBy.length"> 锁定：{{ diagnostic.lockedBy.join("、") }}</span></button>
+                        >{{ diagnostic.statusLabel }} · {{ diagnostic.code }} · {{ diagnostic.message }}<span v-if="diagnostic.alternativesText"> {{ diagnostic.alternativesText }}</span><span v-if="diagnostic.lockedText"> {{ diagnostic.lockedText }}</span><span v-if="diagnostic.rangeText"> {{ diagnostic.rangeText }}</span></button>
                     </div>
                 </div>
 
@@ -1258,6 +1266,10 @@ const WARDROBE_UI_CATALOG = {
     evidence: [],
     interactions: [],
 };
+const WARDROBE_STATUS_LABELS = { verified: "已验证", pending: "待验证", incompatible: "不兼容" };
+function wardrobeStatusLabel(status) {
+    return WARDROBE_STATUS_LABELS[status] || status || "未知";
+}
 const VIEW_DIRECTIONS = {
     "three-quarter": [0.72, 0.38, 0.72],
     front: [0, 0.06, 1],
@@ -1307,6 +1319,7 @@ export default class WorkbenchPage {
     faceViews = [];
     wardrobeCatalog = WARDROBE_UI_CATALOG;
     wardrobeTarget = "";
+    wardrobeFilter = "";
     wardrobeWorn = { "coat.sealed": true };
     wardrobeVariants = {};
     wardrobePreview = null;
@@ -1478,20 +1491,47 @@ export default class WorkbenchPage {
         else if (kind === "face.preset") this.applyMutation(data.data || {}, "已应用面容预设");
         else if (kind === "wardrobe.preview") {
             const preview = (data.data && data.data.preview) || null;
-            this.wardrobePreview = preview
-                ? {
+            if (!preview) {
+                this.wardrobePreview = null;
+                this.wardrobeHint = "没有预览结果";
+            }
+            else {
+                const changes = preview.changes || {};
+                const visibility = Array.isArray(preview.visibility) ? preview.visibility : [];
+                const regions = Array.isArray(preview.regions) ? preview.regions : [];
+                const diagnostics = Array.isArray(preview.diagnostics) ? preview.diagnostics : [];
+                this.wardrobePreview = {
                     ...preview,
-                    wornText: (preview.outfit.worn || []).join("、") || "无",
-                    wearText: (preview.changes.wear || []).join("、"),
-                    unwearText: (preview.changes.unwear || []).join("、"),
-                    variantText: (preview.changes.variants || []).map((entry) => `${entry.name} → ${entry.value}`).join("、"),
-                }
-                : null;
-            this.wardrobeHint = this.wardrobePreview ? `预览：${this.wardrobePreview.status}` : "没有预览结果";
+                    statusLabel: wardrobeStatusLabel(preview.status),
+                    pendingNote: preview.status === "pending" ? "待验证：仅可作为试配保存，确认后不能标为已验证" : "",
+                    wornText: (preview.outfit && preview.outfit.worn ? preview.outfit.worn : []).join("、") || "无",
+                    wearText: (changes.wear || []).join("、"),
+                    unwearText: (changes.unwear || []).join("、"),
+                    variantText: (changes.variants || []).map((entry) => `${entry.name} → ${entry.value}`).join("、"),
+                    visibilityText: visibility.length
+                        ? visibility.map((entry) => `${entry.visible ? "显示" : "隐藏"} #${entry.object}`).join("、")
+                        : (preview.changed ? "无部件变化" : "无变化"),
+                    regionsText: regions.join("、") || "无",
+                    diagnosticRows: diagnostics.map((entry) => ({
+                        ...entry,
+                        statusLabel: wardrobeStatusLabel(entry.status),
+                        alternativesText: entry.alternatives && entry.alternatives.length ? `可替代：${entry.alternatives.join("、")}` : "",
+                        lockedText: entry.lockedBy && entry.lockedBy.length ? `锁定：${entry.lockedBy.join("、")}` : "",
+                        rangeText: entry.rangeMm && typeof entry.actualMm === "number" ? `适配 ${entry.actualMm} mm，要求 ${entry.rangeMm[0]}~${entry.rangeMm[1]} mm` : "",
+                    })),
+                };
+                this.wardrobeHint = `预览：${this.wardrobePreview.statusLabel}`;
+            }
         }
         else if (kind === "wardrobe.confirm") {
+            const commit = data.data && data.data.commit ? data.data.commit : null;
             this.wardrobePreview = null;
-            this.wardrobeHint = "已确认换装，可一次撤销";
+            if (commit && commit.accepted) {
+                this.wardrobeHint = commit.status === "pending" ? "已确认换装（待验证，仅作为试配保存），可一次撤销" : "已确认换装，可一次撤销";
+            }
+            else {
+                this.wardrobeHint = "换装未提交";
+            }
             this.applyMutation(data.data || {}, "已确认换装");
         }
         else if (kind === "wardrobe.cancel") {
@@ -1571,6 +1611,8 @@ export default class WorkbenchPage {
         this._livePending = null;
         this._liveOpen = false;
         this.baselinePreset = null;
+        this.wardrobePreview = null;
+        this.wardrobeHint = "";
         this.clipName = "";
         this.frame = 0;
         this.applySession(data);
@@ -1673,6 +1715,7 @@ export default class WorkbenchPage {
         if (!this.wardrobeTarget || !models.some((model) => model.path === this.wardrobeTarget)) {
             this.wardrobeTarget = models.length ? models[0].path : "";
         }
+        this.syncWardrobeFromTarget();
         if (!this.baselinePreset && models.length) {
             this.baselinePreset = {
                 schema: "open-3d.preset/v0",
@@ -1791,10 +1834,39 @@ export default class WorkbenchPage {
         return this.wardrobeCatalog.garments.filter((garment) => Array.isArray(garment.alternatives) && garment.alternatives.length > 0);
     }
 
+    wardrobeVisibleGarments() {
+        const needle = String(this.wardrobeFilter || "").trim().toLowerCase();
+        return this.wardrobeCatalog.garments.filter((garment) => {
+            if (garment.variantOf) return false;
+            return !needle || String(garment.id).toLowerCase().includes(needle);
+        });
+    }
+
+    onWardrobeFilter(event) {
+        this.wardrobeFilter = String(event && event.target ? event.target.value : "");
+    }
+
+    syncWardrobeFromTarget() {
+        const models = (this.details && this.details.models) || [];
+        const model = models.find((entry) => entry.path === this.wardrobeTarget);
+        if (!model || !model.outfit) return false;
+        const worn = {};
+        for (const id of model.outfit.worn || []) worn[id] = true;
+        this.wardrobeWorn = worn;
+        this.wardrobeVariants = { ...(model.outfit.variants || {}) };
+        return true;
+    }
+
+    refreshWardrobe() {
+        this.wardrobePreview = null;
+        this.wardrobeHint = this.syncWardrobeFromTarget() ? "已读回工程中的装束" : "该角色尚无已保存装束";
+    }
+
     onWardrobeTarget(event) {
         this.wardrobeTarget = (event && event.target && event.target.value) || "";
         this.wardrobePreview = null;
         this.wardrobeHint = "";
+        this.syncWardrobeFromTarget();
     }
 
     toggleWardrobeGarment(event) {
@@ -2205,6 +2277,10 @@ export default class WorkbenchPage {
     applyMutation(data, label) {
         this.busy = false;
         this.error = "";
+        if (this.wardrobePreview) {
+            this.wardrobePreview = null;
+            this.wardrobeHint = "工程已变化，换装预览已失效，请重新预览";
+        }
         this.revision = data.revision || this.revision;
         this.session = { ...this.session, revision: this.revision };
         this.dirty = data.dirty === true;
