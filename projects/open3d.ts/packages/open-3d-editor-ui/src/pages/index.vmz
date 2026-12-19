@@ -2423,7 +2423,10 @@ export default class WorkbenchPage {
     applyExport(data) {
         this.busy = false;
         this.error = "";
-        this.exportInfo = `已导出 ${String(data.format || "").toUpperCase()} · ${data.path}（${data.bytes} 字节）`;
+        const lossList = Array.isArray(data.losses) ? data.losses : [];
+        const lossCodes = [...new Set(lossList.map((entry) => entry.code))];
+        this.exportInfo = `已导出 ${String(data.format || "").toUpperCase()} · ${data.path}（${data.bytes} 字节）`
+            + (lossList.length ? ` · 烘焙损失 ${lossList.length} 项：${lossCodes.join("、")}` : "");
         this.statusText = "已导出";
     }
 

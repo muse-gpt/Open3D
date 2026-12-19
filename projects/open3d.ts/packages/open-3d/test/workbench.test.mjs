@@ -373,6 +373,8 @@ test('save writes atomically, detects external disk changes and exports derived 
         assert.equal(glb.ok, true);
         assert.equal(glb.data.format, 'glb');
         assert.ok(glb.data.bytes > 1000);
+        assert.ok(Array.isArray(glb.data.losses), 'a GLB export carries its explicit loss table');
+        assert.ok(glb.data.losses.some((entry) => entry.code === 'hidden-object-omitted'), 'hidden placements are listed');
         assert.equal(readFileSync(glbPath).subarray(0, 4).toString('ascii'), 'glTF');
         const obj = ask(session, { type: 'export.start', format: 'obj' });
         assert.equal(obj.ok, true);

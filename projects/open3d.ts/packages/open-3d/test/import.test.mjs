@@ -107,6 +107,33 @@ test('importing a GLB restores its skeleton, weights and clips', async () => {
     assert.ok(Math.abs(evaluated.joints[0].translation[1] - 15) < 1e-3, 'root lifts fifteen millimetres');
 });
 
+test('a GLB export lists baked modifiers, dropped shape keys and hidden placements', async () => {
+    const source = Project.create();
+    source.edit([
+        { kind: 'add-boxy', name: 'crate', size: [100, 100, 100] },
+        { kind: 'place', name: 'visible', definition: 0 },
+        { kind: 'place', name: 'hidden', definition: 0, transform: { translation: [300, 0, 0] } },
+        { kind: 'show-object', object: 1, visible: false },
+        { kind: 'modifier-add', definition: 0, modifier: { kind: 'subdivide', levels: 1 } },
+        {
+            kind: 'morph-add',
+            definition: 0,
+            morph: { name: 'lift', weight: 0, offsets: [{ vertex: 0, offset: [0, 5, 0] }] },
+        },
+    ]);
+    const report = source.current().exportGlbReport();
+    assert.equal(report.glb.subarray(0, 4).toString('ascii'), 'glTF');
+    assert.equal(report.bytes, report.glb.length);
+    assert.ok(report.losses.some((entry) => entry.code === 'modifier-baked' && entry.disposition === 'baked' && entry.target === 'crate'));
+    assert.ok(report.losses.some((entry) => entry.code === 'morph-targets-dropped' && entry.disposition === 'dropped'));
+    assert.ok(report.losses.some((entry) => entry.code === 'hidden-object-omitted' && entry.target === 'hidden'));
+    assert.deepEqual(Buffer.from(source.current().exportGlb()), Buffer.from(report.glb), 'exportGlb keeps returning the same bytes');
+
+    const plain = Project.create();
+    plain.edit([{ kind: 'add-boxy', name: 'plain', size: [10, 10, 10] }, { kind: 'place', name: 'plain', definition: 0 }]);
+    assert.deepEqual(plain.current().exportGlbReport().losses, [], 'a plain scene reports no losses');
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'dae', source: new Uint8Array() }), /invalid_input/);
     await assert.rejects(

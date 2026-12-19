@@ -1580,6 +1580,31 @@ export interface GlbOptions {
     readonly clips?: readonly string[];
 }
 
+/** How one authoring feature is affected by a binary glTF export. */
+export type GlbLossDisposition = 'baked' | 'dropped' | 'omitted';
+
+/** One explicit bake, drop or omission of a binary glTF export. */
+export interface GlbLoss {
+    /** Stable machine code such as `modifier-baked` or `clip-not-baked`. */
+    readonly code: string;
+    /** Whether the feature was baked, dropped or omitted. */
+    readonly disposition: GlbLossDisposition;
+    /** Affected definition, object, clip or model path. */
+    readonly target: string;
+    /** Human-readable explanation. */
+    readonly detail: string;
+}
+
+/** Binary glTF bytes with the explicit list of baked, dropped and omitted features. */
+export interface GlbExportResult {
+    /** Byte length of `glb`. */
+    readonly bytes: number;
+    /** Complete self-contained GLB bytes. */
+    readonly glb: Uint8Array;
+    /** Authoring features folded into the file or left outside glTF. */
+    readonly losses: readonly GlbLoss[];
+}
+
 /** Whether an entity relative to an earlier revision was added, removed or rewritten. */
 export type PresenceChange = 'added' | 'removed' | 'changed';
 
@@ -1887,8 +1912,22 @@ export class ModelDocument {
      * The bytes are self-contained: no external buffer, image or texture.
      */
     exportGlb(options: GlbOptions = {}): Uint8Array {
+        return this.exportGlbReport(options).glb;
+    }
+
+    /**
+     * Writes every visible placement as one binary glTF together with the
+     * explicit bake, drop and omission table of authoring features that glTF
+     * cannot carry, such as modifier stacks, dropped shape keys, hidden
+     * placements, unrequested clips and model instance state.
+     */
+    exportGlbReport(options: GlbOptions = {}): GlbExportResult {
         const answer = native.docExportGlb(this.text, options);
-        return Buffer.from(answer.glb.buffer, answer.glb.byteOffset, answer.glb.byteLength);
+        return {
+            bytes: answer.bytes,
+            glb: Buffer.from(answer.glb.buffer, answer.glb.byteOffset, answer.glb.byteLength),
+            losses: answer.losses as GlbLoss[],
+        };
     }
 
     /**

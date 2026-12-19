@@ -1110,8 +1110,11 @@ export class WorkbenchSession {
                 if (format === 'wav' && document.audioState() === null) {
                     throw new Error('invalid_input: the project has no audio timeline to export');
                 }
-                const bytes = format === 'glb'
-                    ? document.exportGlb({ ...(options.generator ? { generator: options.generator } : {}), ...(options.fps ? { fps: options.fps } : {}), ...(options.clips ? { clips: options.clips } : {}) })
+                const glbReport = format === 'glb'
+                    ? document.exportGlbReport({ ...(options.generator ? { generator: options.generator } : {}), ...(options.fps ? { fps: options.fps } : {}), ...(options.clips ? { clips: options.clips } : {}) })
+                    : null;
+                const bytes = glbReport !== null
+                    ? glbReport.glb
                     : format === 'wav'
                         ? document.exportAudioWav()
                         : new TextEncoder().encode(document.exportObj({ ...(options.name ? { name: options.name } : {}) }));
@@ -1121,7 +1124,14 @@ export class WorkbenchSession {
                 catch (error) {
                     throw new Error(`export_failed: ${error instanceof Error ? error.message : String(error)}`);
                 }
-                return { sessionId: this.sessionId, revision, format, path: target, bytes: bytes.length };
+                return {
+                    sessionId: this.sessionId,
+                    revision,
+                    format,
+                    path: target,
+                    bytes: bytes.length,
+                    ...(glbReport === null ? {} : { losses: glbReport.losses }),
+                };
             }
             case 'clip.sample': {
                 this.checkSession(request);

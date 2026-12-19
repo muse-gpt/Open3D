@@ -712,7 +712,8 @@ for (const [name, eye, target, verticalSize] of views) {
     assert.ok(image.coveredPixels > 0, `${name}: the reopened revision is in frame`);
     for (const pass of image.passes()) saveImage(`saved-${name}-${pass}.png`, image, pass, 'saved-views', options);
 }
-const glb = finalDoc.exportGlb({ generator: 'open3d-character-blockout', fps: 24, clips: ['wave', 'hop'] });
+const glbExport = finalDoc.exportGlbReport({ generator: 'open3d-character-blockout', fps: 24, clips: ['wave', 'hop'] });
+const glb = glbExport.glb;
 const glbPath = resolve(out, 'character-blockout.glb');
 writeFileSync(glbPath, glb);
 artifacts.push({ file: 'character-blockout.json', kind: 'project', branch: 'saved', revision: finalDoc.revision });
@@ -772,6 +773,7 @@ const report = {
     revision: finalDoc.revision,
     counts: base.summary.counts,
     renders: renderCount,
+    glbLosses: glbExport.losses,
     artifacts,
     files: wrote,
 };

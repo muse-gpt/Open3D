@@ -670,8 +670,12 @@ export interface NativeBinding {
     docEvaluate(document: string, request?: unknown): unknown;
     /** Checks the document at rest and at one instant; answers the typed health report. */
     docCheck(document: string, request?: unknown): unknown;
-    /** Writes the visible scene as one binary glTF; answers the byte length and raw GLB bytes. */
-    docExportGlb(document: string, request?: unknown): { bytes: number; glb: Uint8Array };
+    /** Writes the visible scene as one binary glTF; answers the byte length, raw bytes and explicit losses. */
+    docExportGlb(document: string, request?: unknown): {
+        bytes: number;
+        glb: Uint8Array;
+        losses: Array<{ code: string; disposition: string; target: string; detail: string }>;
+    };
     /** Picks the frontmost surface at one pixel; answers typed x, y, size and hit. */
     docPick(document: string, request: unknown): NativePickAnswer;
     /** Poses a declared skeleton; answers typed posed joints and clamped names. */

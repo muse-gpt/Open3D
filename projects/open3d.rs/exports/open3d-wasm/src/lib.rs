@@ -2663,7 +2663,20 @@ fn doc_export_glb(document: String, request: Option<GlbOptionsDto>) -> Result<Gl
         clips: request.clips.unwrap_or_default(),
     };
     let result = doc::export_glb_typed(&document, &options).map_err(failure)?;
-    Ok(GlbExportDto { bytes: result.glb.len(), glb: Bytes(result.glb) })
+    Ok(GlbExportDto {
+        bytes: result.glb.len(),
+        glb: Bytes(result.glb),
+        losses: result
+            .losses
+            .into_iter()
+            .map(|entry| GlbLossDto {
+                code: entry.code,
+                disposition: entry.disposition.name().to_owned(),
+                target: entry.target,
+                detail: entry.detail,
+            })
+            .collect(),
+    })
 }
 
 /// Counts and warnings of one imported asset.
@@ -4049,9 +4062,18 @@ struct GlbOptionsDto {
 }
 
 #[wasm_object(deny_unknown_fields)]
+struct GlbLossDto {
+    code: String,
+    disposition: String,
+    target: String,
+    detail: String,
+}
+
+#[wasm_object(deny_unknown_fields)]
 struct GlbExportDto {
     bytes: usize,
     glb: Bytes,
+    losses: Vec<GlbLossDto>,
 }
 
 #[wasm_object(deny_unknown_fields)]

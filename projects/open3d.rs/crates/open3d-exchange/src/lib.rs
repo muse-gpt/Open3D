@@ -79,15 +79,119 @@ impl Default for GlbOptions {
     }
 }
 
+/// How one source feature is affected by a binary glTF export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlbLossDisposition {
+    /// The feature is folded into exported data and is no longer editable.
+    Baked,
+    /// The feature has no exported representation and is dropped.
+    Dropped,
+    /// The feature is intentionally not written to this file.
+    Omitted,
+}
+
+impl GlbLossDisposition {
+    /// Canonical lowercase name used by hosts.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Baked => "baked",
+            Self::Dropped => "dropped",
+            Self::Omitted => "omitted",
+        }
+    }
+}
+
+/// One explicit bake or loss entry of a binary glTF export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlbLoss {
+    /// Stable machine code.
+    pub code: String,
+    /// Whether the feature was baked, dropped or omitted.
+    pub disposition: GlbLossDisposition,
+    /// Affected definition, object, clip or model path.
+    pub target: String,
+    /// Human-readable explanation.
+    pub detail: String,
+}
+
+fn collect_glb_losses(document: &media_mesh::MeshDocument, options: &GlbOptions) -> Vec<GlbLoss> {
+    let mut losses = Vec::new();
+    for definition in document.definitions() {
+        if definition.modifiers.is_empty() {
+            continue;
+        }
+        losses.push(GlbLoss {
+            code: "modifier-baked".into(),
+            disposition: GlbLossDisposition::Baked,
+            target: definition.name.clone(),
+            detail: format!(
+                "{} modifier layer(s) baked into exported triangles and no longer editable in glTF",
+                definition.modifiers.len()
+            ),
+        });
+        if !definition.morphs.is_empty() {
+            losses.push(GlbLoss {
+                code: "morph-targets-dropped".into(),
+                disposition: GlbLossDisposition::Dropped,
+                target: definition.name.clone(),
+                detail: format!(
+                    "{} shape key(s) dropped because the modifier stack changes topology",
+                    definition.morphs.len()
+                ),
+            });
+        }
+    }
+    for object in document.objects() {
+        if !object.visible {
+            losses.push(GlbLoss {
+                code: "hidden-object-omitted".into(),
+                disposition: GlbLossDisposition::Omitted,
+                target: object.name.clone(),
+                detail: "hidden placement was not written to the visible scene".into(),
+            });
+        }
+    }
+    for clip in document.clips() {
+        if !options.clips.iter().any(|name| name == &clip.name) {
+            losses.push(GlbLoss {
+                code: "clip-not-baked".into(),
+                disposition: GlbLossDisposition::Omitted,
+                target: clip.name.clone(),
+                detail: "stored clip was not requested for this export".into(),
+            });
+        }
+    }
+    for model in document.models() {
+        losses.push(GlbLoss {
+            code: "model-instance-baked".into(),
+            disposition: GlbLossDisposition::Baked,
+            target: model.path.clone(),
+            detail: "model parameters, ports and outfit state are authoring data outside glTF".into(),
+        });
+    }
+    if document.audio().is_some() {
+        losses.push(GlbLoss {
+            code: "audio-omitted".into(),
+            disposition: GlbLossDisposition::Omitted,
+            target: "audio".into(),
+            detail: "audio timeline is not written into binary glTF".into(),
+        });
+    }
+    losses
+}
+
 /// One binary glTF export result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlbExport {
     /// Complete GLB bytes.
     pub glb: Vec<u8>,
+    /// Explicit bake, drop and omission entries for this export.
+    pub losses: Vec<GlbLoss>,
 }
 
 /// Writes the visible scene of a resident document as one binary glTF.
 pub fn export_glb_document(document: &media_mesh::MeshDocument, options: &GlbOptions) -> Result<GlbExport, Error> {
+    let losses = collect_glb_losses(document, options);
     let resolved = open3d_modeling::model::resolve_models(document)?;
     let document = &resolved;
     let mut clips: Vec<&ClipDeclaration> = options.animations.iter().collect();
@@ -109,7 +213,7 @@ pub fn export_glb_document(document: &media_mesh::MeshDocument, options: &GlbOpt
         animations,
     };
     let glb = media_mesh::model_exchange::write_binary_gltf(document, &export)?;
-    Ok(GlbExport { glb })
+    Ok(GlbExport { glb, losses })
 }
 
 /// Writes the visible scene as one binary glTF; text decodes at the boundary.
@@ -255,5 +359,43 @@ mod tests {
         assert_eq!(&exported.glb[0..4], b"glTF", "the file starts with the GLB magic");
         let error = export_glb_typed(&new_document().expect("new"), &GlbOptions::default()).expect_err("an empty scene is refused");
         assert!(error.message.contains("no visible placement"), "{}", error.message);
+    }
+
+    #[test]
+    fn glb_export_reports_baked_morphs_hidden_objects_and_clean_scenes() {
+        let mut document = media_mesh::MeshDocument::new();
+        let definition = document.add_definition("crate", media_mesh::Mesh::boxy([10.0, 10.0, 10.0])).expect("box");
+        let vertex = document.definition_mesh(definition).expect("cage").vertices().next().expect("vertex").id;
+        document.add_modifier(definition, media_mesh::Modifier::Subdivide { levels: 1 }).expect("modifier");
+        document
+            .add_morph(
+                definition,
+                media_mesh::Morph { name: "lift".into(), weight: 0.0, offsets: vec![media_mesh::VertexOffset { vertex, offset: [0.0, 5.0, 0.0] }] },
+            )
+            .expect("morph");
+        document.add_object("crate-visible", definition, geometry::Affine3::IDENTITY).expect("visible");
+        let hidden = document.add_object("crate-hidden", definition, geometry::Affine3::IDENTITY).expect("hidden");
+        document.set_object_visible(hidden, false).expect("hide");
+        let exported = export_glb_document(&document, &GlbOptions::default()).expect("a glb");
+        let codes: Vec<&str> = exported.losses.iter().map(|entry| entry.code.as_str()).collect();
+        assert!(codes.contains(&"modifier-baked"), "{codes:?}");
+        assert!(codes.contains(&"morph-targets-dropped"), "{codes:?}");
+        assert!(codes.contains(&"hidden-object-omitted"), "{codes:?}");
+        assert!(
+            exported.losses.iter().any(|entry| entry.code == "modifier-baked" && entry.disposition.name() == "baked"),
+            "{:?}",
+            exported.losses
+        );
+        assert!(
+            exported.losses.iter().any(|entry| entry.code == "hidden-object-omitted" && entry.target == "crate-hidden"),
+            "{:?}",
+            exported.losses
+        );
+
+        let mut clean = media_mesh::MeshDocument::new();
+        let plain = clean.add_definition("crate", media_mesh::Mesh::boxy([10.0, 10.0, 10.0])).expect("box");
+        clean.add_object("crate-a", plain, geometry::Affine3::IDENTITY).expect("object");
+        let exported = export_glb_document(&clean, &GlbOptions::default()).expect("a glb");
+        assert!(exported.losses.is_empty(), "a plain scene has no losses: {:?}", exported.losses);
     }
 }
