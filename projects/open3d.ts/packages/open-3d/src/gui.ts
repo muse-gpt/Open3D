@@ -19,7 +19,7 @@ import type { ExpressionResolveRequest } from './native.js';
 import { fitGarment } from './garment.js';
 import type { GarmentFitRequest } from './garment.js';
 import { applyOutfit, evaluateOutfit } from './wardrobe.js';
-import type { WardrobeApplyRequest, WardrobeEvaluateRequest } from './wardrobe.js';
+import type { WardrobeApplyRequest, WardrobeCommit, WardrobeEvaluateRequest, WardrobeOutfit } from './wardrobe.js';
 import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass, Trs as ModelPortOffset } from './document.js';
 import { lookupModelDefinition, registeredModelDefinitions } from './model.js';
 import type { ModelInstanceRef, ModelParamSpec } from './model.js';
@@ -174,6 +174,37 @@ const LIVE_PASSTHROUGH = new Set([
     'audio.playback.control',
 ]);
 
+/** Identity of an outfit preview and the exact change it would publish. */
+interface OutfitChangeSummary {
+    readonly wear: string[];
+    readonly unwear: string[];
+    readonly variants: { name: string; value: string }[];
+    readonly clearVariants: string[];
+    readonly lock: string[];
+    readonly unlock: string[];
+}
+
+/** Compares the before and target outfit so the author sees the whole pending change. */
+function summarizeOutfitChange(before: WardrobeOutfit, after: WardrobeOutfit): OutfitChangeSummary {
+    const valueOf = (entries: readonly { name: string; value: string }[], name: string): string | undefined =>
+        entries.find((entry) => entry.name === name)?.value;
+    const variants: { name: string; value: string }[] = [];
+    for (const entry of after.variants) {
+        if (valueOf(before.variants, entry.name) !== entry.value) variants.push({ name: entry.name, value: entry.value });
+    }
+    const clearVariants = before.variants
+        .filter((entry) => valueOf(after.variants, entry.name) === undefined)
+        .map((entry) => entry.name);
+    return {
+        wear: after.worn.filter((id) => !before.worn.includes(id)),
+        unwear: before.worn.filter((id) => !after.worn.includes(id)),
+        variants,
+        clearVariants,
+        lock: after.locked.filter((id) => !before.locked.includes(id)),
+        unlock: before.locked.filter((id) => !after.locked.includes(id)),
+    };
+}
+
 /** Splits an SDK error message like `invalid_input: ...` into code and text. */
 function failure(error: unknown): { code: string; message: string } {
     const message = error instanceof Error ? error.message : String(error);
@@ -296,6 +327,8 @@ export class WorkbenchSession {
     private savedPresets: ModelPreset[] = [];
     private presetThumbnails = new Map<string, ReturnType<typeof renderAnswer>>();
     private liveModel: { path: string; before: ModelDocument } | null = null;
+    private outfitPreview: { token: string; baseRevision: number; commit: WardrobeCommit; changes: OutfitChangeSummary } | null = null;
+    private outfitPreviewCount = 0;
 
     constructor(project: Project, options: WorkbenchSessionOptions = {}) {
         this.currentProject = project;
@@ -599,6 +632,7 @@ export class WorkbenchSession {
         this.diskText = diskText;
         this.presetThumbnails.clear();
         this.savedPresets = [];
+        this.outfitPreview = null;
         this.loadAdjacentPresets();
     }
 
@@ -693,6 +727,7 @@ export class WorkbenchSession {
             }
             case 'wardrobe.apply': {
                 this.checkSession(request);
+                this.checkRevision(request);
                 const payload = request.wardrobe;
                 if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
                     throw new Error('invalid_input: wardrobe.apply needs a `wardrobe` request object');
@@ -705,6 +740,75 @@ export class WorkbenchSession {
                     throw inputError(error);
                 }
                 return { sessionId: this.sessionId, revision: this.project.revision, commit };
+            }
+            case 'wardrobe.preview': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const payload = request.wardrobe;
+                if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+                    throw new Error('invalid_input: wardrobe.preview needs a `wardrobe` request object');
+                }
+                let commit;
+                try {
+                    commit = applyOutfit(payload as WardrobeApplyRequest);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                this.outfitPreviewCount += 1;
+                const token = `${this.sessionId}-outfit-${this.outfitPreviewCount}`;
+                const changes = summarizeOutfitChange((payload as WardrobeApplyRequest).current, commit.outfit);
+                const regions = [
+                    ...new Set([
+                        ...commit.diagnostics.map((entry) => entry.region).filter((region): region is string => typeof region === 'string'),
+                        ...commit.report.coveredRegions,
+                        ...commit.report.hiddenRegions,
+                    ]),
+                ].sort();
+                this.outfitPreview = { token, baseRevision: this.project.revision, commit, changes };
+                return {
+                    sessionId: this.sessionId,
+                    revision: this.project.revision,
+                    preview: {
+                        token,
+                        baseRevision: this.project.revision,
+                        accepted: commit.accepted,
+                        status: commit.status,
+                        undoSteps: commit.undoSteps,
+                        diagnostics: commit.diagnostics,
+                        outfit: commit.outfit,
+                        report: commit.report,
+                        changes,
+                        regions,
+                    },
+                };
+            }
+            case 'wardrobe.confirm': {
+                this.checkSession(request);
+                const token = request.token;
+                if (typeof token !== 'string' || token.trim() === '') throw new Error('invalid_input: wardrobe.confirm needs a preview `token`');
+                if (!this.outfitPreview || this.outfitPreview.token !== token) {
+                    throw new Error('stale_preview: the outfit preview is no longer active');
+                }
+                if (this.outfitPreview.baseRevision !== this.project.revision) {
+                    throw new Error(
+                        `stale_preview: the project moved from revision ${this.outfitPreview.baseRevision} to ${this.project.revision}`,
+                    );
+                }
+                const { commit, changes } = this.outfitPreview;
+                this.outfitPreview = null;
+                return { sessionId: this.sessionId, revision: this.project.revision, commit, changes };
+            }
+            case 'wardrobe.cancel': {
+                this.checkSession(request);
+                const token = request.token;
+                if (typeof token !== 'string' || token.trim() === '') throw new Error('invalid_input: wardrobe.cancel needs a preview `token`');
+                if (!this.outfitPreview || this.outfitPreview.token !== token) {
+                    throw new Error('stale_preview: the outfit preview is no longer active');
+                }
+                const cancelled = this.outfitPreview.changes;
+                this.outfitPreview = null;
+                return { sessionId: this.sessionId, revision: this.project.revision, cancelled, commit: null };
             }
             case 'scene.list':
                 this.checkSession(request);

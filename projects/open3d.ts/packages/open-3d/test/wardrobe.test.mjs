@@ -142,3 +142,58 @@ test('the workbench protocol evaluates and applies wardrobe rules without projec
     assert.equal(applied.data.commit.status, 'verified');
     assert.equal(project.revision, 0, 'wardrobe rules do not mutate the project itself');
 });
+
+test('outfit previews confirm, cancel, repeat and reject a stale project revision', () => {
+    const project = Project.create();
+    const session = new WorkbenchSession(project, { sessionId: 'outfit-preview' });
+    let id = 0;
+    const ask = (request) => session.handle({ id: ++id, sessionId: 'outfit-preview', ...request });
+    const openBack = {
+        current: outfit(['coat.sealed', 'wing']),
+        catalog,
+        change: emptyChange({ variants: [{ name: 'coat.sealed', value: 'coat.open-back' }] }),
+    };
+
+    const preview = ask({ type: 'wardrobe.preview', baseRevision: project.revision, wardrobe: openBack });
+    assert.equal(preview.ok, true, preview.error?.message);
+    assert.equal(preview.data.preview.accepted, true);
+    assert.equal(preview.data.preview.status, 'verified');
+    assert.deepEqual(preview.data.preview.changes.variants, [{ name: 'coat.sealed', value: 'coat.open-back' }]);
+    assert.deepEqual(preview.data.preview.regions, ['torso.upper']);
+    assert.ok(preview.data.preview.token);
+    assert.equal(project.revision, 0, 'a preview publishes nothing');
+
+    // Confirming consumes the preview exactly once.
+    const confirmed = ask({ type: 'wardrobe.confirm', token: preview.data.preview.token });
+    assert.equal(confirmed.ok, true, confirmed.error?.message);
+    assert.equal(confirmed.data.commit.accepted, true);
+    assert.equal(confirmed.data.commit.outfit.variants[0].value, 'coat.open-back');
+    assert.equal(confirmed.data.changes.variants[0].name, 'coat.sealed');
+    const repeated = ask({ type: 'wardrobe.confirm', token: preview.data.preview.token });
+    assert.equal(repeated.ok, false);
+    assert.equal(repeated.error.code, 'stale_preview');
+
+    // Cancel keeps the original outfit and lets a fresh preview repeat the same change.
+    const first = ask({ type: 'wardrobe.preview', wardrobe: openBack });
+    const cancelled = ask({ type: 'wardrobe.cancel', token: first.data.preview.token });
+    assert.equal(cancelled.ok, true, cancelled.error?.message);
+    assert.equal(cancelled.data.cancelled.variants[0].value, 'coat.open-back');
+    const late = ask({ type: 'wardrobe.confirm', token: first.data.preview.token });
+    assert.equal(late.ok, false);
+    assert.equal(late.error.code, 'stale_preview');
+    const retried = ask({ type: 'wardrobe.preview', wardrobe: openBack });
+    assert.ok(retried.data.preview.token !== first.data.preview.token, 'each preview has its own identity');
+    assert.equal(ask({ type: 'wardrobe.confirm', token: retried.data.preview.token }).ok, true);
+
+    // A project edit between preview and confirm refuses the stale preview whole.
+    const stale = ask({ type: 'wardrobe.preview', wardrobe: openBack });
+    project.edit([{ kind: 'add-material', name: 'preview-guard', color: '#ffffff' }]);
+    const moved = project.revision;
+    const refused = ask({ type: 'wardrobe.confirm', token: stale.data.preview.token });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.error.code, 'stale_preview');
+    assert.equal(project.revision, moved, 'a stale preview never auto-commits another selection');
+    const oldBase = ask({ type: 'wardrobe.apply', baseRevision: 0, wardrobe: openBack });
+    assert.equal(oldBase.ok, false);
+    assert.equal(oldBase.error.code, 'stale_revision');
+});
