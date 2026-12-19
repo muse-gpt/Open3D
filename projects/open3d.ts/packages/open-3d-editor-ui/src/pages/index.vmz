@@ -244,6 +244,32 @@
                     </div>
                 </div>
 
+                <h2>面容</h2>
+                <div class="edit face-panel" data-testid="face-panel">
+                    <p class="hint" v-if="!faceViews.length">工程没有已校准的面容实例。</p>
+                    <div class="model-card" v-for="face in faceViews" :key="'face-' + face.path">
+                        <div class="group timeline">
+                            <span class="row-name">{{ face.path }}</span>
+                            <span class="row-tag mono">已校准</span>
+                        </div>
+                        <div class="group timeline">
+                            <span class="hint">局部预设</span>
+                            <button class="btn" type="button" :disabled="busy" :data-face-model="face.path" data-face-preset="calm" @click="applyFacePreset">清冷</button>
+                            <button class="btn" type="button" :disabled="busy" :data-face-model="face.path" data-face-preset="bright" @click="applyFacePreset">明亮</button>
+                        </div>
+                        <div class="morph-row">
+                            <span class="mono morph-name">irisColor</span>
+                            <input type="text" class="mono param-color" :value="face.irisColor" :data-face-model="face.path" data-face-param="irisColor" @change="onFaceColorInput" />
+                            <span class="mono morph-value">{{ face.irisColor }}</span>
+                        </div>
+                        <div class="morph-row" v-for="control in face.controls" :key="face.path + '-' + control.name">
+                            <span class="mono morph-name">{{ control.label }}</span>
+                            <input type="range" :min="control.min" :max="control.max" :step="control.step" :value="control.value" :data-face-model="face.path" :data-face-param="control.name" @change="onFaceControl" />
+                            <span class="mono morph-value">{{ control.display }}</span>
+                        </div>
+                    </div>
+                </div>
+
                 <h2>预设</h2>
                 <div class="edit preset-panel" data-testid="preset-panel">
                     <p class="hint" v-if="!presetCards.length">没有可用预设。</p>
@@ -1112,6 +1138,23 @@ const PASS_CHOICES = [
     { id: "bones", label: "骨架" },
     { id: "weights", label: "权重" },
 ];
+const CALIBRATED_FACE_PARAMS = new Set([
+    "irisColor",
+    "eyeSpacing",
+    "eyeSize",
+    "eyeCornerTilt",
+    "mouthCorner",
+    "mouthWidth",
+    "mouthNeutralLift",
+]);
+const FACE_CONTROL_FIELDS = [
+    { name: "eyeSpacing", label: "眼距", min: 0.97, max: 1.05, step: 0.005 },
+    { name: "eyeSize", label: "眼型大小", min: 0.75, max: 1.3, step: 0.01 },
+    { name: "eyeCornerTilt", label: "眼尾", min: -12, max: 12, step: 0.5, unit: "°" },
+    { name: "mouthWidth", label: "唇宽", min: 0.9, max: 1.1, step: 0.005 },
+    { name: "mouthNeutralLift", label: "中性嘴形", min: -1, max: 1, step: 0.05, unit: "mm" },
+    { name: "mouthCorner", label: "微笑幅度", min: 0.9, max: 1.1, step: 0.005 },
+];
 const VIEW_DIRECTIONS = {
     "three-quarter": [0.72, 0.38, 0.72],
     front: [0, 0.06, 1],
@@ -1158,6 +1201,7 @@ export default class WorkbenchPage {
     busy = false;
     details = { definitions: [] };
     modelViews = [];
+    faceViews = [];
     attachHost = {};
     attachPort = {};
     presetCards = [];
@@ -1300,7 +1344,7 @@ export default class WorkbenchPage {
             const failure = data.error || {};
             this.error = `${failure.code || "error"}: ${failure.message || "unknown failure"}`;
             if (kind === "view.render") this.rendering = false;
-            if (kind === "edit.commit" || kind === "edit.undo" || kind === "edit.redo" || kind === "project.save" || kind === "export.start" || kind === "project.open" || kind === "project.reload" || kind === "model.reconfigure" || kind === "model.replace" || kind === "model.attach" || kind === "model.detach" || kind === "preset.apply" || kind === "preset.save") this.busy = false;
+            if (kind === "edit.commit" || kind === "edit.undo" || kind === "edit.redo" || kind === "project.save" || kind === "export.start" || kind === "project.open" || kind === "project.reload" || kind === "model.reconfigure" || kind === "model.replace" || kind === "model.attach" || kind === "model.detach" || kind === "face.apply" || kind === "face.preset" || kind === "preset.apply" || kind === "preset.save") this.busy = false;
             if (kind === "project.save") this.continueAfterSave = null;
             if (kind === "session.open") this.statusText = "会话打开失败";
             return;
@@ -1321,6 +1365,8 @@ export default class WorkbenchPage {
         else if (kind === "model.replace") this.applyMutation(data.data || {}, "已更换部件");
         else if (kind === "model.attach") this.applyMutation(data.data || {}, "已挂接部件");
         else if (kind === "model.detach") this.applyMutation(data.data || {}, "已卸下部件");
+        else if (kind === "face.apply") this.applyMutation(data.data || {}, "已调整面容");
+        else if (kind === "face.preset") this.applyMutation(data.data || {}, "已应用面容预设");
         else if (kind === "preset.apply") this.applyMutation(data.data || {}, "已应用预设");
         else if (kind === "preset.save") this.applyPresetSaved(data.data || {});
         else if (kind === "preset.thumbnail") this.applyPresetThumbnail(data.data || {});
@@ -1424,9 +1470,33 @@ export default class WorkbenchPage {
 
     applyModelDetails() {
         const models = (this.details && this.details.models) || [];
+        const faceModel = (model) => {
+            const specs = model.specs || {};
+            return Boolean(specs.eyeSpacing && specs.mouthCorner && specs.irisColor);
+        };
+        this.faceViews = models.filter(faceModel).map((model) => {
+            const specs = model.specs || {};
+            const values = model.params || {};
+            const controls = FACE_CONTROL_FIELDS.filter((field) => specs[field.name]).map((field) => {
+                const raw = values[field.name] !== undefined ? Number(values[field.name]) : Number(specs[field.name].default);
+                const value = Number.isFinite(raw) ? raw : field.min;
+                return {
+                    name: field.name,
+                    label: field.label,
+                    min: Math.max(field.min, typeof specs[field.name].min === "number" ? specs[field.name].min : field.min),
+                    max: Math.min(field.max, typeof specs[field.name].max === "number" ? specs[field.name].max : field.max),
+                    step: field.step,
+                    value,
+                    display: `${value.toFixed(field.step < 0.01 ? 3 : 2)}${field.unit || ""}`,
+                };
+            });
+            const irisRaw = values.irisColor !== undefined ? values.irisColor : specs.irisColor.default;
+            return { path: model.path, irisColor: String(irisRaw || "#666773"), controls };
+        });
         this.modelViews = models.map((model) => {
             const specs = model.specs || {};
-            const rows = Object.keys(specs).map((name) => {
+            const isFace = faceModel(model);
+            const rows = Object.keys(specs).filter((name) => !(isFace && CALIBRATED_FACE_PARAMS.has(name))).map((name) => {
                 const spec = specs[name] || {};
                 const raw = model.params && model.params[name] !== undefined ? model.params[name] : spec.default;
                 const kind = spec.kind || "scalar";
@@ -1581,6 +1651,41 @@ export default class WorkbenchPage {
         this.busy = true;
         this.error = "";
         this.post({ type: "model.attach", child: path, host, port });
+    }
+
+    applyFacePreset(event) {
+        if (this.busy) return;
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        const path = dataset.faceModel || "";
+        const preset = dataset.facePreset || "";
+        if (!path || !preset) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "face.preset", path, preset });
+    }
+
+    onFaceColorInput(event) {
+        if (this.busy) return;
+        const target = event && event.target ? event.target : null;
+        const dataset = target && target.dataset ? target.dataset : {};
+        const path = dataset.faceModel || "";
+        if (!path) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "face.apply", path, params: { irisColor: String(target.value) } });
+    }
+
+    onFaceControl(event) {
+        if (this.busy) return;
+        const target = event && event.target ? event.target : null;
+        const dataset = target && target.dataset ? target.dataset : {};
+        const path = dataset.faceModel || "";
+        const name = dataset.faceParam || "";
+        const value = Number(target.value);
+        if (!path || !name || !Number.isFinite(value)) return;
+        this.busy = true;
+        this.error = "";
+        this.post({ type: "face.apply", path, params: { [name]: value } });
     }
 
     detachModel(event) {
