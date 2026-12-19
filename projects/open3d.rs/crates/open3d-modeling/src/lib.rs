@@ -10,5 +10,6 @@ pub mod check;
 pub mod command;
 pub mod doc;
 pub mod garment;
+pub mod local_chain;
 pub mod model;
 pub mod wardrobe;
