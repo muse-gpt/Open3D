@@ -16,6 +16,10 @@ import { AnimeEyePresetBright, AnimeEyePresetCalm, applyFaceLocalPreset, applyFa
 import type { FaceControlValues, FaceLocalPreset } from './face.js';
 import { applyFacePerformance } from './performance.js';
 import type { ExpressionResolveRequest } from './native.js';
+import { fitGarment } from './garment.js';
+import type { GarmentFitRequest } from './garment.js';
+import { applyOutfit, evaluateOutfit } from './wardrobe.js';
+import type { WardrobeApplyRequest, WardrobeEvaluateRequest } from './wardrobe.js';
 import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass, Trs as ModelPortOffset } from './document.js';
 import { lookupModelDefinition, registeredModelDefinitions } from './model.js';
 import type { ModelInstanceRef, ModelParamSpec } from './model.js';
@@ -648,6 +652,51 @@ export class WorkbenchSession {
                 const text = readFileSync(this.projectPath, 'utf8');
                 this.replaceProject(Project.open(text), this.projectPath, text);
                 return this.sessionInfo();
+            }
+            case 'garment.fit': {
+                this.checkSession(request);
+                const payload = request.garment;
+                if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+                    throw new Error('invalid_input: garment.fit needs a `garment` request object');
+                }
+                let fitted;
+                try {
+                    fitted = fitGarment(payload as GarmentFitRequest);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return { sessionId: this.sessionId, revision: this.project.revision, fitted };
+            }
+            case 'wardrobe.evaluate': {
+                this.checkSession(request);
+                const payload = request.wardrobe;
+                if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+                    throw new Error('invalid_input: wardrobe.evaluate needs a `wardrobe` request object');
+                }
+                let report;
+                try {
+                    report = evaluateOutfit(payload as WardrobeEvaluateRequest);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return { sessionId: this.sessionId, revision: this.project.revision, report };
+            }
+            case 'wardrobe.apply': {
+                this.checkSession(request);
+                const payload = request.wardrobe;
+                if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+                    throw new Error('invalid_input: wardrobe.apply needs a `wardrobe` request object');
+                }
+                let commit;
+                try {
+                    commit = applyOutfit(payload as WardrobeApplyRequest);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return { sessionId: this.sessionId, revision: this.project.revision, commit };
             }
             case 'scene.list':
                 this.checkSession(request);
