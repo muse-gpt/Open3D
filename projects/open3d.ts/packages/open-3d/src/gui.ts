@@ -12,6 +12,8 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ModelDocument } from './document.js';
+import { AnimeEyePresetBright, AnimeEyePresetCalm, applyFaceLocalPreset, applyFaceParams } from './face.js';
+import type { FaceControlValues, FaceLocalPreset } from './face.js';
 import type { CheckRequest, Command, EvaluateRequest, RenderImage, RenderOptions, RenderPass, Trs as ModelPortOffset } from './document.js';
 import { lookupModelDefinition, registeredModelDefinitions } from './model.js';
 import type { ModelInstanceRef, ModelParamSpec } from './model.js';
@@ -597,6 +599,8 @@ export class WorkbenchSession {
             'model.replace',
             'model.attach',
             'model.detach',
+            'face.apply',
+            'face.preset',
             'preset.apply',
             'preset.save',
             'model.liveEnd',
@@ -961,6 +965,45 @@ export class WorkbenchSession {
                     throw inputError(error);
                 }
                 return this.modelAnswer(instance, before, 'model-detach');
+            }
+            case 'face.apply': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const path = request.path;
+                if (typeof path !== 'string' || path.trim() === '') throw new Error('invalid_input: face.apply needs a `path`');
+                const params = request.params;
+                if (params === undefined || params === null || typeof params !== 'object' || Array.isArray(params)) {
+                    throw new Error('invalid_input: face.apply needs a `params` object');
+                }
+                const before = this.project.current();
+                let instance: ModelInstanceRef;
+                try {
+                    instance = applyFaceParams(this.project, path, params as FaceControlValues);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return this.modelAnswer(instance, before, 'face-apply');
+            }
+            case 'face.preset': {
+                this.checkSession(request);
+                this.checkRevision(request);
+                const path = request.path;
+                if (typeof path !== 'string' || path.trim() === '') throw new Error('invalid_input: face.preset needs a `path`');
+                const presetId = request.preset;
+                const preset = presetId === 'bright' ? AnimeEyePresetBright : presetId === 'calm' ? AnimeEyePresetCalm : presetId;
+                if (!preset || typeof preset !== 'object' || Array.isArray(preset)) {
+                    throw new Error('invalid_input: face.preset needs `calm`, `bright` or a preset object');
+                }
+                const before = this.project.current();
+                let instance: ModelInstanceRef;
+                try {
+                    instance = applyFaceLocalPreset(this.project, path, preset as FaceLocalPreset);
+                }
+                catch (error) {
+                    throw inputError(error);
+                }
+                return this.modelAnswer(instance, before, 'face-preset');
             }
             case 'preset.apply': {
                 this.checkSession(request);

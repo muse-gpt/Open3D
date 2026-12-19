@@ -14,6 +14,7 @@ import {
     applyFaceParams,
     faceControlSpec,
     validateFaceControls,
+    WorkbenchSession,
 } from '../dist/index.js';
 
 function headProject() {
@@ -56,4 +57,26 @@ test('a local preset rebuilds one head in one undo step and material edits keep 
     const badRevision = project.revision;
     assert.throws(() => applyFaceParams(project, 'head', { eyeSpacing: 0.9 }), /eyeSpacing/);
     assert.equal(project.revision, badRevision, 'refused controls never touch the project');
+});
+
+test('the workbench protocol applies calibrated face controls and presets', () => {
+    const project = headProject();
+    const session = new WorkbenchSession(project, { sessionId: 'face-session' });
+    let id = 0;
+    const ask = (request) => session.handle({ id: ++id, sessionId: 'face-session', ...request });
+
+    const preset = ask({ type: 'face.preset', baseRevision: project.revision, path: 'head', preset: 'bright' });
+    assert.equal(preset.ok, true, preset.error?.message);
+    assert.equal(preset.data.results[0].kind, 'face-preset');
+    assert.equal(preset.data.results[0].params.eyeSize, 1.06);
+
+    const colour = ask({ type: 'face.apply', baseRevision: project.revision, path: 'head', params: { irisColor: '#d04040' } });
+    assert.equal(colour.ok, true, colour.error?.message);
+    assert.equal(colour.data.results[0].kind, 'face-apply');
+    assert.ok(project.current().summary().materials.some((slot) => slot.color.toLowerCase() === '#d04040'));
+
+    const revision = project.revision;
+    const refused = ask({ type: 'face.apply', baseRevision: revision, path: 'head', params: { eyeSpacing: 0.9 } });
+    assert.equal(refused.ok, false);
+    assert.equal(project.revision, revision, 'a refused calibrated control leaves the project untouched');
 });
