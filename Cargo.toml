@@ -36,28 +36,28 @@ wae-wasm = { git = "https://github.com/doki-land/wae-framework.git", rev = "ddaf
 # Three-dimensional math, the mesh domain, the neutral viewport and the shared
 # error contract live in the neutral media tree; this product keeps the
 # authoring surface.
-geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-media-mesh = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-media-viewport = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-media-motion = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-media-skeletal-animation = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-media-audio = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-media-image = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-pmx = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-pmd = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-fbx = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-png = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-glb = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-vmd = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-vpd = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-text-vrm = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-blend = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-maya = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-unitypackage = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-max = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-c4d = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
-data-binary-asset = { git = "https://github.com/oovm/boost.rs.git", rev = "ddb84681c22a0e946a6d4888a289cbb363318ab4" }
+geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+media-mesh = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+media-viewport = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+media-motion = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+media-skeletal-animation = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+media-audio = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+media-image = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-pmx = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-pmd = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-fbx = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-png = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-glb = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-vmd = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-vpd = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-text-vrm = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-blend = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-maya = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-unitypackage = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-max = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-c4d = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
+data-binary-asset = { git = "https://github.com/oovm/boost.rs.git", rev = "55460b4b37e350b64d645ba53954f05f15847d8e" }
 
 [profile.release]
 lto = true
