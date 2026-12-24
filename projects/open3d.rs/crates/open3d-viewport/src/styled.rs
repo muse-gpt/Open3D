@@ -715,15 +715,26 @@ impl EdgeKind {
 /// independent occluder line category.
 const OCCLUDER_DEPTH_TOL: f32 = 1.0;
 
-fn classify_edge(buffers: &Buffers, index: usize, nx: i64, ny: i64) -> Option<EdgeKind> {
+fn classify_edge(buffers: &Buffers, index: usize, dx: i64, dy: i64) -> Option<EdgeKind> {
     let width = buffers.width as i64;
     let height = buffers.height as i64;
+    let nx = (index % width as usize) as i64 + dx;
+    let ny = (index / width as usize) as i64 + dy;
     if nx < 0 || ny < 0 || nx >= width || ny >= height {
         return Some(EdgeKind::Silhouette);
     }
     let neighbor = ny as usize * buffers.width as usize + nx as usize;
     if buffers.object_ids[neighbor] == NO_OBJECT {
-        return Some(EdgeKind::Silhouette);
+        // A transparent / cut-out hole sits inside the mesh: one more step along
+        // the same direction still reaches a covered fragment on the far side of
+        // the pocket, so this empty pocket is enclosed and must not be outlined.
+        // An outer silhouette leads to empty frame exterior (or the clipped edge)
+        // on the next ring.
+        let bx = nx + dx;
+        let by = ny + dy;
+        let enclosed = bx >= 0 && by >= 0 && bx < width && by < height
+            && buffers.object_ids[by as usize * buffers.width as usize + bx as usize] != NO_OBJECT;
+        return if enclosed { None } else { Some(EdgeKind::Silhouette) };
     }
     let depth_gap = (buffers.depth[index] - buffers.depth[neighbor]).abs();
     if depth_gap > OCCLUDER_DEPTH_TOL {
@@ -799,7 +810,7 @@ fn draw_outlines(scene: &Scene<'_>, groups: &GroupTable, buffers: &Buffers, imag
             }
             let mut chosen: Option<(OutlineStyle, f32, u8)> = None;
             for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
-                let Some(kind) = classify_edge(buffers, index, x + dx, y + dy)
+                let Some(kind) = classify_edge(buffers, index, dx, dy)
                 else {
                     continue;
                 };
