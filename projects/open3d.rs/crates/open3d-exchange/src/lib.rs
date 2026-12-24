@@ -1,10 +1,12 @@
-//! Asset import and static export orchestration: OBJ, GLB and the loss report.
+//! Asset import and static export orchestration: OBJ, GLB, PMX and the loss report.
 //!
 //! The exchange domain only orchestrates Boost's data formats and the media
 //! mappings; file selection belongs to the host. Stored clips reach the GLB
 //! through the same animation evaluation every other surface reads.
 
 #![deny(missing_docs)]
+
+mod pmx;
 
 use std::collections::BTreeMap;
 
@@ -20,6 +22,8 @@ pub enum AssetFormat {
     Obj,
     /// Binary glTF container.
     Glb,
+    /// PMX 2.0/2.1 static mesh container.
+    Pmx,
 }
 
 impl AssetFormat {
@@ -28,7 +32,8 @@ impl AssetFormat {
         match name.to_ascii_lowercase().as_str() {
             "obj" => Ok(Self::Obj),
             "glb" => Ok(Self::Glb),
-            _ => Err(Error::invalid_input(format!("import format `{name}` is not `obj` or `glb`"))),
+            "pmx" => Ok(Self::Pmx),
+            _ => Err(Error::invalid_input(format!("import format `{name}` is not `obj`, `glb` or `pmx`"))),
         }
     }
 }
@@ -39,8 +44,12 @@ pub struct ImportedAsset {
     pub document: String,
     /// Counts and warnings of the import.
     pub report: media_mesh::ImportReport,
+    /// Structured PMX report, present only for PMX imports.
+    pub pmx: Option<pmx::PmxImportReport>,
 }
-/// Imports OBJ text or GLB bytes into a fresh document.
+
+pub use pmx::{PmxImportReport, PmxLossEntry, PmxMaterialSummary, PmxSourceMapping, PmxTextureSummary, PmxUnevaluated};
+/// Imports OBJ text, GLB bytes or PMX bytes into a fresh document.
 ///
 /// The answer is a new project at revision one; authoring history, modifiers
 /// and hidden controllers are never invented, and dropped source features are
@@ -49,23 +58,46 @@ pub fn import_asset(format: AssetFormat, bytes: &[u8]) -> Result<ImportedAsset, 
     import_asset_with_resources(format, bytes, &BTreeMap::new())
 }
 
-/// Imports OBJ text or GLB bytes while resolving external GLB buffers and
-/// images from a resource map keyed by URI. A missing resource is refused with
-/// the exact URI instead of silently dropping the feature.
+/// Imports OBJ text, GLB bytes or PMX bytes while resolving external buffers,
+/// images and PMX textures from a resource map keyed by URI. A missing
+/// resource is refused with the exact URI instead of silently dropping the
+/// feature.
 pub fn import_asset_with_resources(
     format: AssetFormat,
     bytes: &[u8],
     resources: &BTreeMap<String, Vec<u8>>,
 ) -> Result<ImportedAsset, Error> {
-    let (mut document, report) = match format {
+    import_asset_with_strictness(format, bytes, resources, false, None)
+}
+
+/// Imports with an explicit PMX strict/soft-preview mode and an optional source
+/// asset path whose sibling files resolve through a filesystem resolver.
+/// Non-PMX formats ignore the strict flag and source path.
+pub fn import_asset_with_strictness(
+    format: AssetFormat,
+    bytes: &[u8],
+    resources: &BTreeMap<String, Vec<u8>>,
+    strict: bool,
+    source_path: Option<&str>,
+) -> Result<ImportedAsset, Error> {
+    let resource_root = source_path.map(std::path::Path::new).and_then(|path| path.parent());
+    let (mut document, report, pmx) = match format {
         AssetFormat::Obj => {
             let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("obj: the file is not UTF-8: {error}")))?;
-            media_mesh::import_obj(text)?
+            let (document, report) = media_mesh::import_obj(text)?;
+            (document, report, None)
         }
-        AssetFormat::Glb => media_mesh::import_glb_with_resources(bytes, resources)?,
+        AssetFormat::Glb => {
+            let (document, report) = media_mesh::import_glb_with_resources(bytes, resources)?;
+            (document, report, None)
+        }
+        AssetFormat::Pmx => {
+            let (document, report, pmx) = pmx::import_pmx_asset(bytes, resources, strict, resource_root)?;
+            (document, report, Some(pmx))
+        }
     };
     document.stamp(1)?;
-    Ok(ImportedAsset { document: document.to_json()?, report })
+    Ok(ImportedAsset { document: document.to_json()?, report, pmx })
 }
 /// Checks the document at rest and at one evaluated instant, answering a report.
 ///
@@ -375,8 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn glb_export_reports_baked_morphs_hidden_objects_and_clean_scenes() {
-        let mut document = media_mesh::MeshDocument::new();
+    fn glb_export_reports_baked_morphs_hidden_objects_and_clean_scenes() {        let mut document = media_mesh::MeshDocument::new();
         let definition = document.add_definition("crate", media_mesh::Mesh::boxy([10.0, 10.0, 10.0])).expect("box");
         let vertex = document.definition_mesh(definition).expect("cage").vertices().next().expect("vertex").id;
         document.add_modifier(definition, media_mesh::Modifier::Subdivide { levels: 1 }).expect("modifier");
@@ -409,6 +440,216 @@ mod tests {
         let plain = clean.add_definition("crate", media_mesh::Mesh::boxy([10.0, 10.0, 10.0])).expect("box");
         clean.add_object("crate-a", plain, geometry::Affine3::IDENTITY).expect("object");
         let exported = export_glb_document(&clean, &GlbOptions::default()).expect("a glb");
-        assert!(exported.losses.is_empty(), "a plain scene has no losses: {:?}", exported.losses);
+        assert_eq!(exported.losses.is_empty(), true, "a plain scene has no losses: {:?}", exported.losses);
+    }
+
+    // ---------- PMX fixture writer (tiny numeric bytes, no reference asset) ----------
+
+    struct PmxFixture {
+        version: f32,
+        flags: u8,
+        main_texture: i64,
+        faces: Vec<[u32; 3]>,
+        texture: String,
+        deform: u8,
+    }
+
+    impl Default for PmxFixture {
+        fn default() -> Self {
+            Self {
+                version: 2.0,
+                flags: 0,
+                main_texture: 0,
+                faces: vec![[0, 1, 2]],
+                texture: "tex/a.png".into(),
+                deform: 0,
+            }
+        }
+    }
+
+    fn pmx_put_string(buf: &mut Vec<u8>, text: &str) {
+        let bytes = text.as_bytes();
+        buf.extend_from_slice(&(bytes.len() as i32).to_le_bytes());
+        buf.extend_from_slice(bytes);
+    }
+
+    fn pmx_put_i32(buf: &mut Vec<u8>, value: i64) {
+        buf.extend_from_slice(&(value as i32).to_le_bytes());
+    }
+
+    fn pmx_encode(fixture: &PmxFixture) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"PMX ");
+        buf.extend_from_slice(&fixture.version.to_le_bytes());
+        buf.push(1); // UTF-8
+        buf.push(0); // additional UV channels
+        buf.extend_from_slice(&[4, 4, 4, 4, 4, 4]); // vertex/texture/bone index sizes
+        for name in ["name", "universal", "comment-l", "comment-u"] {
+            pmx_put_string(&mut buf, name);
+        }
+
+        // Vertices: 0, 0, 0 / 1, 0, 0 / 0, 1, 0; normal Z; UV 0/0, 1/0, 0/1.
+        let positions = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let uvs = [[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        pmx_put_i32(&mut buf, 3);
+        for (index, position) in positions.iter().enumerate() {
+            for component in *position {
+                buf.extend_from_slice(&component.to_le_bytes());
+            }
+            for component in [0.0f32, 0.0, 1.0] {
+                buf.extend_from_slice(&component.to_le_bytes());
+            }
+            for component in uvs[index] {
+                buf.extend_from_slice(&component.to_le_bytes());
+            }
+            buf.push(fixture.deform);
+            buf.extend_from_slice(&(-1i32).to_le_bytes()); // bone index -1
+            buf.extend_from_slice(&0.5f32.to_le_bytes()); // edge weight
+        }
+
+        // Faces.
+        pmx_put_i32(&mut buf, fixture.faces.len() as i64);
+        for face in &fixture.faces {
+            for corner in face {
+                buf.extend_from_slice(&(*corner as u32).to_le_bytes());
+            }
+        }
+
+        // Textures.
+        pmx_put_i32(&mut buf, 1);
+        pmx_put_string(&mut buf, &fixture.texture);
+
+        // Materials.
+        pmx_put_i32(&mut buf, 1);
+        pmx_put_string(&mut buf, "mat-l");
+        pmx_put_string(&mut buf, "mat-u");
+        for component in [0.2f32, 0.3, 0.4, 1.0] {
+            buf.extend_from_slice(&component.to_le_bytes());
+        }
+        for component in [0.1f32, 0.1, 0.1] {
+            buf.extend_from_slice(&component.to_le_bytes());
+        }
+        buf.extend_from_slice(&1.0f32.to_le_bytes()); // specular power
+        for component in [0.05f32, 0.05, 0.05] {
+            buf.extend_from_slice(&component.to_le_bytes());
+        }
+        buf.push(fixture.flags);
+        for component in [0.0f32, 0.0, 0.0, 1.0] {
+            buf.extend_from_slice(&component.to_le_bytes());
+        }
+        buf.extend_from_slice(&0.02f32.to_le_bytes()); // edge size
+        buf.extend_from_slice(&(fixture.main_texture as i32).to_le_bytes());
+        buf.extend_from_slice(&(-1i32).to_le_bytes()); // sphere texture
+        buf.push(0); // sphere mode none
+        buf.push(0); // independent toon
+        buf.extend_from_slice(&(-1i32).to_le_bytes()); // toon texture
+        pmx_put_string(&mut buf, "mat-comment");
+        pmx_put_i32(&mut buf, fixture.faces.len() as i64);
+
+        // Unevaluated section counts.
+        pmx_put_i32(&mut buf, 0);
+        pmx_put_i32(&mut buf, 0);
+        pmx_put_i32(&mut buf, 0);
+        buf
+    }
+
+    fn pmx_png_stub() -> Vec<u8> {
+        vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]
+    }
+
+    #[test]
+    fn a_pmx_imports_its_vertices_faces_material_and_source_mapping() {
+        let bytes = pmx_encode(&PmxFixture::default());
+        let mut resources = BTreeMap::new();
+        resources.insert("tex/a.png".to_owned(), pmx_png_stub());
+        let imported = import_asset_with_strictness(AssetFormat::Pmx, &bytes, &resources, false, None).expect("pmx imports");
+
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.materials, 2, "the neutral default slot plus the imported material");
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+
+        let pmx = imported.pmx.expect("pmx report attached");
+        assert!(pmx.complete);
+        assert_eq!(pmx.version, 2.0);
+        assert!(!pmx.version_partial);
+        assert_eq!(pmx.mapping.vertices, vec![0u32, 1, 2]);
+        assert_eq!(pmx.mapping.materials, vec![0u32]);
+        assert_eq!(pmx.mapping.faces, vec![0u32]);
+        assert_eq!(pmx.mapping.textures, vec![0u32]);
+        let material = &pmx.materials[0];
+        assert!((material.diffuse[0] - 0.2).abs() < 1e-6);
+        assert!((material.diffuse[1] - 0.3).abs() < 1e-6);
+        assert!(!material.double_sided);
+        assert_eq!(material.main_texture, 0);
+        assert_eq!(material.sphere_texture, -1);
+        assert_eq!(material.comment, "mat-comment");
+        let texture = &pmx.textures[0];
+        assert_eq!(texture.stored_path, "tex/a.png");
+        assert_eq!(texture.normalized_uri, "tex/a.png");
+        assert!(texture.resolved);
+        assert_eq!(
+            pmx.unevaluated.iter().map(|section| section.name.as_str()).collect::<Vec<_>>(),
+            vec!["bone", "morph", "rigid_body"]
+        );
+
+        let summary = summary_typed(&imported.document).expect("summary");
+        assert_eq!(summary.revision, 1);
+        assert_eq!(summary.counts.vertices, 3);
+        assert_eq!(summary.counts.faces, 1);
+    }
+
+    #[test]
+    fn pmx_double_side_flag_and_strict_rejection_are_retained() {
+        let double = PmxFixture { flags: 1, ..PmxFixture::default() };
+        let bytes = pmx_encode(&double);
+        let mut resources = BTreeMap::new();
+        resources.insert("tex/a.png".to_owned(), pmx_png_stub());
+        let imported = import_asset_with_strictness(AssetFormat::Pmx, &bytes, &resources, false, None).expect("pmx imports");
+        assert!(imported.pmx.expect("pmx").materials[0].double_sided);
+
+        // Strict mode refuses the same file when its texture is absent.
+        let empty = BTreeMap::new();
+        let strict = import_asset_with_strictness(AssetFormat::Pmx, &bytes, &empty, true, None);
+        assert!(strict.is_err(), "strict mode rejects a missing required resource");
+
+        // Soft preview keeps the document but marks it incomplete.
+        let preview = import_asset_with_strictness(AssetFormat::Pmx, &bytes, &empty, false, None).expect("soft preview");
+        let pmx = preview.pmx.expect("pmx");
+        assert!(!pmx.complete);
+        assert!(pmx.soft_entries.iter().any(|entry| entry.code == "pmx.resource.unavailable"));
+    }
+
+    #[test]
+    fn pmx_sibling_files_resolve_from_the_asset_directory() {
+        let bytes = pmx_encode(&PmxFixture::default());
+        let root = std::env::temp_dir().join(format!("open3d-pmx-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let texture_dir = root.join("tex");
+        std::fs::create_dir_all(&texture_dir).expect("texture directory");
+        std::fs::write(root.join("model.pmx"), &bytes).expect("pmx file");
+        std::fs::write(texture_dir.join("a.png"), pmx_png_stub()).expect("texture file");
+
+        let imported = import_asset_with_strictness(
+            AssetFormat::Pmx,
+            &bytes,
+            &BTreeMap::new(),
+            false,
+            Some(root.join("model.pmx").to_str().expect("path")),
+        )
+        .expect("filesystem resolver imports");
+        let pmx = imported.pmx.expect("pmx");
+        assert!(pmx.textures[0].resolved, "the sibling texture resolves through the asset directory");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pmx_rejects_foreign_magic_and_truncated_input() {
+        let bytes = pmx_encode(&PmxFixture::default());
+        assert!(import_asset(AssetFormat::Pmx, b"NOTPMX bytes").is_err());
+        assert!(import_asset(AssetFormat::Pmx, &bytes[..4]).is_err());
+        assert!(import_asset(AssetFormat::Pmx, &bytes[..bytes.len() / 2]).is_err());
     }
 }

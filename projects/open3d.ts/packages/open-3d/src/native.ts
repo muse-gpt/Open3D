@@ -86,6 +86,83 @@ export interface NativeImportReport {
     warnings: string[];
 }
 
+/** One attributed PMX loss or unevaluated shortfall. */
+export interface NativePmxLossEntry {
+    code: string;
+    message: string;
+    segment: string | null;
+    resourceUri: string | null;
+    soft: boolean;
+}
+
+/** A section present in the PMX but not evaluated in this static stage. */
+export interface NativePmxUnevaluated {
+    name: string;
+    declaredCount: number;
+    reason: string;
+}
+
+/** Retained source values for one PMX material. */
+export interface NativePmxMaterialSummary {
+    sourceIndex: number;
+    nameLocal: string;
+    nameUniversal: string;
+    diffuse: [number, number, number, number];
+    specular: [number, number, number];
+    specularPower: number;
+    ambient: [number, number, number];
+    flags: number;
+    doubleSided: boolean;
+    edgeColor: [number, number, number, number];
+    edgeSize: number;
+    mainTexture: number;
+    sphereTexture: number;
+    sphereMode: string;
+    toonMode: string;
+    toonTexture: number;
+    sharedToon: number;
+    comment: string;
+    faceCount: number;
+}
+
+/** A referenced texture and its resolution status. */
+export interface NativePmxTextureSummary {
+    sourceIndex: number;
+    storedPath: string;
+    normalizedUri: string;
+    format: string;
+    resolved: boolean;
+}
+
+/** Stable source-index mapping carried through save/re-open. */
+export interface NativePmxSourceMapping {
+    vertices: number[];
+    materials: number[];
+    faces: number[];
+    textures: number[];
+}
+
+/** Structured PMX import report attached to a PMX import. */
+export interface NativePmxImportReport {
+    complete: boolean;
+    version: number;
+    versionPartial: boolean;
+    softEntries: NativePmxLossEntry[];
+    fatalEntries: NativePmxLossEntry[];
+    unevaluated: NativePmxUnevaluated[];
+    undecodableFormats: string[];
+    materials: NativePmxMaterialSummary[];
+    textures: NativePmxTextureSummary[];
+    mapping: NativePmxSourceMapping;
+}
+
+/** Answer of one asset import: document, counts and the optional PMX report. */
+export interface NativeImportAssetAnswer {
+    document: string;
+    report: NativeImportReport;
+    pmx: NativePmxImportReport | null;
+}
+
 /** One audio clip on a timeline track as the native binding returns it. */
 export interface NativeAudioClip {
     track: string;
@@ -716,12 +793,14 @@ export interface NativeBinding {
     };
     /** Builds a unit quaternion from an axis and a turn in degrees. */
     rotationFromAxisAngle(axis: readonly [number, number, number], degrees: number): [number, number, number, number];
-    /** Imports an OBJ text or GLB binary as a fresh document plus its report, resolving optional external resources by URI. */
+    /** Imports an OBJ text, GLB binary or PMX file as a fresh document plus its report, resolving optional external resources by URI. `strict` rejects PMX shortfalls; `sourcePath` resolves PMX sibling files on disk. */
     docImportAsset(
         format: string,
         bytes: Uint8Array,
         resources?: ReadonlyArray<{ readonly path: string; readonly bytes: Uint8Array }>,
-    ): { document: string; report: NativeImportReport };
+        strict?: boolean,
+        sourcePath?: string,
+    ): NativeImportAssetAnswer;
     /** Reads the timeline audio state; `state` is null before any timeline exists. */
     audioState(document: string): { state: NativeAudioState | null };
     /** Mixes a project frame window into interleaved stereo samples. */

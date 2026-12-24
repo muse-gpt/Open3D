@@ -1,25 +1,29 @@
 /**
- * Asset import: OBJ text or a binary GLB becomes a new project.
+ * Asset import: OBJ text, a binary GLB or a PMX static mesh becomes a new project.
  *
  * The result is a fresh project at revision one. Authoring history, modifiers,
  * hidden controllers and sculpting strokes are never invented; source features
- * the importer cannot represent are reported in `warnings` instead of being
- * dropped silently.
+ * the importer cannot represent are reported in `warnings` and the structured
+ * PMX report instead of being dropped silently.
  */
 import { Project } from './project.js';
-import { native } from './native.js';
+import { native, type NativeImportAssetAnswer, type NativePmxImportReport } from './native.js';
 
 /** Exchange formats accepted by {@link importAsset}. */
-export type ImportFormat = 'obj' | 'glb';
+export type ImportFormat = 'obj' | 'glb' | 'pmx';
 
 /** One import request. */
 export interface ImportAssetRequest {
-    /** File format; `obj` reads UTF-8 text and `glb` reads a binary container. */
+    /** File format; `obj` reads UTF-8 text, `glb` reads a binary container and `pmx` reads a static mesh container. */
     readonly format: ImportFormat;
     /** File bytes. An `ArrayBuffer` is read without copying. */
     readonly source: ArrayBuffer | Uint8Array;
-    /** External companion files keyed by the exact glTF `uri` they satisfy. */
+    /** External companion files keyed by the exact glTF `uri` or normalized PMX URI they satisfy. */
     readonly resources?: Record<string, Uint8Array>;
+    /** PMX only: absolute asset path; sibling files beside it resolve through the filesystem resolver. */
+    readonly sourcePath?: string;
+    /** PMX only: reject any missing or unsupported piece instead of producing a soft preview. */
+    readonly strict?: boolean;
     /** Aborts before the work starts; an already-aborted signal is refused as `cancelled`. */
     readonly signal?: AbortSignal;
 }
@@ -38,27 +42,114 @@ export interface ImportReport {
     readonly warnings: readonly string[];
 }
 
+/** One attributed PMX loss or unevaluated shortfall. */
+export interface PmxLossEntry {
+    readonly code: string;
+    readonly message: string;
+    readonly segment: string | null;
+    readonly resourceUri: string | null;
+    readonly soft: boolean;
+}
+
+/** A section present in the PMX but not evaluated in this static stage. */
+export interface PmxUnevaluated {
+    readonly name: string;
+    readonly declaredCount: number;
+    readonly reason: string;
+}
+
+/** Retained source values for one PMX material. */
+export interface PmxMaterialSummary {
+    readonly sourceIndex: number;
+    readonly nameLocal: string;
+    readonly nameUniversal: string;
+    readonly diffuse: readonly [number, number, number, number];
+    readonly specular: readonly [number, number, number];
+    readonly specularPower: number;
+    readonly ambient: readonly [number, number, number];
+    readonly flags: number;
+    readonly doubleSided: boolean;
+    readonly edgeColor: readonly [number, number, number, number];
+    readonly edgeSize: number;
+    readonly mainTexture: number;
+    readonly sphereTexture: number;
+    readonly sphereMode: string;
+    readonly toonMode: string;
+    readonly toonTexture: number;
+    readonly sharedToon: number;
+    readonly comment: string;
+    readonly faceCount: number;
+}
+
+/** A referenced texture and its resolution status. */
+export interface PmxTextureSummary {
+    readonly sourceIndex: number;
+    readonly storedPath: string;
+    readonly normalizedUri: string;
+    readonly format: string;
+    readonly resolved: boolean;
+}
+
+/** Stable source-index mapping carried through save/re-open. */
+export interface PmxSourceMapping {
+    readonly vertices: readonly number[];
+    readonly materials: readonly number[];
+    readonly faces: readonly number[];
+    readonly textures: readonly number[];
+}
+
+/** Structured PMX import report, attached only to PMX imports. */
+export interface PmxImportReport {
+    readonly complete: boolean;
+    readonly version: number;
+    readonly versionPartial: boolean;
+    readonly softEntries: readonly PmxLossEntry[];
+    readonly fatalEntries: readonly PmxLossEntry[];
+    readonly unevaluated: readonly PmxUnevaluated[];
+    readonly undecodableFormats: readonly string[];
+    readonly materials: readonly PmxMaterialSummary[];
+    readonly textures: readonly PmxTextureSummary[];
+    readonly mapping: PmxSourceMapping;
+}
+
+function toPublicPmx(report: NativePmxImportReport): PmxImportReport {
+    return {
+        complete: report.complete,
+        version: report.version,
+        versionPartial: report.versionPartial,
+        softEntries: report.softEntries.map((entry) => ({ ...entry })),
+        fatalEntries: report.fatalEntries.map((entry) => ({ ...entry })),
+        unevaluated: report.unevaluated.map((entry) => ({ ...entry })),
+        undecodableFormats: [...report.undecodableFormats],
+        materials: report.materials.map((material) => ({ ...material })),
+        textures: report.textures.map((texture) => ({ ...texture })),
+        mapping: { ...report.mapping },
+    };
+}
+
 /** The new project and the report of the import that produced it. */
 export interface ImportedAsset {
     readonly project: Project;
     readonly report: ImportReport;
+    /** Structured PMX loss, material and texture report; absent for OBJ/GLB imports. */
+    readonly pmx: PmxImportReport | null;
 }
 
-/** Imports an OBJ or GLB asset as a fresh project. */
+/** Imports an OBJ, GLB or PMX asset as a fresh project. */
 export async function importAsset(request: ImportAssetRequest): Promise<ImportedAsset> {
     if (request.signal?.aborted) {
         throw new Error('cancelled: the import was aborted before it started');
     }
     const format = request.format.toLowerCase();
-    if (format !== 'obj' && format !== 'glb') {
-        throw new Error(`invalid_input: import format \`${request.format}\` is not \`obj\` or \`glb\``);
+    if (format !== 'obj' && format !== 'glb' && format !== 'pmx') {
+        throw new Error(`invalid_input: import format \`${request.format}\` is not \`obj\`, \`glb\` or \`pmx\``);
     }
     const bytes = request.source instanceof Uint8Array ? request.source : new Uint8Array(request.source);
     const resources = Object.entries(request.resources ?? {}).map(([path, data]) => ({
         path,
         bytes: data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer),
     }));
-    const answer = native.docImportAsset(format, bytes, resources);
+    const answer: NativeImportAssetAnswer = native.docImportAsset(format, bytes, resources, request.strict, request.sourcePath);
     return {
         project: Project.open(answer.document),
         report: {
@@ -73,5 +164,6 @@ export async function importAsset(request: ImportAssetRequest): Promise<Imported
             animations: answer.report.animations,
             warnings: answer.report.warnings,
         },
+        pmx: answer.pmx ? toPublicPmx(answer.pmx) : null,
     };
 }

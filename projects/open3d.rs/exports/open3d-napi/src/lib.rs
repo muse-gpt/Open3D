@@ -3139,16 +3139,163 @@ struct ImportResourceDto {
     bytes: Bytes,
 }
 
+/// One attributed PMX loss or unevaluated shortfall.
+#[object]
+struct PmxLossEntryDto {
+    code: String,
+    message: String,
+    segment: Option<String>,
+    resource_uri: Option<String>,
+    soft: bool,
+}
+
+/// A section present in the PMX but not evaluated in this static stage.
+#[object]
+struct PmxUnevaluatedDto {
+    name: String,
+    declared_count: i32,
+    reason: String,
+}
+
+/// Retained source values for one PMX material.
+#[object]
+struct PmxMaterialSummaryDto {
+    source_index: u32,
+    name_local: String,
+    name_universal: String,
+    diffuse: [f32; 4],
+    specular: [f32; 3],
+    specular_power: f32,
+    ambient: [f32; 3],
+    flags: u8,
+    double_sided: bool,
+    edge_color: [f32; 4],
+    edge_size: f32,
+    main_texture: i32,
+    sphere_texture: i32,
+    sphere_mode: String,
+    toon_mode: String,
+    toon_texture: i32,
+    shared_toon: i32,
+    comment: String,
+    face_count: i32,
+}
+
+/// A referenced texture and its resolution status.
+#[object]
+struct PmxTextureSummaryDto {
+    source_index: u32,
+    stored_path: String,
+    normalized_uri: String,
+    format: String,
+    resolved: bool,
+}
+
+/// Stable source-index mapping carried through save/re-open.
+#[object]
+struct PmxSourceMappingDto {
+    vertices: Vec<u32>,
+    materials: Vec<u32>,
+    faces: Vec<u32>,
+    textures: Vec<u32>,
+}
+
+/// Structured PMX import report attached to a PMX import.
+#[object]
+struct PmxImportReportDto {
+    complete: bool,
+    version: f32,
+    version_partial: bool,
+    soft_entries: Vec<PmxLossEntryDto>,
+    fatal_entries: Vec<PmxLossEntryDto>,
+    unevaluated: Vec<PmxUnevaluatedDto>,
+    undecodable_formats: Vec<String>,
+    materials: Vec<PmxMaterialSummaryDto>,
+    textures: Vec<PmxTextureSummaryDto>,
+    mapping: PmxSourceMappingDto,
+}
+
+fn pmx_loss_entry_dto(entry: &doc::PmxLossEntry) -> PmxLossEntryDto {
+    PmxLossEntryDto {
+        code: entry.code.clone(),
+        message: entry.message.clone(),
+        segment: entry.segment.clone(),
+        resource_uri: entry.resource_uri.clone(),
+        soft: entry.soft,
+    }
+}
+
+fn pmx_material_dto(material: &doc::PmxMaterialSummary) -> PmxMaterialSummaryDto {
+    PmxMaterialSummaryDto {
+        source_index: material.source_index,
+        name_local: material.name_local.clone(),
+        name_universal: material.name_universal.clone(),
+        diffuse: material.diffuse,
+        specular: material.specular,
+        specular_power: material.specular_power,
+        ambient: material.ambient,
+        flags: material.flags,
+        double_sided: material.double_sided,
+        edge_color: material.edge_color,
+        edge_size: material.edge_size,
+        main_texture: material.main_texture as i32,
+        sphere_texture: material.sphere_texture as i32,
+        sphere_mode: material.sphere_mode.clone(),
+        toon_mode: material.toon_mode.clone(),
+        toon_texture: material.toon_texture as i32,
+        shared_toon: material.shared_toon as i32,
+        comment: material.comment.clone(),
+        face_count: material.face_count,
+    }
+}
+
+fn pmx_report_dto(report: &doc::PmxImportReport) -> PmxImportReportDto {
+    PmxImportReportDto {
+        complete: report.complete,
+        version: report.version,
+        version_partial: report.version_partial,
+        soft_entries: report.soft_entries.iter().map(pmx_loss_entry_dto).collect(),
+        fatal_entries: report.fatal_entries.iter().map(pmx_loss_entry_dto).collect(),
+        unevaluated: report
+            .unevaluated
+            .iter()
+            .map(|section| PmxUnevaluatedDto { name: section.name.clone(), declared_count: section.declared_count as i32, reason: section.reason.clone() })
+            .collect(),
+        undecodable_formats: report.undecodable_formats.clone(),
+        materials: report.materials.iter().map(pmx_material_dto).collect(),
+        textures: report
+            .textures
+            .iter()
+            .map(|texture| PmxTextureSummaryDto {
+                source_index: texture.source_index,
+                stored_path: texture.stored_path.clone(),
+                normalized_uri: texture.normalized_uri.clone(),
+                format: texture.format.clone(),
+                resolved: texture.resolved,
+            })
+            .collect(),
+        mapping: PmxSourceMappingDto {
+            vertices: report.mapping.vertices.clone(),
+            materials: report.mapping.materials.clone(),
+            faces: report.mapping.faces.clone(),
+            textures: report.mapping.textures.clone(),
+        },
+    }
+}
+
 /// Answer of one asset import: canonical document text and its report.
 #[object]
 struct ImportAssetAnswer {
     document: String,
     report: ImportReportDto,
+    pmx: Option<PmxImportReportDto>,
 }
 
-/// Imports an OBJ text or GLB binary as a fresh document with optional external resources.
+/// Imports an OBJ text, GLB binary or PMX file as a fresh document with optional
+/// external resources. `strict` rejects PMX shortfalls; the default is a soft
+/// preview that lists its losses. `sourcePath` resolves PMX sibling files on disk.
 #[function(js_name = "docImportAsset")]
-fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportResourceDto>>) -> Result<ImportAssetAnswer> {
+fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportResourceDto>>, strict: Option<bool>, source_path: Option<String>) -> Result<ImportAssetAnswer> {
     let format = doc::AssetFormat::parse(&format).map_err(native_error)?;
     let mut resolved = std::collections::BTreeMap::new();
     for entry in resources.unwrap_or_default() {
@@ -3156,7 +3303,7 @@ fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportRe
             return Err(native_error(Error::invalid_input(format!("duplicate import resource `{}`", entry.path))));
         }
     }
-    let imported = doc::import_asset_with_resources(format, &bytes.0, &resolved).map_err(native_error)?;
+    let imported = doc::import_asset_with_strictness(format, &bytes.0, &resolved, strict.unwrap_or_default(), source_path.as_deref()).map_err(native_error)?;
     Ok(ImportAssetAnswer {
         document: imported.document,
         report: ImportReportDto {
@@ -3171,6 +3318,7 @@ fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportRe
             animations: imported.report.animations,
             warnings: imported.report.warnings,
         },
+        pmx: imported.pmx.as_ref().map(pmx_report_dto),
     })
 }
 

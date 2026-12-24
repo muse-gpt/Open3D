@@ -140,6 +140,15 @@ version = "0.1.0"
 source = "git+https://github.com/oovm/boost.rs.git?rev=8f9877a77ead972b2fcd23eb37a31b6efe9fe58d#8f9877a77ead972b2fcd23eb37a31b6efe9fe58d"
 
 [[package]]
+name = "data-binary-pmx"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=8f9877a77ead972b2fcd23eb37a31b6efe9fe58d#8f9877a77ead972b2fcd23eb37a31b6efe9fe58d"
+dependencies = [
+ "data-binary-core",
+ "media-types",
+]
+
+[[package]]
 name = "data-binary-png"
 version = "0.1.0"
 source = "git+https://github.com/oovm/boost.rs.git?rev=8f9877a77ead972b2fcd23eb37a31b6efe9fe58d#8f9877a77ead972b2fcd23eb37a31b6efe9fe58d"
@@ -698,6 +707,7 @@ dependencies = [
 name = "open3d-exchange"
 version = "0.0.1"
 dependencies = [
+ "data-binary-pmx",
  "geometry",
  "media-mesh",
  "media-types",
@@ -705,6 +715,7 @@ dependencies = [
  "open3d-document",
  "open3d-modeling",
  "open3d-types",
+ "serde",
  "serde_json",
 ]
 

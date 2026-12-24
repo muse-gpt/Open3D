@@ -1,0 +1,465 @@
+//! PMX static import: project the Boost neutral PMX scene onto an editable
+//! Open3D document.
+//!
+//! The Boost `data-binary-pmx` reader owns the container layout, bounds,
+//! index checks, source mapping and loss report. This module only maps its
+//! records onto the neutral mesh document: one definition, one placement,
+//! one material slot per source material and embedded PNG textures. Source
+//! values the current shading surface cannot represent are kept in the PMX
+//! report and listed as unexecuted; they are never folded into a fixed mask
+//! threshold. Skeletons, morphs, physics and 2.1-specific sections stay
+//! unevaluated, as declared by the Boost reader.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use data_binary_pmx::{BuildMode, ImageFormat, MaterialRecord, MemoryResolver, ResourceResolver, normalize_uri};
+use media_types::Error;
+use media_mesh::{CornerNormal, CornerUv, MaterialAlphaMode, Mesh, MeshDocument, TextureUsage};
+
+/// Filesystem-backed PMX resource resolver: every file under the source asset
+/// directory is keyed by its normalized package-relative URI. Path traversal
+/// and absolute shapes are rejected by the shared URI normalizer; basename
+/// ambiguity is refused by the shared disambiguation instead of guessing.
+struct FsResolver {
+    entries: BTreeMap<String, Vec<u8>>,
+    keys: Vec<String>,
+}
+
+fn walk_fs_resolver(dir: &Path, root: &Path, entries: &mut BTreeMap<String, Vec<u8>>, keys: &mut Vec<String>) -> Result<(), Error> {
+    for entry in std::fs::read_dir(dir).map_err(|error| Error::invalid_input(format!("pmx: cannot read `{}`: {error}", dir.display())))? {
+        let entry = entry.map_err(|error| Error::invalid_input(format!("pmx: cannot read directory entry: {error}")))?;
+        let path = entry.path();
+        if path.is_dir() {
+            walk_fs_resolver(&path, root, entries, keys)?;
+            continue;
+        }
+        let relative = path.strip_prefix(root).map_err(|error| Error::invalid_input(format!("pmx: resource path escapes the asset directory: {error}")))?;
+        let uri = normalize_uri(&relative.to_string_lossy()).map_err(pmx_error)?;
+        let bytes = std::fs::read(&path).map_err(|error| Error::invalid_input(format!("pmx: cannot read `{}`: {error}", path.display())))?;
+        if entries.insert(uri.clone(), bytes).is_some() {
+            return Err(Error::invalid_input(format!("pmx: duplicate normalized resource `{uri}`")));
+        }
+        keys.push(uri);
+    }
+    Ok(())
+}
+
+fn fs_resolver(root: &Path) -> Result<FsResolver, Error> {
+    let mut entries = BTreeMap::new();
+    let mut keys = Vec::new();
+    walk_fs_resolver(root, root, &mut entries, &mut keys)?;
+    Ok(FsResolver { entries, keys })
+}
+
+impl ResourceResolver for FsResolver {
+    fn resolve<'a>(&'a self, normalized_uri: &str) -> Option<&'a [u8]> {
+        self.entries.get(normalized_uri).map(Vec::as_slice)
+    }
+
+    fn normalized_keys(&self) -> &[String] {
+        &self.keys
+    }
+}
+
+/// Stable source-index mapping carried through save/re-open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PmxSourceMapping {
+    /// Original PMX vertex index per document vertex, in document order.
+    pub vertices: Vec<u32>,
+    /// Original PMX material index per document material.
+    pub materials: Vec<u32>,
+    /// Original PMX face index per document face.
+    pub faces: Vec<u32>,
+    /// Original PMX texture index per document texture.
+    pub textures: Vec<u32>,
+}
+
+/// One attributed PMX loss or unevaluated shortfall, kept structured instead of
+/// being flattened into a bare string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PmxLossEntry {
+    /// Stable machine-readable code.
+    pub code: String,
+    /// Human-readable description.
+    pub message: String,
+    /// Source segment the entry lives in, if any.
+    pub segment: Option<String>,
+    /// Resource URI the entry is attached to, if any.
+    pub resource_uri: Option<String>,
+    /// Whether this is a recoverable soft shortfall.
+    pub soft: bool,
+}
+
+/// A section present in the PMX but not evaluated in this static stage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PmxUnevaluated {
+    /// Section name (`bone`, `morph`, `rigid_body`).
+    pub name: String,
+    /// Declared record count from the PMX.
+    pub declared_count: i64,
+    /// Why the section is unevaluated in this stage.
+    pub reason: String,
+}
+
+/// Retained source values for one PMX material. Fields without a current
+/// shading slot are kept here for audit; no uniform fallback threshold is
+/// applied to them.
+#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PmxMaterialSummary {
+    /// Original PMX material index.
+    pub source_index: u32,
+    /// Local-language material name.
+    pub name_local: String,
+    /// Universal-language material name.
+    pub name_universal: String,
+    /// Diffuse colour, RGBA.
+    pub diffuse: [f32; 4],
+    /// Specular colour.
+    pub specular: [f32; 3],
+    /// Specular strength.
+    pub specular_power: f32,
+    /// Ambient colour.
+    pub ambient: [f32; 3],
+    /// Raw drawing-flag byte, retained as stored.
+    pub flags: u8,
+    /// Derived double-sided flag.
+    pub double_sided: bool,
+    /// Outline colour, RGBA.
+    pub edge_color: [f32; 4],
+    /// Outline width.
+    pub edge_size: f32,
+    /// Main texture index, `-1` when absent.
+    pub main_texture: i64,
+    /// Sphere texture index, `-1` when absent.
+    pub sphere_texture: i64,
+    /// Sphere blend mode label.
+    pub sphere_mode: String,
+    /// Toon reference mode label.
+    pub toon_mode: String,
+    /// Independent toon texture index, `-1` when shared or absent.
+    pub toon_texture: i64,
+    /// Shared toon table index when shared, otherwise `-1`.
+    pub shared_toon: i64,
+    /// Material memo string.
+    pub comment: String,
+    /// Number of face indices in this material's range.
+    pub face_count: i32,
+}
+
+/// A referenced texture and its resolution status.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PmxTextureSummary {
+    /// Original PMX texture index.
+    pub source_index: u32,
+    /// Path exactly as stored in the PMX.
+    pub stored_path: String,
+    /// Normalized package-relative URI used for resolution.
+    pub normalized_uri: String,
+    /// Detected image container label.
+    pub format: String,
+    /// Whether the resource bytes were resolved.
+    pub resolved: bool,
+}
+
+/// Structured PMX import report, attached to a document imported from PMX.
+#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PmxImportReport {
+    /// Whether the document is complete versus a soft preview.
+    pub complete: bool,
+    /// Declared file version.
+    pub version: f32,
+    /// Whether this version is only partially evaluable.
+    pub version_partial: bool,
+    /// Recoverable shortfalls and missing optional resources.
+    pub soft_entries: Vec<PmxLossEntry>,
+    /// Fatal losses that blocked a complete document in strict mode.
+    pub fatal_entries: Vec<PmxLossEntry>,
+    /// Sections retained as source data but not evaluated.
+    pub unevaluated: Vec<PmxUnevaluated>,
+    /// Texture containers the shared decoders cannot decode yet.
+    pub undecodable_formats: Vec<String>,
+    /// Per-material retained source values.
+    pub materials: Vec<PmxMaterialSummary>,
+    /// Per-texture resolution status.
+    pub textures: Vec<PmxTextureSummary>,
+    /// Stable source-index mapping.
+    pub mapping: PmxSourceMapping,
+}
+
+fn pmx_error(error: data_binary_pmx::PmxError) -> Error {
+    error.into_media_error()
+}
+
+fn color_hex(rgba: [f32; 4]) -> String {
+    let channel = |value: f32| -> u8 {
+        let value = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+        let srgb = if value <= 0.003_130_8 { 12.92 * value } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 };
+        (srgb.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    let [r, g, b, a] = rgba;
+    let alpha = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if alpha >= 255 {
+        format!("#{:02x}{:02x}{:02x}", channel(r), channel(g), channel(b))
+    } else {
+        format!("#{:02x}{:02x}{:02x}{:02x}", channel(r), channel(g), channel(b), alpha)
+    }
+}
+
+fn loss_entry(entry: &data_binary_pmx::LossEntry) -> PmxLossEntry {
+    PmxLossEntry {
+        code: entry.code.clone(),
+        message: entry.message.clone(),
+        segment: entry.segment.clone(),
+        resource_uri: entry.resource_uri.clone(),
+        soft: entry.soft,
+    }
+}
+
+fn loss_entry_line(entry: &data_binary_pmx::LossEntry) -> String {
+    let context = match (&entry.segment, &entry.resource_uri) {
+        (Some(segment), Some(uri)) => format!("segment {segment}, resource {uri}"),
+        (Some(segment), None) => format!("segment {segment}"),
+        (None, Some(uri)) => format!("resource {uri}"),
+        (None, None) => String::new(),
+    };
+    if context.is_empty() {
+        format!("[{}] {}", entry.code, entry.message)
+    } else {
+        format!("[{}] {} ({context})", entry.code, entry.message)
+    }
+}
+
+/// Imports PMX bytes into a fresh editable document.
+///
+/// `resources` maps normalized package-relative URIs to texture bytes. When
+/// `root` is present, sibling files under that directory are resolved through a
+/// filesystem resolver instead. When `strict` is true any soft or hard
+/// shortfall rejects the import; otherwise a read-only preview is produced
+/// with its losses listed.
+///
+/// # Errors
+/// A malformed container, an out-of-range index, an unresolved required
+/// resource, a cancellation, a budget limit or a strict-mode rejection is
+/// mapped to the shared `media-types` error with segment, source index and
+/// URI context preserved.
+pub fn import_pmx_asset(
+    bytes: &[u8],
+    resources: &BTreeMap<String, Vec<u8>>,
+    strict: bool,
+    root: Option<&Path>,
+) -> Result<(MeshDocument, media_mesh::ImportReport, PmxImportReport), Error> {
+    let memory: MemoryResolver;
+    let filesystem: FsResolver;
+    let resolver: &dyn ResourceResolver = match root {
+        Some(root) => {
+            filesystem = fs_resolver(root)?;
+            &filesystem
+        }
+        None => {
+            memory = MemoryResolver::from_map(resources.clone()).map_err(pmx_error)?;
+            &memory
+        }
+    };
+    let mode = if strict { BuildMode::Strict } else { BuildMode::SoftPreview };
+    let imported = data_binary_pmx::import_pmx(bytes, resolver, mode).map_err(pmx_error)?;
+
+    let mut mesh = Mesh::new();
+    let vertex_ids: Vec<media_mesh::VertexId> = imported
+        .vertices
+        .iter()
+        .map(|vertex| mesh.add_vertex(vertex.position))
+        .collect();
+
+    let mut uv_samples: Vec<CornerUv> = Vec::new();
+    let mut normal_samples: Vec<CornerNormal> = Vec::new();
+    let mut live_faces: Vec<(media_mesh::FaceId, i64)> = Vec::with_capacity(imported.faces.len());
+
+    for face in &imported.faces {
+        let mut corners = [0u32; 3];
+        let mut loop_ids = Vec::with_capacity(3);
+        for (slot, &corner) in face.corners.iter().enumerate() {
+            let Some(vertex) = vertex_ids.get(corner as usize) else {
+                return Err(Error::invalid_input(format!("pmx: face {} references missing vertex {corner}", face.source_index)));
+            };
+            corners[slot] = corner;
+            loop_ids.push(*vertex);
+        }
+        let face_id = mesh
+            .add_face(&loop_ids)
+            .map_err(|error| Error::invalid_input(format!("pmx: face {}: {}", face.source_index, error.message)))?;
+        for (corner, vertex_index) in corners.iter().enumerate() {
+            let Some(vertex) = imported.vertices.get(*vertex_index as usize) else { continue };
+            uv_samples.push(CornerUv { face: face_id, corner: corner as u32, uv: vertex.uv });
+            if vertex.normal.iter().all(|value| value.is_finite()) && vertex.normal.iter().map(|v| v * v).sum::<f32>() > 1e-12 {
+                normal_samples.push(CornerNormal { face: face_id, corner: corner as u32, normal: vertex.normal });
+            }
+        }
+        live_faces.push((face_id, face.material));
+    }
+
+    if live_faces.is_empty() {
+        return Err(Error::invalid_input("pmx: the file has no live triangle faces"));
+    }
+
+    if !uv_samples.is_empty() {
+        mesh.set_corner_uvs(&uv_samples)?;
+    }
+    if !normal_samples.is_empty() {
+        mesh.set_corner_normals(&normal_samples)?;
+    }
+
+    let mut document = MeshDocument::new();
+
+    // Resolve embedded textures: only PNG containers the shared document can
+    // store are embedded; every other resolved container is listed in the
+    // warnings instead of being silently dropped.
+    let mut texture_warnings: Vec<String> = Vec::new();
+    let mut texture_slots: Vec<Option<u16>> = Vec::with_capacity(imported.textures.len());
+    for texture in &imported.textures {
+        let Some(bytes) = resolver.resolve(&texture.normalized_uri) else {
+            texture_slots.push(None);
+            continue;
+        };
+        let slot = if texture.format == ImageFormat::Png {
+            let name = if texture.stored_path.is_empty() { texture.normalized_uri.clone() } else { texture.stored_path.clone() };
+            document.add_texture(&name, "image/png", bytes.to_vec()).ok()
+        } else {
+            texture_warnings.push(format!(
+                "texture `{}` container `{}` is not stored by the editable document",
+                texture.normalized_uri,
+                texture.format.as_str()
+            ));
+            None
+        };
+        texture_slots.push(slot);
+    }
+
+    let mut material_slots: Vec<u16> = Vec::with_capacity(imported.materials.len());
+    let mut material_summaries: Vec<PmxMaterialSummary> = Vec::with_capacity(imported.materials.len());
+    for material in &imported.materials {
+        let name = material.name_local.trim();
+        let name = if name.is_empty() { material.name_universal.trim() } else { name };
+        let name = if name.is_empty() { "material" } else { name };
+        let slot = document.add_material(name, &color_hex(material.diffuse))?;
+        document.set_material_base_factor(slot, Some(material.diffuse))?;
+        let alpha_mode = if material.diffuse[3] < 1.0 { MaterialAlphaMode::Blend } else { MaterialAlphaMode::Opaque };
+        document.set_material_surface(slot, alpha_mode, 0.5, material.double_sided)?;
+        if material.main_texture >= 0 {
+            if let Some(Some(texture_slot)) = texture_slots.get(material.main_texture as usize) {
+                document.assign_texture_usage(slot, Some(*texture_slot), TextureUsage::Base)?;
+            }
+        }
+        material_slots.push(slot);
+        material_summaries.push(material_summary(material));
+    }
+
+    for (face_id, material_index) in &live_faces {
+        if let Some(slot) = material_slots.get(*material_index as usize) {
+            mesh.set_material(*face_id, *slot)?;
+        }
+    }
+
+    let model_name = imported.info.name_local.trim();
+    let model_name = if model_name.is_empty() { imported.info.name_universal.trim() } else { model_name };
+    let model_name = if model_name.is_empty() { "pmx-import" } else { model_name };
+    let definition = document.add_definition(model_name, mesh)?;
+    document.add_object(model_name, definition, geometry::Affine3::IDENTITY)?;
+
+    let mut warnings = collect_warnings(&imported.losses);
+    warnings.extend(texture_warnings);
+    let report = media_mesh::ImportReport {
+        definitions: document.definitions().len(),
+        objects: document.objects().len(),
+        materials: document.materials().len(),
+        vertices: vertex_ids.len(),
+        faces: live_faces.len(),
+        uv_corners: uv_samples.len(),
+        joints: 0,
+        textures: document.textures().len(),
+        animations: 0,
+        warnings,
+    };
+
+    let pmx_report = PmxImportReport {
+        complete: imported.complete,
+        version: imported.header.version,
+        version_partial: imported.header.version_partial,
+        soft_entries: imported.losses.soft_entries.iter().map(loss_entry).collect(),
+        fatal_entries: imported.losses.fatal_entries.iter().map(loss_entry).collect(),
+        unevaluated: imported
+            .losses
+            .unevaluated
+            .iter()
+            .map(|section| PmxUnevaluated { name: section.name.clone(), declared_count: section.declared_count, reason: section.reason.clone() })
+            .collect(),
+        undecodable_formats: imported.losses.undecodable_formats.clone(),
+        materials: material_summaries,
+        textures: imported
+            .textures
+            .iter()
+            .map(|texture| PmxTextureSummary {
+                source_index: texture.source_index,
+                stored_path: texture.stored_path.clone(),
+                normalized_uri: texture.normalized_uri.clone(),
+                format: texture.format.as_str().to_owned(),
+                resolved: texture.resolved,
+            })
+            .collect(),
+        mapping: PmxSourceMapping {
+            vertices: imported.mapping.vertices.clone(),
+            materials: imported.mapping.materials.clone(),
+            faces: imported.mapping.faces.clone(),
+            textures: imported.mapping.textures.clone(),
+        },
+    };
+
+    Ok((document, report, pmx_report))
+}
+
+fn material_summary(material: &MaterialRecord) -> PmxMaterialSummary {
+    PmxMaterialSummary {
+        source_index: material.source_index,
+        name_local: material.name_local.clone(),
+        name_universal: material.name_universal.clone(),
+        diffuse: material.diffuse,
+        specular: material.specular,
+        specular_power: material.specular_power,
+        ambient: material.ambient,
+        flags: material.flags,
+        double_sided: material.double_sided,
+        edge_color: material.edge_color,
+        edge_size: material.edge_size,
+        main_texture: material.main_texture,
+        sphere_texture: material.sphere_texture,
+        sphere_mode: format!("{:?}", material.sphere_mode),
+        toon_mode: format!("{:?}", material.toon_mode),
+        toon_texture: material.toon_texture,
+        shared_toon: material.shared_toon,
+        comment: material.comment.clone(),
+        face_count: material.face_count,
+    }
+}
+
+fn collect_warnings(losses: &data_binary_pmx::model::LossReport) -> Vec<String> {
+    let mut warnings: Vec<String> = Vec::new();
+    for entry in &losses.soft_entries {
+        warnings.push(loss_entry_line(entry));
+    }
+    for entry in &losses.fatal_entries {
+        warnings.push(loss_entry_line(entry));
+    }
+    for section in &losses.unevaluated {
+        warnings.push(format!("{}: {} record(s) not evaluated: {}", section.name, section.declared_count, section.reason));
+    }
+    for entry in &losses.undecodable_formats {
+        warnings.push(format!("texture container `{entry}` is not decoded by the shared image stage"));
+    }
+    warnings
+}
