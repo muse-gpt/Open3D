@@ -189,6 +189,121 @@ fn blend_half_red_over_blue_matches_the_hand_mixed_pixel() {
     assert!((center[2] as i32 - 188).abs() <= 4, "blue channel: {center:?}");
 }
 
+/// Two stacked quads: near z=100, far z=0. Returns (doc, near_id, far_id).
+fn two_layer_custom(
+    near_mode: MaterialAlphaMode,
+    near_alpha: f32,
+    near_rgb: [f32; 3],
+    far_mode: MaterialAlphaMode,
+    far_alpha: f32,
+    far_rgb: [f32; 3],
+) -> (MeshDocument, u32, u32) {
+    let mut doc = MeshDocument::new();
+    let near_slot = doc.add_material("near", "#ff0000").expect("near slot");
+    let far_slot = doc.add_material("far", "#0000ff").expect("far slot");
+    surface(&mut doc, near_slot, near_mode, near_alpha, 0.5, near_rgb);
+    surface(&mut doc, far_slot, far_mode, far_alpha, 0.5, far_rgb);
+    let near_def = doc.add_definition("near", quad(near_slot)).expect("near definition");
+    let far_def = doc.add_definition("far", quad(far_slot)).expect("far definition");
+    let near = doc.add_object("near", near_def, Affine3::translate([0.0, 0.0, 100.0])).expect("near");
+    let far = doc.add_object("far", far_def, Affine3::translate([0.0, 0.0, 0.0])).expect("far");
+    (doc, near.0, far.0)
+}
+
+#[test]
+fn zero_alpha_blend_over_opaque_back_reveals_the_back_layer() {
+    // R-A2: a near Blend with alpha 0 is dropped by the shared evaluator, so the
+    // pixel and the hit belong to the opaque back layer, not the empty near one.
+    let (doc, near, far) = two_layer_custom(
+        MaterialAlphaMode::Blend,
+        0.0,
+        [1.0, 0.0, 0.0],
+        MaterialAlphaMode::Opaque,
+        1.0,
+        [0.0, 0.0, 1.0],
+    );
+    let hit = pick(&doc).hit.expect("the dropped near layer reveals the opaque back");
+    assert_eq!(hit.object, far, "zero-alpha Blend does not own the pixel");
+    assert_ne!(hit.object, near, "the empty near layer is not a hit target");
+    assert!(hit.depth_mm.is_finite(), "the back layer depth is recorded");
+    let image = decode(png(&render(&doc, vec![Pass::Material]), "material"));
+    let center = image.pixel(CENTER_X, CENTER_Y);
+    assert!(center[2] > 150 && center[0] < 80, "reads the blue opaque back layer: {center:?}");
+}
+
+#[test]
+fn zero_alpha_blend_over_a_valid_blend_reads_the_valid_layer() {
+    // The dropped near Blend leaves the valid far Blend as the frontmost
+    // contributing layer; the background stays behind it.
+    let (doc, near, far) = two_layer_custom(
+        MaterialAlphaMode::Blend,
+        0.0,
+        [1.0, 0.0, 0.0],
+        MaterialAlphaMode::Blend,
+        0.6,
+        [0.0, 0.0, 1.0],
+    );
+    let hit = pick(&doc).hit.expect("the valid Blend layer owns the pixel");
+    assert_eq!(hit.object, far, "the zero-alpha near layer does not beat the valid Blend");
+    assert_ne!(hit.object, near, "the empty near layer is not a hit target");
+    assert!(hit.depth_mm.is_finite(), "the valid Blend depth is recorded");
+    let image = decode(png(&render(&doc, vec![Pass::Material]), "material"));
+    let center = image.pixel(CENTER_X, CENTER_Y);
+    assert!(center[2] > 80, "reads the blue valid Blend layer: {center:?}");
+}
+
+#[test]
+fn two_zero_alpha_blend_layers_leave_no_pixel_and_no_hit() {
+    // Two zero-alpha Blends contribute nothing; the pixel is background.
+    let (doc, near, far) = two_layer_custom(
+        MaterialAlphaMode::Blend,
+        0.0,
+        [1.0, 0.0, 0.0],
+        MaterialAlphaMode::Blend,
+        0.0,
+        [0.0, 0.0, 1.0],
+    );
+    let image = decode(png(&render(&doc, vec![Pass::Material]), "material"));
+    assert_eq!(image.count_non_background(), 0, "zero-alpha Blends leave ghost pixels");
+    let hit = pick(&doc).hit;
+    assert!(hit.is_none(), "zero-alpha Blends leave a ghost hit");
+    assert_ne!(hit.as_ref().map(|h| h.object), Some(near));
+    assert_ne!(hit.as_ref().map(|h| h.object), Some(far));
+}
+
+#[test]
+fn two_valid_blend_layers_keep_color_and_id_whatever_order_submitted() {
+    // Two valid Blends: the frontmost valid fragment owns the ID in both orders;
+    // the mixed colour does not flip with submission order.
+    let mut pixels: Vec<[u8; 3]> = Vec::new();
+    for near_first in [true, false] {
+        let mut doc = MeshDocument::new();
+        let near_slot = doc.add_material("near", "#ff0000").expect("near slot");
+        let far_slot = doc.add_material("far", "#0000ff").expect("far slot");
+        surface(&mut doc, near_slot, MaterialAlphaMode::Blend, 0.5, 0.5, [1.0, 0.0, 0.0]);
+        surface(&mut doc, far_slot, MaterialAlphaMode::Blend, 0.5, 0.5, [0.0, 0.0, 1.0]);
+        let near_def = doc.add_definition("near", quad(near_slot)).expect("near definition");
+        let far_def = doc.add_definition("far", quad(far_slot)).expect("far definition");
+        let (near_id, far_id) = if near_first {
+            let n = doc.add_object("near", near_def, Affine3::translate([0.0, 0.0, 100.0])).expect("near");
+            let f = doc.add_object("far", far_def, Affine3::translate([0.0, 0.0, 0.0])).expect("far");
+            (n.0, f.0)
+        } else {
+            let f = doc.add_object("far", far_def, Affine3::translate([0.0, 0.0, 0.0])).expect("far");
+            let n = doc.add_object("near", near_def, Affine3::translate([0.0, 0.0, 100.0])).expect("near");
+            (n.0, f.0)
+        };
+        let hit = pick(&doc).hit.expect("a valid Blend owns the pixel");
+        assert_eq!(hit.object, near_id, "frontmost valid Blend owns the ID");
+        assert_ne!(hit.object, far_id, "the back valid Blend does not own the ID");
+        let image = decode(png(&render(&doc, vec![Pass::Material]), "material"));
+        pixels.push(image.pixel(CENTER_X, CENTER_Y));
+    }
+    assert_eq!(pixels[0], pixels[1], "mixed colour is stable across submission order");
+    let center = pixels[0];
+    assert!(center[0] > center[1] && center[2] > center[1], "mixed red/blue keeps dark green: {center:?}");
+}
+
 #[test]
 fn blend_reads_the_back_layer_not_the_background_whichever_order_was_submitted() {
     for near_first in [true, false] {
