@@ -312,7 +312,10 @@ impl Project {
     /// Refused as `closed` after close, or the export diagnostic.
     pub fn export_glb(&self, options: &GlbOptions) -> Result<GlbExport, Error> {
         let snapshot = self.session.snapshot()?;
-        open3d_exchange::export_glb_document(snapshot.read()?, options)
+        let (document, styling) = snapshot.read_styled()?;
+        let mut export = open3d_exchange::export_glb_document(document, options)?;
+        export.losses.extend(open3d_exchange::styling_export_losses(styling));
+        Ok(export)
     }
 
     /// Canonical text for an explicit save; history is never saved.

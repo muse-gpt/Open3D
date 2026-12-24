@@ -280,6 +280,48 @@ fn collect_glb_losses(document: &media_mesh::MeshDocument, options: &GlbOptions)
     losses
 }
 
+/// R4/R5 product character controls have no glTF representation; enumerate the
+/// product-only styling that a binary GLB export drops. Mesh losses come from
+/// [`collect_glb_losses`]; the host appends this to the same report.
+#[must_use]
+pub fn styling_export_losses(styling: &open3d_document::style::Styling) -> Vec<GlbLoss> {
+    let mut losses = Vec::new();
+    let outline = styling.outline_style();
+    if outline.enabled {
+        losses.push(GlbLoss {
+            code: "outline-styling-dropped".into(),
+            disposition: GlbLossDisposition::Dropped,
+            target: "outline".into(),
+            detail: "R5 outline categories, sub-pixel width, distance scale, local colour and anti-aliasing are product styling not represented in glTF".into(),
+        });
+    }
+    let mut character = false;
+    for style in styling.materials.values() {
+        if style.face_shadow.abs() > 1e-6
+            || style.bang_strength.abs() > 1e-6
+            || style.hair_aniso.abs() > 1e-6
+            || style.hair_secondary.abs() > 1e-6
+            || style.hair_offset.abs() > 1e-6
+            || style.hair_root.abs() > 1e-6
+            || style.hair_tip.abs() > 1e-6
+            || style.hair_transmission.abs() > 1e-6
+            || style.eye_secondary
+        {
+            character = true;
+            break;
+        }
+    }
+    if character {
+        losses.push(GlbLoss {
+            code: "character-shading-dropped".into(),
+            disposition: GlbLossDisposition::Dropped,
+            target: "material".into(),
+            detail: "R4 face shadow, protection, bang projection, hair anisotropic highlight, root/tip mask and eye secondary highlight are product styling not represented in glTF".into(),
+        });
+    }
+    losses
+}
+
 /// One binary glTF export result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlbExport {
