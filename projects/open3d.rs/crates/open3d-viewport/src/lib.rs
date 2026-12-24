@@ -4,12 +4,54 @@
 //! options and pass bytes cross the binding as typed data, never as JSON text.
 //! Host spellings (`verticalSize`, `coveredPixels`) belong to the export
 //! projections, not to this crate.
+//!
+//! ## Single-frame contract
+//!
+//! Projection, near/far clipping, perspective-correct interpolation, depth,
+//! back-face culling, MASK discarding, object and material ids, normals, UVs
+//! and weights are evaluated in one place: the Boost `media_viewport` rasteriser
+//! (`render_document_with`). This crate holds no second evaluator of its own.
+//!
+//! Every channel read from one picture comes from one rasterisation of that
+//! same subject. The render path encodes its pass images from the frame its
+//! evaluation produced; the pick path reads the authority channels from its
+//! evaluation of the identical subject. The Boost evaluator is deterministic
+//! and side-effect free, so two evaluations of the identical subject agree.
+//!
+//! The neutral frame is the sole authority for:
+//!
+//! * visibility and coverage (`covered_pixels`): the frame's depth buffer; a
+//!   pixel the evaluator never reached reports [`NO_OBJECT`];
+//! * the object id, material slot, depth, normal and UV returned by a pick:
+//!   the frame's per-pixel channels at that pixel, so a hit always lands on the
+//!   surface the picture drew.
+//!
+//! ### Transparent layers
+//!
+//! The authority channels record the frontmost fragment that survived the near
+//! and far planes, back-face culling and MASK discard. A BLEND fragment does not
+//! create a separate pick target: a blend layer behind any recorded fragment is
+//! not picked, and a blend layer that is the frontmost fragment is picked by its
+//! recorded object, material, depth, normal and UV. The material pass then
+//! composites blend layers far-to-near over the opaque fragment; that composite
+//! does not change which surface a pixel picks. Coverage counts every pixel
+//! reached by a non-discarded fragment, opaque or blend.
+//!
+//! ### Styled extension contract
+//!
+//! A future styled layer must shade pixels already present in the neutral frame.
+//! It must not rasterise a second copy of the scene to decide visibility,
+//! coverage, object id, material, depth, normal or UV, and it must not report
+//! pick or coverage from its own buffers. If a styled pass overlays independent
+//! inking, it sits on top of the neutral picture but the authority channels
+//! stay those of the neutral frame.
 
 #![deny(missing_docs)]
 
+use media_mesh::MeshDocument;
 use media_types::Error;
 
-pub use media_viewport::{Bone, Camera, Pass, Projection, ReviewOptions, Shade};
+pub use media_viewport::{Bone, Camera, NO_OBJECT, Pass, Projection, ReviewOptions, Shade};
 pub use open3d_animation::{RenderClip, RenderPose};
 
 use open3d_animation::doc::subject_document;
@@ -206,11 +248,39 @@ pub fn camera(
     built.with_clip(near.unwrap_or(built.near), far.unwrap_or(built.far))
 }
 
-/// Renders one resident revision through one camera and returns the pass bytes.
-pub fn render_document(document: &media_mesh::MeshDocument, request: &RenderRequest) -> Result<RenderResult, Error> {
+/// Resolves attached models and evaluates the posed or clipped subject once.
+///
+/// Both the render path and the pick path go through this, so a picture and a
+/// hit are evaluated from the same subject. The rasterisation itself stays in
+/// Boost; this only resolves the model layer and applies the pose or clip.
+fn evaluated_subject(
+    document: &MeshDocument,
+    pose: Option<&RenderPose>,
+    clip: Option<&RenderClip>,
+) -> Result<MeshDocument, Error> {
     let resolved = open3d_modeling::model::resolve_models(document)?;
-    let document = &resolved;
-    let subject = subject_document(document, request.pose.as_ref(), request.clip.as_ref())?;
+    subject_document(&resolved, pose, clip)
+}
+
+/// Rasterises the evaluated subject through the Boost evaluator once.
+///
+/// This is the single frame the neutral channels come from. Tests read it to
+/// verify visibility, coverage, object id, material, depth, normal and UV off
+/// one evaluation; host-facing render and pick keep their own Boost entry
+/// points so pass images and pick results stay byte-compatible.
+fn neutral_frame(
+    subject: &MeshDocument,
+    camera: &Camera,
+    width: u32,
+    height: u32,
+    weight_joint: Option<u32>,
+) -> Result<media_viewport::Render, Error> {
+    media_viewport::render_document_with(subject, camera, width, height, weight_joint)
+}
+
+/// Renders one resident revision through one camera and returns the pass bytes.
+pub fn render_document(document: &MeshDocument, request: &RenderRequest) -> Result<RenderResult, Error> {
+    let subject = evaluated_subject(document, request.pose.as_ref(), request.clip.as_ref())?;
     let review = media_viewport::review(&subject, &request.camera, request.width, request.height, &request.options)?;
     let mut passes = Vec::new();
     for pass in review.passes() {
@@ -228,24 +298,26 @@ pub fn render_typed(document: &str, request: &RenderRequest) -> Result<RenderRes
 }
 
 /// Picks the frontmost surface at one pixel of a resident revision.
-pub fn pick_document(document: &media_mesh::MeshDocument, request: &PickRequest) -> Result<PickResult, Error> {
-    let resolved = open3d_modeling::model::resolve_models(document)?;
-    let document = &resolved;
+///
+/// The hit is read from the same Boost frame authority channels described in
+/// the module docs: the frontmost non-discarded fragment at the pixel.
+pub fn pick_document(document: &MeshDocument, request: &PickRequest) -> Result<PickResult, Error> {
     if request.width == 0 || request.height == 0 || request.x >= request.width || request.y >= request.height {
         return Err(Error::invalid_input(format!(
             "pick: pixel ({}, {}) is outside a {}x{} frame",
             request.x, request.y, request.width, request.height
         )));
     }
-    let subject = subject_document(document, request.pose.as_ref(), request.clip.as_ref())?;
-    let render = media_viewport::render_document(&subject, &request.camera, request.width, request.height)?;
+    let resolved = open3d_modeling::model::resolve_models(document)?;
+    let subject = subject_document(&resolved, request.pose.as_ref(), request.clip.as_ref())?;
+    let render = neutral_frame(&subject, &request.camera, request.width, request.height, None)?;
     let index = request.y as usize * request.width as usize + request.x as usize;
     let object_id = render.object_ids[index];
-    let hit = if object_id == media_viewport::NO_OBJECT {
+    let hit = if object_id == NO_OBJECT {
         None
     }
     else {
-        let object = document
+        let object = resolved
             .objects()
             .iter()
             .find(|object| object.id.0 == object_id)
@@ -276,7 +348,7 @@ pub fn pick_typed(document: &str, request: &PickRequest) -> Result<PickResult, E
 mod tests {
     use super::*;
     use geometry::Vec3;
-    use media_mesh::{FaceSelection, Influence, VertexId};
+    use media_mesh::{FaceSelection, Influence, MaterialAlphaMode, Mesh, MeshDocument, VertexId};
     use open3d_animation::clip::{ClipDeclaration, LoopMode, ObjectKey, ObjectTrack, RotationKey, RotationTrack, TimeWindow};
     use open3d_animation::command::{AnimationCommand, JointRecord, JointRole};
     use open3d_animation::doc::run_animation;
@@ -628,5 +700,231 @@ mod tests {
         let out_of_range = bound.replace("\"joint\":0", "\"joint\":7");
         let error = render_typed(&out_of_range, &posed_request).expect_err("joint 7 does not exist");
         assert!(error.message.contains("joint 7 of 1"), "{}", error.message);
+    }
+
+    // ----- R1: single-frame visibility, coverage, pick and transparent policy -----
+
+    use geometry::Affine3;
+
+    fn ortho_camera() -> Camera {
+        Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 40.0).expect("a camera")
+    }
+
+    /// One XY quad facing +Z; `reversed` turns the loop against the front winding.
+    fn quad_mesh(reversed: bool, material: u16) -> Mesh {
+        let mut mesh = Mesh::default();
+        let bl = mesh.add_vertex([-10.0, -10.0, 0.0]);
+        let br = mesh.add_vertex([10.0, -10.0, 0.0]);
+        let tr = mesh.add_vertex([10.0, 10.0, 0.0]);
+        let tl = mesh.add_vertex([-10.0, 10.0, 0.0]);
+        let loop_ids = if reversed { vec![bl, tl, tr, br] } else { vec![bl, br, tr, tl] };
+        let face = mesh.add_face(&loop_ids).expect("a quad");
+        mesh.set_material(face, material).expect("face material");
+        mesh
+    }
+
+    /// Evaluates the shared neutral frame off a bare document for channel checks.
+    fn frame_of(document: &MeshDocument, camera: &Camera, width: u32, height: u32) -> Result<media_viewport::Render, Error> {
+        let subject = evaluated_subject(document, None, None)?;
+        neutral_frame(&subject, camera, width, height, None)
+    }
+
+    #[test]
+    fn front_layer_owns_channels_and_pick_while_back_layer_stays_hidden() {
+        let mut document = MeshDocument::new();
+        let red_slot = document.add_material("red", "#ff0000").expect("red slot");
+        let blue_slot = document.add_material("blue", "#0000ff").expect("blue slot");
+        let red = document.add_definition("red", quad_mesh(false, red_slot)).expect("red definition");
+        let blue = document.add_definition("blue", quad_mesh(false, blue_slot)).expect("blue definition");
+        let near = document.add_object("near", red, Affine3::translate([0.0, 0.0, 100.0])).expect("near object");
+        let _far = document.add_object("far", blue, Affine3::translate([0.0, 0.0, 0.0])).expect("far object");
+
+        let camera = ortho_camera();
+        let frame = frame_of(&document, &camera, 32, 32).expect("frame");
+        let center = 16 * 32 + 16;
+        assert_eq!(frame.object_ids[center], near.0, "center hits the near layer");
+        assert_eq!(frame.materials[center], red_slot, "center reads the near material");
+        assert!((399.0..=401.0).contains(&frame.depth_mm[center]), "near depth ~400: {}", frame.depth_mm[center]);
+        let covered: usize = frame.object_ids.iter().filter(|id| **id != NO_OBJECT).count();
+        assert_eq!(frame.covered, covered, "coverage counts exactly the non-empty pixels");
+
+        let subject = evaluated_subject(&document, None, None).expect("subject");
+        let image = frame.material(&subject, &Shade { ambient: 1.0, ..Shade::default() });
+        let color = center * 4;
+        assert!(image[color] > image[color + 2], "the material colour is the red front, not the blue back");
+
+        let hit = pick_document(&document, &PickRequest { camera, width: 32, height: 32, x: 16, y: 16, pose: None, clip: None })
+            .expect("center pick")
+            .hit
+            .expect("a center hit");
+        assert_eq!(hit.object, near.0);
+        assert_eq!(hit.name, "near");
+        assert_eq!(hit.material, red_slot);
+        assert!((399.0..=401.0).contains(&hit.depth_mm));
+
+        let empty = pick_document(
+            &document,
+            &PickRequest { camera: ortho_camera(), width: 32, height: 32, x: 0, y: 0, pose: None, clip: None },
+        )
+        .expect("corner pick");
+        assert!(empty.hit.is_none(), "an empty pixel has no hit");
+    }
+
+    #[test]
+    fn swapping_submission_order_keeps_the_same_frontmost_frame() {
+        let build = |near_first: bool| -> MeshDocument {
+            let mut document = MeshDocument::new();
+            let red_slot = document.add_material("red", "#ff0000").expect("red slot");
+            let blue_slot = document.add_material("blue", "#0000ff").expect("blue slot");
+            let red = document.add_definition("red", quad_mesh(false, red_slot)).expect("red definition");
+            let blue = document.add_definition("blue", quad_mesh(false, blue_slot)).expect("blue definition");
+            let near = Affine3::translate([0.0, 0.0, 100.0]);
+            let far = Affine3::translate([0.0, 0.0, 0.0]);
+            if near_first {
+                document.add_object("near", red, near).expect("near object");
+                document.add_object("far", blue, far).expect("far object");
+            } else {
+                document.add_object("far", blue, far).expect("far object");
+                document.add_object("near", red, near).expect("near object");
+            }
+            document
+        };
+        let first = frame_of(&build(true), &ortho_camera(), 32, 32).expect("first frame");
+        let second = frame_of(&build(false), &ortho_camera(), 32, 32).expect("second frame");
+        let center = 16 * 32 + 16;
+        assert_eq!(second.materials[center], first.materials[center], "depth decides the material, not submission order");
+        assert!((second.depth_mm[center] - first.depth_mm[center]).abs() < 1e-4, "depth agrees");
+        assert_eq!(second.covered, first.covered, "coverage agrees");
+    }
+
+    #[test]
+    fn reversed_winding_is_culled_single_sided_kept_double_sided() {
+        let mut document = MeshDocument::new();
+        let slot = document.add_material("red", "#ff0000").expect("slot");
+        let def = document.add_definition("sheet", quad_mesh(true, slot)).expect("definition");
+        let object = document.add_object("sheet", def, Affine3::IDENTITY).expect("object");
+        document.set_material_surface(slot, MaterialAlphaMode::Opaque, 0.5, false).expect("surface");
+
+        let single = frame_of(&document, &ortho_camera(), 32, 32).expect("single-sided frame");
+        let center = 16 * 32 + 16;
+        assert_eq!(single.object_ids[center], NO_OBJECT, "single-sided reversed loop is culled");
+        assert_eq!(single.covered, 0, "the culled sheet covers nothing");
+
+        document.set_material_surface(slot, MaterialAlphaMode::Opaque, 0.5, true).expect("double sided");
+        let double = frame_of(&document, &ortho_camera(), 32, 32).expect("double-sided frame");
+        assert_eq!(double.object_ids[center], object.0, "double-sided reversed loop stays visible");
+        assert!(double.covered > 0, "the double-sided sheet covers pixels");
+    }
+
+    #[test]
+    fn mask_at_half_cutoff_discards_low_alpha_keeps_high_alpha() {
+        let mut document = MeshDocument::new();
+        let near_slot = document.add_material("near", "#ff0000").expect("near slot");
+        let far_slot = document.add_material("far", "#0000ff").expect("far slot");
+        let near_def = document.add_definition("near", quad_mesh(false, near_slot)).expect("near definition");
+        let far_def = document.add_definition("far", quad_mesh(false, far_slot)).expect("far definition");
+        let near = document.add_object("near", near_def, Affine3::translate([0.0, 0.0, 100.0])).expect("near object");
+        let far = document.add_object("far", far_def, Affine3::translate([0.0, 0.0, 0.0])).expect("far object");
+        document.set_material_surface(near_slot, MaterialAlphaMode::Mask, 0.5, false).expect("mask cutoff");
+
+        let camera = ortho_camera();
+        document.set_material_base_factor(near_slot, Some([1.0, 0.0, 0.0, 0.25])).expect("low alpha");
+        let low = frame_of(&document, &camera, 32, 32).expect("low-alpha frame");
+        let center = 16 * 32 + 16;
+        assert_eq!(low.object_ids[center], far.0, "0.25 alpha is masked away");
+        assert_eq!(low.materials[center], far_slot, "the far blue shows through");
+
+        document.set_material_base_factor(near_slot, Some([1.0, 0.0, 0.0, 0.75])).expect("high alpha");
+        let high = frame_of(&document, &camera, 32, 32).expect("high-alpha frame");
+        assert_eq!(high.object_ids[center], near.0, "0.75 alpha survives the cutoff");
+        assert_eq!(high.materials[center], near_slot);
+    }
+
+    #[test]
+    fn blend_layer_composites_over_opaque_instead_of_keeping_only_nearest() {
+        let mut document = MeshDocument::new();
+        let near_slot = document.add_material("near", "#ff0000").expect("near slot");
+        let far_slot = document.add_material("far", "#0000ff").expect("far slot");
+        let near_def = document.add_definition("near", quad_mesh(false, near_slot)).expect("near definition");
+        let far_def = document.add_definition("far", quad_mesh(false, far_slot)).expect("far definition");
+        let near = document.add_object("near", near_def, Affine3::translate([0.0, 0.0, 100.0])).expect("near object");
+        let _far = document.add_object("far", far_def, Affine3::translate([0.0, 0.0, 0.0])).expect("far object");
+        document.set_material_surface(near_slot, MaterialAlphaMode::Blend, 0.5, false).expect("blend");
+        document.set_material_base_factor(near_slot, Some([1.0, 0.0, 0.0, 0.5])).expect("red alpha");
+
+        let camera = ortho_camera();
+        let subject = evaluated_subject(&document, None, None).expect("subject");
+        let frame = neutral_frame(&subject, &camera, 32, 32, None).expect("frame");
+        let center = 16 * 32 + 16;
+        assert_eq!(frame.object_ids[center], near.0, "the blend fragment owns the frontmost pick channel");
+
+        let shade = Shade { ambient: 1.0, ..Shade::default() };
+        let image = frame.material(&subject, &shade);
+        let offset = center * 4;
+        // Linear half-red over half-blue: [0.5, 0, 0.5] -> sRGB 188/0/188.
+        assert_eq!(image[offset], 188, "R is half red over blue");
+        assert_eq!(image[offset + 1], 0, "G stays zero");
+        assert_eq!(image[offset + 2], 188, "B is half blue over red");
+        assert_eq!(image[offset + 3], 255, "opaque output alpha");
+    }
+
+    #[test]
+    fn layer_in_front_of_the_near_plane_is_clipped() {
+        let mut document = MeshDocument::new();
+        let slot = document.add_material("red", "#ff0000").expect("slot");
+        let def = document.add_definition("sheet", quad_mesh(false, slot)).expect("definition");
+        document.add_object("sheet", def, Affine3::translate([0.0, 0.0, 450.0])).expect("object");
+        // Eye at 500, near 100: the sheet at z=450 sits 50 mm away, inside the near plane.
+        let camera = Camera::orthographic([0.0, 0.0, 500.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], 40.0)
+            .expect("camera")
+            .with_clip(100.0, 100_000.0)
+            .expect("clip");
+        let frame = frame_of(&document, &camera, 32, 32).expect("frame");
+        assert_eq!(frame.covered, 0, "the near-plane layer is clipped");
+        let pick = pick_document(
+            &document,
+            &PickRequest { camera, width: 32, height: 32, x: 16, y: 16, pose: None, clip: None },
+        )
+        .expect("center pick");
+        assert!(pick.hit.is_none(), "the clipped layer cannot be picked");
+    }
+
+    #[test]
+    fn coplanar_tie_keeps_the_first_submitted_surface() {
+        let mut document = MeshDocument::new();
+        let first_slot = document.add_material("first", "#ff0000").expect("first slot");
+        let second_slot = document.add_material("second", "#0000ff").expect("second slot");
+        let first_def = document.add_definition("first", quad_mesh(false, first_slot)).expect("first definition");
+        let second_def = document.add_definition("second", quad_mesh(false, second_slot)).expect("second definition");
+        let first = document.add_object("first", first_def, Affine3::translate([0.0, 0.0, 100.0])).expect("first object");
+        let _second = document.add_object("second", second_def, Affine3::translate([0.0, 0.0, 100.0])).expect("second object");
+
+        let frame = frame_of(&document, &ortho_camera(), 32, 32).expect("frame");
+        let center = 16 * 32 + 16;
+        assert_eq!(frame.object_ids[center], first.0, "strict equal depth keeps the first submitted");
+        assert_eq!(frame.materials[center], first_slot);
+    }
+
+    #[test]
+    fn default_options_keep_the_neutral_picture_and_coverage() {
+        let mut document = MeshDocument::new();
+        let slot = document.add_material("red", "#ff0000").expect("slot");
+        let def = document.add_definition("sheet", quad_mesh(false, slot)).expect("definition");
+        document.add_object("sheet", def, Affine3::translate([0.0, 0.0, 100.0])).expect("object");
+        let camera = ortho_camera();
+        let request = RenderRequest {
+            camera,
+            width: 32,
+            height: 32,
+            pose: None,
+            clip: None,
+            options: ReviewOptions { passes: vec![Pass::Material, Pass::ObjectId], ..ReviewOptions::default() },
+        };
+        let result = render_document(&document, &request).expect("render");
+        let subject = evaluated_subject(&document, None, None).expect("subject");
+        let frame = neutral_frame(&subject, &camera, 32, 32, None).expect("frame");
+        assert_eq!(result.covered_pixels, frame.covered, "reported coverage matches the neutral frame");
+        assert!(result.covered_pixels > 0, "the sheet is in frame");
+        assert_eq!(result.passes.len(), 2, "one PNG per requested pass");
     }
 }
