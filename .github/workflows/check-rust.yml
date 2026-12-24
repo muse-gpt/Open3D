@@ -26,7 +26,11 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
+      # Boost 候选依赖闭包（data.text.core）使用 nightly 特性（core_intrinsics /
+      # checked_type_aliases / portable_simd），stable 无法编译；与 Boost 仓 CI 一致走 nightly。
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-07
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: acceptance
