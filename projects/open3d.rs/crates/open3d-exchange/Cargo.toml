@@ -16,9 +16,14 @@ open3d-animation = { path = "../open3d-animation" }
 geometry = { workspace = true }
 media-mesh = { workspace = true }
 media-types = { workspace = true }
+media-image = { workspace = true }
 data-binary-pmx = { workspace = true }
 data-binary-pmd = { workspace = true }
 data-binary-fbx = { workspace = true }
+data-binary-glb = { workspace = true }
+data-binary-vmd = { workspace = true }
+data-binary-vpd = { workspace = true }
+data-text-vrm = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]

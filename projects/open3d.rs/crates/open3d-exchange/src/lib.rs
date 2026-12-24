@@ -7,6 +7,7 @@
 #![deny(missing_docs)]
 
 mod common;
+mod companion;
 mod fbx;
 mod pmd;
 mod pmx;
@@ -17,6 +18,8 @@ use media_types::Error;
 use open3d_document::decode_document;
 
 use open3d_animation::clip::ClipDeclaration;
+
+pub use companion::{CompanionLoss, CompanionReport, CompanionKind, VrmReport, decode_texture, import_vmd, import_vpd, import_vrm_sidecar};
 
 /// Exchange formats an asset import accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +40,12 @@ pub enum AssetFormat {
     Pmd,
     /// FBX 7.x static mesh container.
     Fbx,
+    /// VRM 1.0/0.x avatar over a glTF carrier.
+    Vrm,
+    /// VMD companion motion data.
+    Vmd,
+    /// VPD companion pose data.
+    Vpd,
 }
 
 impl AssetFormat {
@@ -51,8 +60,11 @@ impl AssetFormat {
             "mqo" => Ok(Self::Mqo),
             "pmd" => Ok(Self::Pmd),
             "fbx" => Ok(Self::Fbx),
+            "vrm" => Ok(Self::Vrm),
+            "vmd" => Ok(Self::Vmd),
+            "vpd" => Ok(Self::Vpd),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd` or `fbx`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd` or `vpd`"
             ))),
         }
     }
@@ -66,6 +78,10 @@ pub struct ImportedAsset {
     pub report: media_mesh::ImportReport,
     /// Structured PMX report, present only for PMX imports.
     pub pmx: Option<pmx::PmxImportReport>,
+    /// Structured VRM sidecar, present only for VRM imports.
+    pub vrm: Option<VrmReport>,
+    /// Structured VMD/VPD companion report, present only for companion imports.
+    pub companion: Option<CompanionReport>,
 }
 
 pub use pmx::{PmxImportReport, PmxLossEntry, PmxMaterialSummary, PmxSourceMapping, PmxTextureSummary, PmxUnevaluated};
@@ -104,7 +120,7 @@ pub fn import_asset_with_strictness(
     let on_disk = |resources: &BTreeMap<String, Vec<u8>>| -> Result<BTreeMap<String, Vec<u8>>, Error> {
         common::fs_map(resource_root, resources)
     };
-    let (mut document, report, pmx) = match format {
+    let (mut document, report, pmx, vrm, companion) = match format {
         AssetFormat::Obj => {
             let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("obj: the file is not UTF-8: {error}")))?;
             // Keep the legacy resource-free OBJ path when there are no companion
@@ -116,43 +132,63 @@ pub fn import_asset_with_strictness(
                 let map = on_disk(resources)?;
                 media_mesh::import_obj_with_resources(text, &map)?
             };
-            (document, report, None)
+            (document, report, None, None, None)
         }
         AssetFormat::Glb => {
             let (document, report) = media_mesh::import_glb_with_resources(bytes, resources)?;
-            (document, report, None)
+            (document, report, None, None, None)
         }
         AssetFormat::Pmx => {
             let (document, report, pmx) = pmx::import_pmx_asset(bytes, resources, strict, resource_root)?;
-            (document, report, Some(pmx))
+            (document, report, Some(pmx), None, None)
         }
         AssetFormat::Gltf => {
             let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("gltf: the file is not UTF-8: {error}")))?;
             let map = on_disk(resources)?;
             let (document, report) = media_mesh::import_gltf(text, &map)?;
-            (document, report, None)
+            (document, report, None, None, None)
         }
         AssetFormat::Stl => {
             let (document, report) = media_mesh::import_stl(bytes)?;
-            (document, report, None)
+            (document, report, None, None, None)
         }
         AssetFormat::Mqo => {
             let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("mqo: the file is not UTF-8: {error}")))?;
             let map = on_disk(resources)?;
             let (document, report) = media_mesh::import_mqo(text, &map)?;
-            (document, report, None)
+            (document, report, None, None, None)
         }
         AssetFormat::Pmd => {
             let (document, report) = pmd::import_pmd_asset(bytes, resources, strict, resource_root)?;
-            (document, report, None)
+            (document, report, None, None, None)
         }
         AssetFormat::Fbx => {
             let (document, report) = fbx::import_fbx_asset(bytes, resources, strict, resource_root)?;
-            (document, report, None)
+            (document, report, None, None, None)
+        }
+        AssetFormat::Vrm => {
+            let chunks = data_binary_glb::read(bytes).map_err(|source| Error::invalid_input(source.to_string()))?;
+            let json_text = chunks.json_text().map_err(|source| Error::invalid_input(source.to_string()))?;
+            let map = on_disk(resources)?;
+            let (document, report) = media_mesh::import_gltf(json_text, &map)?;
+            let vrm = import_vrm_sidecar(json_text)?;
+            (document, report, None, Some(vrm), None)
+        }
+        AssetFormat::Vmd => {
+            let companion = import_vmd(bytes, strict)?;
+            let document = media_mesh::MeshDocument::new();
+            let report = media_mesh::ImportReport::default();
+            (document, report, None, None, Some(companion))
+        }
+        AssetFormat::Vpd => {
+            let companion = import_vpd(bytes, strict)?;
+            let document = media_mesh::MeshDocument::new();
+            let report = media_mesh::ImportReport::default();
+            (document, report, None, None, Some(companion))
         }
     };
     document.stamp(1)?;
-    Ok(ImportedAsset { document: document.to_json()?, report, pmx })
+    Ok(ImportedAsset { document: document.to_json()?, report, pmx, vrm, companion })
 }
 /// Checks the document at rest and at one evaluated instant, answering a report.
 ///
@@ -945,5 +981,158 @@ mod tests {
         assert!(error.message.contains("mqo"), "{}", error.message);
         assert!(error.message.contains("pmd"), "{}", error.message);
         assert!(error.message.contains("fbx"), "{}", error.message);
+        assert!(error.message.contains("vrm"), "{}", error.message);
+        assert!(error.message.contains("vmd"), "{}", error.message);
+        assert!(error.message.contains("vpd"), "{}", error.message);
+    }
+
+    // ---------- VRM sidecar over a GLB carrier ----------
+
+    fn vrm_glb_carrier() -> Vec<u8> {
+        let json = r#"{
+          "asset": { "version": "2.0" },
+          "extensions": {
+            "VRM": {
+              "meta": { "name": "Test", "version": "1.0", "authors": ["A"], "thumbnailImage": 0 },
+              "humanoid": { "humanoidBones": [{ "bone": "hips", "node": 0 }] },
+              "expressions": { "preset": { "aa": { "meshes": [{ "mesh": 0, "blendShapeIndex": 0 }] } } },
+              "lookAt": { "type": "headBone", "offsetFromHeadBone": [0, 0.1, 0], "rangeHorizontalInner": 10 },
+              "springBone": { "boneGroups": [{ "name": "hair", "bones": [1], "colliderGroups": [0] }] }
+            }
+          },
+          "scenes": [{ "nodes": [0] }],
+          "nodes": [{ "mesh": 0 }],
+          "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+          "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0] }],
+          "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": 36, "target": 34962 }],
+          "buffers": [{ "uri": "mesh.bin", "byteLength": 36 }]
+        }"#;
+        data_binary_glb::write(json.as_bytes(), &[]).expect("glb carrier")
+    }
+
+    #[test]
+    fn vrm_import_keeps_the_sidecar_facts() {
+        let glb = vrm_glb_carrier();
+        let mut resources = BTreeMap::new();
+        let mut bin = Vec::new();
+        for value in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        resources.insert("mesh.bin".to_owned(), bin);
+        let imported = import_asset_with_strictness(AssetFormat::Vrm, &glb, &resources, false, None).expect("vrm imports");
+        let vrm = imported.vrm.expect("vrm sidecar attached");
+        assert_eq!(vrm.schema, "1.0");
+        assert_eq!(vrm.name.as_deref(), Some("Test"));
+        assert_eq!(vrm.authors, vec!["A"]);
+        assert_eq!(vrm.humanoid_bones, 1);
+        assert_eq!(vrm.expressions, 1);
+        assert!(vrm.has_look_at);
+        assert_eq!(vrm.spring_bone_groups, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+    }
+
+    #[test]
+    fn vrm_rejects_a_plain_glb_without_vrm() {
+        let json = r#"{ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [] }], "nodes": [] }"#;
+        let glb = data_binary_glb::write(json.as_bytes(), &[]).expect("glb");
+        assert!(import_asset(AssetFormat::Vrm, &glb).is_err());
+    }
+
+    // ---------- VPD companion ----------
+
+    #[test]
+    fn vpd_companion_imports_bone_and_expression_poses() {
+        let text = "Vocaloid Pose Data file\nmodel\nbone1\n1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0\neye\n0.5\n";
+        let imported = import_asset(AssetFormat::Vpd, text.as_bytes()).expect("vpd imports");
+        let companion = imported.companion.expect("companion report attached");
+        assert_eq!(companion.kind, CompanionKind::Vpd);
+        assert_eq!(companion.bone_records, 1);
+        assert_eq!(companion.expression_records, 1);
+        assert!(companion.complete);
+        assert_eq!(companion.camera_records, 0);
+    }
+
+    #[test]
+    fn vpd_rejects_a_foreign_signature() {
+        let bytes = b"NOTAPOSE DATA\nmodel\nbone1\n1, 2, 3, 0, 0, 0, 1\n";
+        assert!(import_asset(AssetFormat::Vpd, bytes).is_err());
+    }
+
+    // ---------- VMD companion ----------
+
+    fn vmd_fixture() -> Vec<u8> {
+        let mut buf = Vec::new();
+        let signature = "Vocaloid Motion Data 0002";
+        let mut sig = vec![0u8; 30];
+        sig[..signature.len()].copy_from_slice(signature.as_bytes());
+        buf.extend_from_slice(&sig);
+        let mut name = vec![0u8; 20];
+        name[..5].copy_from_slice(b"model");
+        buf.extend_from_slice(&name);
+
+        // One bone keyframe.
+        buf.extend_from_slice(&1i32.to_le_bytes());
+        let mut bone = vec![0u8; 15];
+        bone[..5].copy_from_slice(b"bone1");
+        buf.extend_from_slice(&bone);
+        buf.extend_from_slice(&0i32.to_le_bytes());
+        for v in [1.0f32, 2.0, 3.0] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [0.0f32, 0.0, 0.0, 1.0] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        buf.extend_from_slice(&[7u8; 64]);
+
+        // One expression keyframe.
+        buf.extend_from_slice(&1i32.to_le_bytes());
+        let mut expr = vec![0u8; 15];
+        expr[..3].copy_from_slice(b"eye");
+        buf.extend_from_slice(&expr);
+        buf.extend_from_slice(&10i32.to_le_bytes());
+        buf.extend_from_slice(&0.5f32.to_le_bytes());
+
+        // No camera track.
+        buf.extend_from_slice(&0i32.to_le_bytes());
+        buf
+    }
+
+    #[test]
+    fn vmd_companion_imports_bone_expression_and_camera_counts() {
+        let bytes = vmd_fixture();
+        let imported = import_asset(AssetFormat::Vmd, &bytes).expect("vmd imports");
+        let companion = imported.companion.expect("companion report attached");
+        assert_eq!(companion.kind, CompanionKind::Vmd);
+        assert_eq!(companion.bone_records, 1);
+        assert_eq!(companion.expression_records, 1);
+        assert_eq!(companion.camera_records, 0);
+        assert!(companion.complete);
+    }
+
+    #[test]
+    fn vmd_rejects_a_foreign_signature() {
+        assert!(import_asset(AssetFormat::Vmd, b"NOT A VMD FILE PADDING PADDING").is_err());
+    }
+
+    // ---------- shared texture dispatch ----------
+
+    #[test]
+    fn texture_dispatch_decodes_png_and_rejects_unknown_extension() {
+        let png = data_binary_png::encode_png(1, 1, &[10, 20, 30, 255]).expect("png stub");
+        let bitmap = decode_texture("textures/a.png", &png).expect("png decodes");
+        assert_eq!((bitmap.width, bitmap.height), (1, 1));
+        let error = decode_texture("textures/a.xyz", &png).expect_err("unknown texture");
+        assert!(error.message.contains("xyz"), "{}", error.message);
+    }
+
+    #[test]
+    fn texture_dispatch_routes_raster_formats_to_shared_decoders() {
+        // Empty bytes must reach the format decoder and fail with a stable
+        // decoder error rather than a wrong-signature or an empty bitmap.
+        for uri in ["tga/blank.tga", "bmp/blank.bmp", "dds/blank.dds", "psd/blank.psd", "exr/blank.exr"] {
+            let error = decode_texture(uri, &[]).expect_err("empty texture rejected");
+            assert!(error.message.contains("texture_uri") || error.code() == "media", "{}", error.message);
+        }
     }
 }
