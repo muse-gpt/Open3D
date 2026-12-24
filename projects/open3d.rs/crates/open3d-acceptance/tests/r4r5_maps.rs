@@ -127,6 +127,7 @@ fn r4_protect_map_lifts_the_protected_half_of_the_unlit_face() {
     let image = decode(&render_typed(&document, &request([0.0, 1.0, 0.0], 0.0, [0, 0, 0])).expect("render"));
     let left = image.pixel(10, 20);
     let right = image.pixel(30, 20);
+    eprintln!("protect left={left:?} right={right:?}");
     assert!(left[0] > right[0], "protected half keeps light: {left:?} vs {right:?}");
     assert!(right[0] < 40, "unprotected half falls to the shadow: {right:?}");
 }
@@ -157,6 +158,7 @@ fn r4_bang_map_dims_the_band_where_it_falls() {
     let image = decode(&render_typed(&document, &request([0.0, 1.0, 0.0], 0.0, [0, 0, 0])).expect("render"));
     let top = image.pixel(20, 10);
     let bottom = image.pixel(20, 30);
+    eprintln!("bang top={top:?} bottom={bottom:?}");
     assert!(top[0] < bottom[0], "bang band is dimmed: {top:?} vs {bottom:?}");
 }
 
@@ -186,6 +188,7 @@ fn r4_hair_flow_rotation_leaves_the_base_albedo_unchanged() {
     };
     let a = sample(flow_a);
     let b = sample(flow_b);
+    eprintln!("flow a={a:?} b={b:?}");
     assert_eq!(a, b, "a 90° flow rotation does not touch the base albedo: {a:?} vs {b:?}");
 }
 
@@ -212,6 +215,7 @@ fn r4_root_tip_mask_gates_the_strand_highlight_along_the_strand() {
     let image = decode(&render_typed(&document, &request([0.0, 0.0, 1.0], 1.0, [0, 0, 0])).expect("render"));
     let tip = image.pixel(20, 10);
     let root = image.pixel(20, 30);
+    eprintln!("root-tip tip={tip:?} root={root:?}");
     assert!(tip[0] >= root[0], "tip side keeps the strand enhancement: {tip:?} vs {root:?}");
 }
 
@@ -240,5 +244,6 @@ fn r4_eye_catchlight_toggle_changes_the_center_pixel() {
     };
     let on = sample(true);
     let off = sample(false);
+    eprintln!("eye glint on={on:?} off={off:?}");
     assert!(on[0] > off[0], "secondary eye glint brightens the eye: {on:?} vs {off:?}");
 }
