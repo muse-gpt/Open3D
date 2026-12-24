@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use media_mesh::{ChangeSet, MeshDocument};
 use media_types::Error;
 
-use crate::doc::decode_document;
+use crate::doc::{decode_styled, encode_styled, StyledDocument};
+use crate::style::Styling;
 
 fn closed(message: &str) -> Error {
     Error { code: "closed", message: message.to_owned(), context: Vec::new() }
@@ -26,7 +27,7 @@ fn closed(message: &str) -> Error {
 /// as `closed`.
 #[derive(Clone)]
 pub struct Snapshot {
-    document: Arc<MeshDocument>,
+    document: Arc<StyledDocument>,
     session_closed: Arc<AtomicBool>,
     disposed: Arc<AtomicBool>,
 }
@@ -35,7 +36,7 @@ impl Snapshot {
     /// Revision this snapshot pinned.
     #[must_use]
     pub fn revision(&self) -> u32 {
-        self.document.revision
+        self.document.document.revision
     }
 
     /// Reads the pinned document.
@@ -44,13 +45,28 @@ impl Snapshot {
     /// Returns `closed` after [`Snapshot::dispose`] or once the owning session
     /// has been closed.
     pub fn read(&self) -> Result<&MeshDocument, Error> {
+        self.check_open()?;
+        Ok(&self.document.document)
+    }
+
+    /// Reads the pinned document together with its styling extension.
+    ///
+    /// # Errors
+    /// Returns `closed` after [`Snapshot::dispose`] or once the owning session
+    /// has been closed.
+    pub fn read_styled(&self) -> Result<(&MeshDocument, &Styling), Error> {
+        self.check_open()?;
+        Ok((&self.document.document, &self.document.styling))
+    }
+
+    fn check_open(&self) -> Result<(), Error> {
         if self.disposed.load(Ordering::Acquire) {
             return Err(closed("the snapshot was disposed"));
         }
         if self.session_closed.load(Ordering::Acquire) {
             return Err(closed("the session was closed"));
         }
-        Ok(&self.document)
+        Ok(())
     }
 
     /// Releases the snapshot; later reads are refused.
@@ -71,8 +87,8 @@ pub struct SessionCommit<R> {
 }
 
 struct SessionState {
-    current: Arc<MeshDocument>,
-    history: Vec<Arc<MeshDocument>>,
+    current: Arc<StyledDocument>,
+    history: Vec<Arc<StyledDocument>>,
     cursor: usize,
 }
 
@@ -86,7 +102,7 @@ impl DocumentSession {
     /// A new session over an empty document at revision zero.
     #[must_use]
     pub fn new() -> Self {
-        let current = Arc::new(MeshDocument::new());
+        let current = Arc::new(StyledDocument { document: MeshDocument::new(), styling: Styling::default() });
         Self {
             gate: Arc::new(AtomicBool::new(false)),
             state: Some(SessionState { history: vec![Arc::clone(&current)], current, cursor: 0 }),
@@ -98,7 +114,7 @@ impl DocumentSession {
     /// # Errors
     /// A malformed or unknown document is refused with the codec's error.
     pub fn open(text: &str) -> Result<Self, Error> {
-        let current = Arc::new(decode_document(text)?);
+        let current = Arc::new(decode_styled(text)?);
         Ok(Self {
             gate: Arc::new(AtomicBool::new(false)),
             state: Some(SessionState { history: vec![Arc::clone(&current)], current, cursor: 0 }),
@@ -137,7 +153,7 @@ impl DocumentSession {
     /// # Errors
     /// Refused as `closed` once the session is closed.
     pub fn revision(&self) -> Result<u32, Error> {
-        Ok(self.state()?.current.revision)
+        Ok(self.state()?.current.document.revision)
     }
 
     /// Pins the current revision as an immutable snapshot.
@@ -176,7 +192,9 @@ impl DocumentSession {
     /// final validation publishes a new revision, history entry and snapshot.
     /// Any failure leaves the revision, current snapshot, history and redo
     /// branch untouched. `base` must equal the current revision when declared,
-    /// otherwise the whole transaction is refused as `stale_revision`.
+    /// otherwise the whole transaction is refused as `stale_revision`. Styling
+    /// is carried through unchanged; use [`DocumentSession::transact_styled`]
+    /// when the closure edits it.
     ///
     /// # Errors
     /// `closed` after close, `stale_revision` for a stale base, or whatever the
@@ -186,13 +204,25 @@ impl DocumentSession {
         base: Option<u32>,
         run: impl FnOnce(&mut MeshDocument) -> Result<R, Error>,
     ) -> Result<SessionCommit<R>, Error> {
+        self.transact_styled(base, |document, _| run(document))
+    }
+
+    /// Runs one atomic transaction that may edit the document and its styling.
+    ///
+    /// # Errors
+    /// Same refusals as [`DocumentSession::transact`].
+    pub fn transact_styled<R>(
+        &mut self,
+        base: Option<u32>,
+        run: impl FnOnce(&mut MeshDocument, &mut Styling) -> Result<R, Error>,
+    ) -> Result<SessionCommit<R>, Error> {
         let state = self.state()?;
         let mut working = (*state.current).clone();
-        working.begin_edit(base)?;
-        let result = run(&mut working)?;
-        working.validate()?;
-        let changes = working.changes_since(&state.current);
-        let revision = working.revision;
+        working.document.begin_edit(base)?;
+        let result = run(&mut working.document, &mut working.styling)?;
+        working.document.validate()?;
+        let changes = working.document.changes_since(&state.current.document);
+        let revision = working.document.revision;
         let next = Arc::new(working);
         let state = self.state_mut()?;
         state.history.truncate(state.cursor + 1);
@@ -210,11 +240,11 @@ impl DocumentSession {
     pub fn undo(&mut self, base: Option<u32>) -> Result<SessionCommit<()>, Error> {
         let state = self.state()?;
         if let Some(base) = base
-            && base != state.current.revision
+            && base != state.current.document.revision
         {
             return Err(Error::stale(format!(
                 "the session is at revision {}, the call was based on {base}",
-                state.current.revision
+                state.current.document.revision
             )));
         }
         if state.cursor == 0 {
@@ -231,11 +261,11 @@ impl DocumentSession {
     pub fn redo(&mut self, base: Option<u32>) -> Result<SessionCommit<()>, Error> {
         let state = self.state()?;
         if let Some(base) = base
-            && base != state.current.revision
+            && base != state.current.document.revision
         {
             return Err(Error::stale(format!(
                 "the session is at revision {}, the call was based on {base}",
-                state.current.revision
+                state.current.document.revision
             )));
         }
         if state.cursor + 1 >= state.history.len() {
@@ -248,9 +278,9 @@ impl DocumentSession {
         let state = self.state()?;
         let target = Arc::clone(&state.history[cursor]);
         let mut working = (*target).clone();
-        let revision = state.current.revision + 1;
-        working.stamp(revision)?;
-        let changes = working.changes_since(&state.current);
+        let revision = state.current.document.revision + 1;
+        working.document.stamp(revision)?;
+        let changes = working.document.changes_since(&state.current.document);
         let next = Arc::new(working);
         let state = self.state_mut()?;
         state.cursor = cursor;
@@ -263,7 +293,8 @@ impl DocumentSession {
     /// # Errors
     /// Refused as `closed` after close, or the codec's error.
     pub fn save(&self) -> Result<String, Error> {
-        self.state()?.current.to_json()
+        let current = &self.state()?.current;
+        encode_styled(&current.document, &current.styling)
     }
 }
 
@@ -294,5 +325,24 @@ mod tests {
         session.close();
         assert!(pinned.read().is_err(), "closing invalidates outstanding snapshots");
         assert!(session.revision().is_err());
+    }
+
+    #[test]
+    fn styling_survives_transactions_save_undo_and_redo() {
+        let mut session = DocumentSession::new();
+        let patch = crate::style::MaterialStylePatch { class: Some(crate::style::ShadingClass::Metal), ..Default::default() };
+        session
+            .transact_styled(Some(0), |_, styling| styling.apply_material_style(0, &patch).map(|_| ()))
+            .expect("style transaction");
+        let saved = session.save().expect("save");
+        assert!(saved.contains("\"styling\""), "styling is written beside the neutral fields");
+        let reopened = DocumentSession::open(&saved).expect("reopen");
+        let snapshot = reopened.snapshot().expect("snapshot");
+        let (_, styling) = snapshot.read_styled().expect("read");
+        assert_eq!(styling.style_for(0).class, crate::style::ShadingClass::Metal);
+        session.undo(Some(1)).expect("undo");
+        assert_eq!(session.save().expect("save").contains("\"styling\""), false, "undo restores the unstyled state");
+        session.redo(Some(2)).expect("redo");
+        assert!(session.save().expect("save").contains("\"styling\""), "redo restores styling");
     }
 }

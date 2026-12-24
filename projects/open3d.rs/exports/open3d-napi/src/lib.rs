@@ -914,6 +914,120 @@ struct WardrobeProjectPlanDto {
     migrations: Vec<WardrobeMigrationDto>,
 }
 
+/// Partial material style update from JavaScript.
+#[object(deny_unknown_fields)]
+struct MaterialStylePatchDto {
+    class: Option<String>,
+    bands: Option<Vec<f32>>,
+    band_gains: Option<Vec<f32>>,
+    shadow_tint: Option<[f32; 3]>,
+    rim_color: Option<[f32; 3]>,
+    rim_strength: Option<f32>,
+    rim_power: Option<f32>,
+    specular_color: Option<[f32; 3]>,
+    specular_strength: Option<f32>,
+    specular_power: Option<f32>,
+    emission: Option<[f32; 3]>,
+    emission_strength: Option<f32>,
+    backlight: Option<f32>,
+    backlight_color: Option<[f32; 3]>,
+    transparency_cutoff: Option<f32>,
+    mask_floor: Option<f32>,
+    double_sided: Option<bool>,
+}
+
+/// Partial outline update from JavaScript.
+#[object(deny_unknown_fields)]
+struct OutlinePatchDto {
+    enabled: Option<bool>,
+    color: Option<[u8; 3]>,
+    width: Option<f32>,
+    distance_scale: Option<f32>,
+    reference_distance: Option<f32>,
+    seams: Option<String>,
+    min_depth: Option<f32>,
+    max_depth: Option<f32>,
+}
+
+/// One face corner reference from JavaScript.
+#[object(deny_unknown_fields)]
+struct CornerRefDto {
+    face: u32,
+    corner: u32,
+}
+
+/// One absolute corner normal from JavaScript.
+#[object(deny_unknown_fields)]
+struct CornerNormalDto {
+    face: u32,
+    corner: u32,
+    normal: [f32; 3],
+}
+
+/// One absolute vertex normal from JavaScript.
+#[object(deny_unknown_fields)]
+struct VertexNormalDto {
+    vertex: u32,
+    normal: [f32; 3],
+}
+
+/// One material style projection.
+#[object]
+struct MaterialStyleDto {
+    class: String,
+    bands: Vec<f32>,
+    band_gains: Vec<f32>,
+    shadow_tint: [f32; 3],
+    rim_color: [f32; 3],
+    rim_strength: f32,
+    rim_power: f32,
+    specular_color: [f32; 3],
+    specular_strength: f32,
+    specular_power: f32,
+    emission: [f32; 3],
+    emission_strength: f32,
+    backlight: f32,
+    backlight_color: [f32; 3],
+    transparency_cutoff: f32,
+    mask_floor: f32,
+    double_sided: bool,
+}
+
+/// One texture binding projection.
+#[object]
+struct TextureBindingDto {
+    texture: u16,
+    wrap_u: String,
+    wrap_v: String,
+    filter: String,
+    channel: Option<String>,
+}
+
+/// One outline style projection.
+#[object]
+struct OutlineStyleDto {
+    enabled: bool,
+    color: [u8; 3],
+    width: f32,
+    distance_scale: f32,
+    reference_distance: f32,
+    seams: String,
+    min_depth: Option<f32>,
+    max_depth: Option<f32>,
+}
+
+/// One custom normal validation report.
+#[object]
+struct NormalsReportDto {
+    definition: Option<u32>,
+    corners: usize,
+    vertices: usize,
+    flipped: usize,
+    invalid: usize,
+    unreferenced: usize,
+    mean_alignment: f32,
+}
+
 /// One authoring command in JavaScript spelling, converted to the typed core enum.
 #[object(tag = "kind", deny_unknown_fields)]
 enum CommandDto {
@@ -1145,6 +1259,34 @@ enum CommandDto {
     DetachModel { path: String },
     SetModelRoot { path: String, transform: TrsDto },
     SetModelPort { path: String, port: String, capability: String, version: Option<u32> },
+    SetMaterialStyle { slot: u16, style: MaterialStylePatchDto },
+    SetTextureBinding {
+        slot: u16,
+        usage: String,
+        texture: Nullable<u16>,
+        wrap_u: Option<String>,
+        wrap_v: Option<String>,
+        filter: Option<String>,
+        channel: Option<String>,
+    },
+    SetOutline {
+        enabled: Option<bool>,
+        color: Option<[u8; 3]>,
+        width: Option<f32>,
+        distance_scale: Option<f32>,
+        reference_distance: Option<f32>,
+        seams: Option<String>,
+        min_depth: Option<f32>,
+        max_depth: Option<f32>,
+    },
+    SetMaterialOutline { slot: u16, outline: Option<OutlinePatchDto> },
+    SetGroupOutline { definition: u32, group: String, outline: Option<OutlinePatchDto> },
+    SetCornerNormals { definition: u32, normals: Vec<CornerNormalDto> },
+    SetVertexNormals { definition: u32, normals: Vec<VertexNormalDto> },
+    OffsetNormals { definition: u32, corners: Vec<CornerRefDto>, delta: [f32; 3] },
+    RelaxNormals { definition: u32, corners: Option<Vec<CornerRefDto>>, iterations: Option<u32>, strength: Option<f32> },
+    ClearNormals { definition: u32 },
+    ValidateNormals { definition: Option<u32> },
 }
 
 fn axis_into_core(name: &str) -> Result<Axis> {
@@ -1388,6 +1530,86 @@ fn model_record_dto(record: open3d::command::ModelInstanceRecord) -> ModelRecord
         port_capability: attachment.as_ref().map(|entry| entry.capability.clone()),
         port_version: attachment.as_ref().map(|entry| entry.version),
         offset: attachment.map(|entry| trs_dto(entry.offset)),
+    }
+}
+
+fn style_patch_into_core(dto: MaterialStylePatchDto) -> Result<open3d::command::MaterialStylePatch> {
+    Ok(open3d::command::MaterialStylePatch {
+        class: dto.class.map(|name| open3d::command::ShadingClass::parse(&name)).transpose().map_err(native_error)?,
+        bands: dto.bands,
+        band_gains: dto.band_gains,
+        shadow_tint: dto.shadow_tint,
+        rim_color: dto.rim_color,
+        rim_strength: dto.rim_strength,
+        rim_power: dto.rim_power,
+        specular_color: dto.specular_color,
+        specular_strength: dto.specular_strength,
+        specular_power: dto.specular_power,
+        emission: dto.emission,
+        emission_strength: dto.emission_strength,
+        backlight: dto.backlight,
+        backlight_color: dto.backlight_color,
+        transparency_cutoff: dto.transparency_cutoff,
+        mask_floor: dto.mask_floor,
+        double_sided: dto.double_sided,
+    })
+}
+
+fn outline_patch_into_core(dto: OutlinePatchDto) -> Result<open3d::command::OutlinePatch> {
+    Ok(open3d::command::OutlinePatch {
+        enabled: dto.enabled,
+        color: dto.color,
+        width: dto.width,
+        distance_scale: dto.distance_scale,
+        reference_distance: dto.reference_distance,
+        seams: dto.seams.map(|name| open3d::command::OutlineSeams::parse(&name)).transpose().map_err(native_error)?,
+        min_depth: dto.min_depth.map(Some),
+        max_depth: dto.max_depth.map(Some),
+    })
+}
+
+fn material_style_dto(style: open3d::command::MaterialStyle) -> MaterialStyleDto {
+    MaterialStyleDto {
+        class: style.class.name().to_owned(),
+        bands: style.bands,
+        band_gains: style.band_gains,
+        shadow_tint: style.shadow_tint,
+        rim_color: style.rim_color,
+        rim_strength: style.rim_strength,
+        rim_power: style.rim_power,
+        specular_color: style.specular_color,
+        specular_strength: style.specular_strength,
+        specular_power: style.specular_power,
+        emission: style.emission,
+        emission_strength: style.emission_strength,
+        backlight: style.backlight,
+        backlight_color: style.backlight_color,
+        transparency_cutoff: style.transparency_cutoff,
+        mask_floor: style.mask_floor,
+        double_sided: style.double_sided,
+    }
+}
+
+fn texture_binding_dto(binding: open3d::command::TextureBinding) -> TextureBindingDto {
+    TextureBindingDto {
+        texture: binding.texture,
+        wrap_u: binding.wrap_u.name().to_owned(),
+        wrap_v: binding.wrap_v.name().to_owned(),
+        filter: binding.filter.name().to_owned(),
+        channel: binding.channel.map(|value| value.to_string()),
+    }
+}
+
+fn outline_style_dto(style: open3d::command::OutlineStyle) -> OutlineStyleDto {
+    OutlineStyleDto {
+        enabled: style.enabled,
+        color: style.color,
+        width: style.width,
+        distance_scale: style.distance_scale,
+        reference_distance: style.reference_distance,
+        seams: style.seams.name().to_owned(),
+        min_depth: style.min_depth,
+        max_depth: style.max_depth,
     }
 }
 
@@ -1683,6 +1905,83 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             capability,
             version: version.unwrap_or(1),
         }),
+        CommandDto::SetMaterialStyle { slot, style } => {
+            CoreCommand::Modeling(ModelingCommand::SetMaterialStyle { slot, patch: style_patch_into_core(style)? })
+        }
+        CommandDto::SetTextureBinding { slot, usage, texture, wrap_u, wrap_v, filter, channel } => {
+            let usage = open3d::command::TextureUsageStyle::parse(&usage).map_err(native_error)?;
+            let patch = open3d::command::TextureBindingPatch {
+                wrap_u: wrap_u.map(|name| open3d::command::WrapMode::parse(&name)).transpose().map_err(native_error)?,
+                wrap_v: wrap_v.map(|name| open3d::command::WrapMode::parse(&name)).transpose().map_err(native_error)?,
+                filter: filter.map(|name| open3d::command::FilterMode::parse(&name)).transpose().map_err(native_error)?,
+                channel: match channel {
+                    None => None,
+                    Some(text) => {
+                        let mut chars = text.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(value @ ('r' | 'g' | 'b' | 'a')), None) => Some(value),
+                            _ => {
+                                return Err(native_error(Error::invalid_input(format!(
+                                    "styling: channel must be r, g, b or a, got `{text}`"
+                                ))));
+                            }
+                        }
+                    }
+                },
+            };
+            CoreCommand::Modeling(ModelingCommand::SetTextureBinding { slot, usage, texture: texture.0, patch })
+        }
+        CommandDto::SetOutline { enabled, color, width, distance_scale, reference_distance, seams, min_depth, max_depth } => {
+            let patch = open3d::command::OutlinePatch {
+                enabled,
+                color,
+                width,
+                distance_scale,
+                reference_distance,
+                seams: seams.map(|name| open3d::command::OutlineSeams::parse(&name)).transpose().map_err(native_error)?,
+                min_depth: min_depth.map(Some),
+                max_depth: max_depth.map(Some),
+            };
+            CoreCommand::Modeling(ModelingCommand::SetOutline { patch })
+        }
+        CommandDto::SetMaterialOutline { slot, outline } => CoreCommand::Modeling(ModelingCommand::SetMaterialOutline {
+            slot,
+            patch: outline.map(outline_patch_into_core).transpose()?,
+        }),
+        CommandDto::SetGroupOutline { definition, group, outline } => CoreCommand::Modeling(ModelingCommand::SetGroupOutline {
+            definition,
+            group,
+            patch: outline.map(outline_patch_into_core).transpose()?,
+        }),
+        CommandDto::SetCornerNormals { definition, normals } => CoreCommand::Modeling(ModelingCommand::SetCornerNormals {
+            definition,
+            normals: normals
+                .into_iter()
+                .map(|sample| open3d::command::CornerNormalSample { face: sample.face, corner: sample.corner, normal: sample.normal })
+                .collect(),
+        }),
+        CommandDto::SetVertexNormals { definition, normals } => CoreCommand::Modeling(ModelingCommand::SetVertexNormals {
+            definition,
+            normals: normals
+                .into_iter()
+                .map(|sample| open3d::command::VertexNormalSample { vertex: sample.vertex, normal: sample.normal })
+                .collect(),
+        }),
+        CommandDto::OffsetNormals { definition, corners, delta } => CoreCommand::Modeling(ModelingCommand::OffsetNormals {
+            definition,
+            corners: corners.into_iter().map(|corner| open3d::command::CornerRef { face: corner.face, corner: corner.corner }).collect(),
+            delta,
+        }),
+        CommandDto::RelaxNormals { definition, corners, iterations, strength } => CoreCommand::Modeling(ModelingCommand::RelaxNormals {
+            definition,
+            corners: corners.map(|entries| {
+                entries.into_iter().map(|corner| open3d::command::CornerRef { face: corner.face, corner: corner.corner }).collect()
+            }),
+            iterations,
+            strength,
+        }),
+        CommandDto::ClearNormals { definition } => CoreCommand::Modeling(ModelingCommand::ClearNormals { definition }),
+        CommandDto::ValidateNormals { definition } => CoreCommand::Modeling(ModelingCommand::ValidateNormals { definition }),
     })
 }
 
@@ -3355,6 +3654,13 @@ struct CommandResultDto {
     left: Option<AudioClipDto>,
     right: Option<AudioClipDto>,
     tracks: Option<usize>,
+    binding: Option<TextureBindingDto>,
+    style: Option<MaterialStyleDto>,
+    outline: Option<OutlineStyleDto>,
+    group: Option<String>,
+    #[js_name = "vertices"]
+    vertices_count: Option<usize>,
+    normals: Option<NormalsReportDto>,
 }
 
 #[object]
@@ -3842,6 +4148,75 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
         CommandResult::Modeling(ModelingResult::SetModelPort(r)) => {
             out.kind = "set-model-port".to_owned();
             out.path = Some(r.path);
+        }
+        CommandResult::Modeling(ModelingResult::SetMaterialStyle(r)) => {
+            out.kind = "set-material-style".to_owned();
+            out.slot = Some(r.slot);
+            out.style = Some(material_style_dto(r.style));
+        }
+        CommandResult::Modeling(ModelingResult::SetTextureBinding(r)) => {
+            out.kind = "set-texture-binding".to_owned();
+            out.slot = Some(r.slot);
+            out.usage = Some(r.usage.name().to_owned());
+            out.texture = Some(Nullable(r.binding.as_ref().map(|binding| binding.texture)));
+            out.binding = r.binding.map(texture_binding_dto);
+        }
+        CommandResult::Modeling(ModelingResult::SetOutline(r)) => {
+            out.kind = "set-outline".to_owned();
+            out.outline = Some(outline_style_dto(r.style));
+        }
+        CommandResult::Modeling(ModelingResult::SetMaterialOutline(r)) => {
+            out.kind = "set-material-outline".to_owned();
+            out.slot = Some(r.slot);
+            out.outline = r.style.map(outline_style_dto);
+        }
+        CommandResult::Modeling(ModelingResult::SetGroupOutline(r)) => {
+            out.kind = "set-group-outline".to_owned();
+            out.definition = Some(r.definition);
+            out.group = Some(r.group);
+            out.outline = r.style.map(outline_style_dto);
+        }
+        CommandResult::Modeling(ModelingResult::SetCornerNormals(r)) => {
+            out.kind = "set-corner-normals".to_owned();
+            out.definition = Some(r.definition);
+            out.corners = Some(r.corners);
+            out.vertices_count = Some(r.vertices);
+        }
+        CommandResult::Modeling(ModelingResult::SetVertexNormals(r)) => {
+            out.kind = "set-vertex-normals".to_owned();
+            out.definition = Some(r.definition);
+            out.corners = Some(r.corners);
+            out.vertices_count = Some(r.vertices);
+        }
+        CommandResult::Modeling(ModelingResult::OffsetNormals(r)) => {
+            out.kind = "offset-normals".to_owned();
+            out.definition = Some(r.definition);
+            out.corners = Some(r.corners);
+            out.vertices_count = Some(r.vertices);
+        }
+        CommandResult::Modeling(ModelingResult::RelaxNormals(r)) => {
+            out.kind = "relax-normals".to_owned();
+            out.definition = Some(r.definition);
+            out.corners = Some(r.corners);
+            out.vertices_count = Some(r.vertices);
+        }
+        CommandResult::Modeling(ModelingResult::ClearNormals(r)) => {
+            out.kind = "clear-normals".to_owned();
+            out.definition = Some(r.definition);
+            out.corners = Some(r.corners);
+            out.vertices_count = Some(r.vertices);
+        }
+        CommandResult::Modeling(ModelingResult::ValidateNormals(r)) => {
+            out.kind = "validate-normals".to_owned();
+            out.normals = Some(NormalsReportDto {
+                definition: r.definition,
+                corners: r.corners,
+                vertices: r.vertices,
+                flipped: r.flipped,
+                invalid: r.invalid,
+                unreferenced: r.unreferenced,
+                mean_alignment: r.mean_alignment,
+            });
         }
     }
     out

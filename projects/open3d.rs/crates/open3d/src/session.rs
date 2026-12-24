@@ -98,11 +98,11 @@ impl Project {
     /// `closed` after close, `stale_revision` for a stale base, or the failed
     /// command's own diagnostic with its command index.
     pub fn apply(&mut self, commands: &[Command], base: Option<u32>) -> Result<SessionApplyResult, Error> {
-        let commit = self.session.transact(base, |document| {
+        let commit = self.session.transact_styled(base, |document, styling| {
             let mut results = Vec::with_capacity(commands.len());
             for (index, command) in commands.iter().enumerate() {
-                let result =
-                    crate::batch::execute(document, command).map_err(|error| error.with_context("command", index.to_string()))?;
+                let result = crate::batch::execute(document, styling, command)
+                    .map_err(|error| error.with_context("command", index.to_string()))?;
                 results.push(result);
             }
             open3d_modeling::model::validate_models(document)?;
@@ -137,7 +137,8 @@ impl Project {
     /// Refused as `closed` after close, or the renderer's diagnostic.
     pub fn render(&self, request: &RenderRequest) -> Result<RenderResult, Error> {
         let snapshot = self.session.snapshot()?;
-        open3d_viewport::render_document(snapshot.read()?, request)
+        let (document, styling) = snapshot.read_styled()?;
+        open3d_viewport::render_styled(document, styling, request)
     }
 
     /// Picks the frontmost surface at one pixel of the resident revision.
@@ -146,7 +147,8 @@ impl Project {
     /// Refused as `closed` after close, or the picker's diagnostic.
     pub fn pick(&self, request: &PickRequest) -> Result<PickResult, Error> {
         let snapshot = self.session.snapshot()?;
-        open3d_viewport::pick_document(snapshot.read()?, request)
+        let (document, styling) = snapshot.read_styled()?;
+        open3d_viewport::pick_styled(document, styling, request)
     }
 
     /// Evaluates the resident revision at one instant.

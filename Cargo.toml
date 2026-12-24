@@ -43,6 +43,7 @@ media-viewport = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c
 media-motion = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
 media-skeletal-animation = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
 media-audio = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
+media-image = { git = "https://github.com/oovm/boost.rs.git", rev = "2917901c48fdbbaa21ae352b010526ada0c3a684" }
 
 [profile.release]
 lto = true

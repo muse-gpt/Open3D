@@ -14,4 +14,5 @@ pub mod garment;
 pub mod garment_geometry;
 pub mod local_chain;
 pub mod model;
+pub mod styling;
 pub mod wardrobe;
