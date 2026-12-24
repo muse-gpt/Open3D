@@ -20,7 +20,7 @@ use media_mesh::MeshDocument;
 use media_types::Error;
 use media_viewport::{Camera, Frame, Pass, ReviewOptions, NO_MATERIAL, NO_OBJECT};
 use open3d_document::style::{
-    FilterMode, MaterialStyle, OutlineSeams, OutlineStyle, Styling, TextureBinding, TextureUsageStyle, WrapMode,
+    FilterMode, MaterialStyle, OutlineStyle, ShadingClass, Styling, TextureBinding, TextureUsageStyle, WrapMode,
 };
 
 const NO_GROUP: u32 = u32::MAX;
@@ -60,6 +60,10 @@ struct SlotRender<'a> {
     emission: Option<ResolvedMap<'a>>,
     roughness: Option<ResolvedMap<'a>>,
     metallic: Option<ResolvedMap<'a>>,
+    face_protect: Option<ResolvedMap<'a>>,
+    hair_flow: Option<ResolvedMap<'a>>,
+    hair_mask: Option<ResolvedMap<'a>>,
+    bang_mask: Option<ResolvedMap<'a>>,
     color: [f32; 4],
 }
 
@@ -121,6 +125,10 @@ impl<'a> Scene<'a> {
                     emission: resolve(TextureUsageStyle::Emission),
                     roughness: resolve(TextureUsageStyle::Roughness),
                     metallic: resolve(TextureUsageStyle::Metallic),
+                    face_protect: resolve(TextureUsageStyle::FaceProtect),
+                    hair_flow: resolve(TextureUsageStyle::HairFlow),
+                    hair_mask: resolve(TextureUsageStyle::HairMask),
+                    bang_mask: resolve(TextureUsageStyle::BangMask),
                     color: parse_color_linear(&slot.color).unwrap_or([0.5, 0.5, 0.5, 1.0]),
                 }
             })
@@ -394,6 +402,10 @@ struct SurfaceSample {
     emission_map: [f32; 3],
     roughness: Option<f32>,
     metallic: Option<f32>,
+    protect: f32,
+    flow: [f32; 2],
+    hair_mask: f32,
+    bang: f32,
 }
 
 fn surface_sample(
@@ -468,14 +480,56 @@ fn surface_sample(
     {
         metallic = Some(channel_value(texel, map.binding.channel, 'r'));
     }
+    let mut protect = 0.0;
+    if let (Some(uv), Some(map)) = (uv, slot.face_protect.as_ref())
+        && let Some(texel) = sample_bitmap(map.bitmap, &map.binding, uv)
+    {
+        protect = channel_value(texel, map.binding.channel, 'r');
+    }
+    let mut flow = [0.0f32; 2];
+    if let (Some(uv), Some(map)) = (uv, slot.hair_flow.as_ref())
+        && let Some(texel) = sample_bitmap(map.bitmap, &map.binding, uv)
+    {
+        flow = [texel[0] / 255.0 * 2.0 - 1.0, texel[1] / 255.0 * 2.0 - 1.0];
+    }
+    let mut hair_mask = 0.5;
+    if let (Some(uv), Some(map)) = (uv, slot.hair_mask.as_ref())
+        && let Some(texel) = sample_bitmap(map.bitmap, &map.binding, uv)
+    {
+        hair_mask = channel_value(texel, map.binding.channel, 'g');
+    }
+    let mut bang = 0.0;
+    if let (Some(uv), Some(map)) = (uv, slot.bang_mask.as_ref())
+        && let Some(texel) = sample_bitmap(map.bitmap, &map.binding, uv)
+    {
+        bang = channel_value(texel, map.binding.channel, 'r');
+    }
     // The returned binding is the mask sampler when a mask map drove the
     // value, kept so callers can reason about which sampler took part.
     let mask_binding = slot.mask.as_ref().map(|map| map.binding.clone());
     let _ = scene;
     Some((
-        SurfaceSample { base, alpha, normal, emission_map, roughness, metallic },
+        SurfaceSample { base, alpha, normal, emission_map, roughness, metallic, protect, flow, hair_mask, bang },
         mask_binding,
     ))
+}
+
+/// Hermite smoothstep over `a..=b`; `x` below `a` is 0, above `b` is 1.
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// R4 strand direction: flow map over the tangent plane when present, else the
+fn strand_direction(buffers: &Buffers, index: usize, normal: Vec3, flow: [f32; 2]) -> Vec3 {
+    let tangent = buffers.tangents[index];
+    let along_u = normalize3(sub3(tangent, scale3(normal, dot3(normal, tangent))))
+        .unwrap_or_else(|| [1.0, 0.0, 0.0]);
+    if flow[0].abs() < 1e-6 && flow[1].abs() < 1e-6 {
+        return along_u;
+    }
+    let along_v = cross3(normal, along_u);
+    normalize3(add3(scale3(along_u, flow[0]), scale3(along_v, flow[1]))).unwrap_or(along_u)
 }
 
 fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRender<'_>) -> [u8; 4] {
@@ -489,6 +543,44 @@ fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRen
     let shadowed = band + 1 < slot.style.band_gains.len();
     let tint = if shadowed { slot.style.shadow_tint } else { [1.0, 1.0, 1.0] };
     let mut rgb = [sample.base[0] * gain * tint[0], sample.base[1] * gain * tint[1], sample.base[2] * gain * tint[2]];
+
+    // R4 face shadow: soft facing band; protected nose/mouth/eye周 keep light,
+    // the bang mask dims the face where it falls. No map falls back to this
+    // controlled tier so an untextured skin never goes fully black.
+    let soft = slot.style.face_softness.clamp(0.0, 1.0);
+    let facing_band = smoothstep(0.08, 0.08 + soft, 1.0 - facing);
+    let protect_keep = 1.0 - sample.protect.clamp(0.0, 1.0) * slot.style.face_protect.clamp(0.0, 1.0);
+    let face_dark = slot.style.face_shadow.clamp(0.0, 1.0) * facing_band * protect_keep;
+    let bang_dark = slot.style.bang_strength.clamp(0.0, 1.0) * sample.bang.clamp(0.0, 1.0);
+    let face_factor = (1.0 - face_dark - bang_dark).clamp(0.0, 1.0);
+    for axis in 0..3 {
+        rgb[axis] *= face_factor;
+    }
+
+    // R4 hair anisotropic strand highlight: two tangent-aligned lobes scaled by
+    // the root/tip mask; the strand direction only shifts the highlight, never
+    // the base albedo. Transmission adds a backlight through the strand.
+    let strand = strand_direction(buffers, index, normal, sample.flow);
+    let strand_mask = slot.style.hair_root.clamp(0.0, 1.0) * (1.0 - sample.hair_mask)
+        + slot.style.hair_tip.clamp(0.0, 1.0) * sample.hair_mask;
+    // R4 offset shifts the lobe centre along the strand; it never moves the base
+    // albedo.
+    let tangent_term = (dot3(strand, scene.half) + slot.style.hair_offset).clamp(-1.0, 1.0);
+    let anis = (1.0 - tangent_term * tangent_term).clamp(0.0, 1.0).powf(4.0);
+    let hair_primary = slot.style.hair_aniso.clamp(0.0, 1.0) * anis * strand_mask;
+    let hair_secondary = slot.style.hair_secondary.clamp(0.0, 1.0) * anis * anis * strand_mask;
+    // R4 eye secondary glint: a second, broader catchlight on an Eye slot. The
+    // toggle removes it without touching the primary specular; on other classes
+    // this knob has no meaning.
+    let eye_glint = if slot.style.class == ShadingClass::Eye && slot.style.eye_secondary {
+        let broad = (1.0 - dot3(normal, scene.half).abs()).clamp(0.0, 1.0).powf(2.0);
+        slot.style.specular_strength * 0.35 * broad
+    } else {
+        0.0
+    };
+    let hair_transmission = slot.style.hair_transmission.clamp(0.0, 1.0)
+        * dot3(normal, scale3(scene.light, -1.0)).max(0.0);
+
     let rim = slot.style.rim_strength
         * (1.0 - dot3(normal, scene.view).abs().clamp(0.0, 1.0)).max(0.0).powf(slot.style.rim_power);
     let specular = slot.style.specular_strength * dot3(normal, scene.half).max(0.0).powf(slot.style.specular_power);
@@ -497,7 +589,8 @@ fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRen
     for axis in 0..3 {
         rgb[axis] += slot.style.rim_color[axis] * rim;
         rgb[axis] += slot.style.specular_color[axis] * specular;
-        rgb[axis] += slot.style.backlight_color[axis] * backlight;
+        rgb[axis] += slot.style.specular_color[axis] * (hair_primary + hair_secondary + eye_glint);
+        rgb[axis] += slot.style.backlight_color[axis] * (backlight + hair_transmission);
         rgb[axis] += slot.style.emission[axis] * emission_scale + sample.emission_map[axis] * emission_scale;
     }
     let _ = sample.alpha;
@@ -601,18 +694,26 @@ enum EdgeKind {
     Object = 1,
     Material = 2,
     Group = 3,
+    Occluder = 4,
 }
 
 impl EdgeKind {
-    fn allowed(self, seams: OutlineSeams) -> bool {
-        match seams {
-            OutlineSeams::Silhouette => self == EdgeKind::Silhouette,
-            OutlineSeams::Objects => (self as u8) <= EdgeKind::Object as u8,
-            OutlineSeams::Materials => (self as u8) <= EdgeKind::Material as u8,
-            OutlineSeams::Groups => true,
+    /// R5 independent per-category switch; the legacy cumulative `seams`
+    /// mode only feeds the defaults stored on the style.
+    fn category_allowed(self, style: &OutlineStyle) -> bool {
+        match self {
+            Self::Silhouette => style.show_silhouette,
+            Self::Object => style.show_object,
+            Self::Material => style.show_material,
+            Self::Group => style.show_group,
+            Self::Occluder => style.show_occluder,
         }
     }
 }
+
+/// Depth gap (mm) that counts as one surface occluding another for the
+/// independent occluder line category.
+const OCCLUDER_DEPTH_TOL: f32 = 1.0;
 
 fn classify_edge(buffers: &Buffers, index: usize, nx: i64, ny: i64) -> Option<EdgeKind> {
     let width = buffers.width as i64;
@@ -623,6 +724,10 @@ fn classify_edge(buffers: &Buffers, index: usize, nx: i64, ny: i64) -> Option<Ed
     let neighbor = ny as usize * buffers.width as usize + nx as usize;
     if buffers.object_ids[neighbor] == NO_OBJECT {
         return Some(EdgeKind::Silhouette);
+    }
+    let depth_gap = (buffers.depth[index] - buffers.depth[neighbor]).abs();
+    if depth_gap > OCCLUDER_DEPTH_TOL {
+        return Some(EdgeKind::Occluder);
     }
     if buffers.object_ids[neighbor] != buffers.object_ids[index] {
         return Some(EdgeKind::Object);
@@ -653,9 +758,9 @@ fn depth_allows(style: &OutlineStyle, depth: f32) -> bool {
     true
 }
 
-fn outline_width(style: &OutlineStyle, depth: f32) -> i64 {
+fn outline_width_factor(style: &OutlineStyle, depth: f32) -> f32 {
     if style.width <= 0.0 {
-        return 0;
+        return 0.0;
     }
     let factor = if style.distance_scale > 0.0 {
         (style.reference_distance / depth.max(1e-3)).powf(style.distance_scale).clamp(0.25, 2.0)
@@ -663,7 +768,20 @@ fn outline_width(style: &OutlineStyle, depth: f32) -> i64 {
     else {
         1.0
     };
-    ((style.width * factor).round() as i64).clamp(1, 8)
+    (style.width * factor).clamp(0.0, 8.0)
+}
+
+/// Blends the outline colour over one base pixel with the given coverage.
+fn blend_outline(image: &mut [u8], target: usize, color: [u8; 3], coverage: f32) {
+    let alpha = coverage.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
+    for axis in 0..3 {
+        let base = f32::from(image[target + axis]);
+        image[target + axis] = (base * (1.0 - alpha) + f32::from(color[axis]) * alpha).round().clamp(0.0, 255.0) as u8;
+    }
+    image[target + 3] = 255;
 }
 
 fn draw_outlines(scene: &Scene<'_>, groups: &GroupTable, buffers: &Buffers, image: &mut [u8]) {
@@ -679,29 +797,23 @@ fn draw_outlines(scene: &Scene<'_>, groups: &GroupTable, buffers: &Buffers, imag
             if !style.enabled || style.width <= 0.0 || !depth_allows(&style, buffers.depth[index]) {
                 continue;
             }
-            let mut chosen: Option<(OutlineStyle, i64, u8)> = None;
+            let mut chosen: Option<(OutlineStyle, f32, u8)> = None;
             for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
                 let Some(kind) = classify_edge(buffers, index, x + dx, y + dy)
                 else {
                     continue;
                 };
-                if !kind.allowed(style.seams) {
+                if !kind.category_allowed(&style) {
                     continue;
                 }
                 let nx = x + dx;
                 let ny = y + dy;
-                // When both sides write the same seam, the higher priority
-                // override (group then material) owns it, so processing order
-                // never decides the ink colour.
                 let mut candidate = (style.clone(), priority);
                 if nx >= 0 && ny >= 0 && nx < width && ny < height {
                     let neighbor = ny as usize * width as usize + nx as usize;
                     if buffers.object_ids[neighbor] != NO_OBJECT {
                         let (other, other_priority) =
                             scene.material_outline(groups, buffers.materials[neighbor], buffers.groups[neighbor]);
-                        // A part whose outline is switched off suppresses the
-                        // seam on its side, so adjacent parts do not show a
-                        // one-sided line.
                         if !other.enabled || !depth_allows(&other, buffers.depth[neighbor]) {
                             continue;
                         }
@@ -713,8 +825,8 @@ fn draw_outlines(scene: &Scene<'_>, groups: &GroupTable, buffers: &Buffers, imag
                 if !candidate.0.enabled || !depth_allows(&candidate.0, buffers.depth[index]) {
                     continue;
                 }
-                let width_px = outline_width(&candidate.0, buffers.depth[index]);
-                if width_px == 0 {
+                let width_px = outline_width_factor(&candidate.0, buffers.depth[index]);
+                if width_px <= 0.0 {
                     continue;
                 }
                 let better = match &chosen {
@@ -727,10 +839,20 @@ fn draw_outlines(scene: &Scene<'_>, groups: &GroupTable, buffers: &Buffers, imag
                     chosen = Some((candidate.0, width_px, candidate.1));
                 }
             }
-            if let Some((edge_style, width_px, _)) = chosen {
-                let half = width_px / 2;
-                for oy in 0..width_px {
-                    for ox in 0..width_px {
+            let Some((edge_style, width_px, _)) = chosen else { continue };
+            let target = (index as usize) * 4;
+            if edge_style.aa {
+                // Subpixel coverage: the edge pixel itself carries the partial
+                // width as blend alpha; this is a coverage term, not an integer
+                // block inflation.
+                blend_outline(image, target, edge_style.color, width_px);
+            }
+            else {
+                // Legacy non-AA path keeps the historical integer fill.
+                let width_i64 = width_px.round().clamp(1.0, 8.0) as i64;
+                let half = width_i64 / 2;
+                for oy in 0..width_i64 {
+                    for ox in 0..width_i64 {
                         let px = x + ox - half;
                         let py = y + oy - half;
                         if px < 0 || py < 0 || px >= width || py >= height {
@@ -774,6 +896,10 @@ pub(crate) fn render_passes(
         emission: None,
         roughness: None,
         metallic: None,
+        face_protect: None,
+        hair_flow: None,
+        hair_mask: None,
+        bang_mask: None,
         color: [0.5, 0.5, 0.5, 1.0],
     };
     for pass in &options.passes {
