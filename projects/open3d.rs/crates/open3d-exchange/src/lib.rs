@@ -68,7 +68,10 @@ pub struct ImportedAsset {
     pub pmx: Option<pmx::PmxImportReport>,
 }
 
-pub use pmx::{PmxImportReport, PmxLossEntry, PmxMaterialSummary, PmxSourceMapping, PmxTextureSummary, PmxUnevaluated};
+pub use pmx::{
+    PmxBoneSummary, PmxFrameSummary, PmxImportReport, PmxJointSummary, PmxLossEntry, PmxMaterialSummary,
+    PmxMorphSummary, PmxRigidSummary, PmxSourceMapping, PmxTextureSummary, PmxUnevaluated,
+};
 /// Imports OBJ text, GLB bytes or PMX bytes into a fresh document.
 ///
 /// The answer is a new project at revision one; authoring history, modifiers
@@ -645,7 +648,11 @@ mod tests {
         pmx_put_string(&mut buf, "mat-comment");
         pmx_put_i32(&mut buf, fixture.faces.len() as i64);
 
-        // Unevaluated section counts.
+        // Unevaluated section counts: bone, morph, display frame, rigid body,
+        // joint, soft body. All retained records are left at zero in the fixture.
+        pmx_put_i32(&mut buf, 0);
+        pmx_put_i32(&mut buf, 0);
+        pmx_put_i32(&mut buf, 0);
         pmx_put_i32(&mut buf, 0);
         pmx_put_i32(&mut buf, 0);
         pmx_put_i32(&mut buf, 0);
@@ -654,6 +661,193 @@ mod tests {
 
     fn pmx_png_stub() -> Vec<u8> {
         data_binary_png::encode_png(1, 1, &[10, 20, 30, 255]).expect("a 1x1 PNG")
+    }
+
+    /// Non-empty synthetic PMX: two bones, one vertex morph, one display frame,
+    /// one rigid body and one joint. Mirrors the Boost neutral round-trip fixture
+    /// so the Open3D projection can be checked against hand-computed truth.
+    fn pmx_encode_with_skeleton() -> Vec<u8> {
+        let mut buf = Vec::new();
+        let f32 = |b: &mut Vec<u8>, v: f32| b.extend_from_slice(&v.to_le_bytes());
+        let i32 = |b: &mut Vec<u8>, v: i32| b.extend_from_slice(&v.to_le_bytes());
+        let string = |b: &mut Vec<u8>, text: &str| {
+            i32(b, text.len() as i32);
+            b.extend_from_slice(text.as_bytes());
+        };
+
+        buf.extend_from_slice(b"PMX ");
+        f32(&mut buf, 2.0);
+        buf.push(1); // UTF-8
+        buf.push(0); // additional UV
+        for _ in 0..6 {
+            buf.push(4); // index sizes: vertex/texture/material/bone/morph/rigid
+        }
+        for _ in 0..4 {
+            string(&mut buf, "");
+        }
+
+        // Three vertices forming one non-degenerate face.
+        let positions = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let uvs = [[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        i32(&mut buf, 3);
+        for (index, position) in positions.iter().enumerate() {
+            for c in *position {
+                f32(&mut buf, c);
+            }
+            for c in [0.0f32, 0.0, 1.0] {
+                f32(&mut buf, c);
+            }
+            for c in uvs[index] {
+                f32(&mut buf, c);
+            }
+            buf.push(0); // deform BDEF1
+            i32(&mut buf, 0); // bone 0
+            f32(&mut buf, 0.5); // edge weight
+        }
+
+        // One face.
+        i32(&mut buf, 1);
+        for corner in [0u32, 1, 2] {
+            buf.extend_from_slice(&corner.to_le_bytes());
+        }
+
+        // No textures.
+        i32(&mut buf, 0);
+
+        // One material.
+        i32(&mut buf, 1);
+        string(&mut buf, "");
+        string(&mut buf, "");
+        for c in [0.2f32, 0.2, 0.2, 1.0] {
+            f32(&mut buf, c);
+        }
+        for c in [0.1f32, 0.1, 0.1] {
+            f32(&mut buf, c);
+        }
+        f32(&mut buf, 1.0);
+        for c in [0.05f32, 0.05, 0.05] {
+            f32(&mut buf, c);
+        }
+        buf.push(0); // flags
+        for c in [0.0f32, 0.0, 0.0, 1.0] {
+            f32(&mut buf, c);
+        }
+        f32(&mut buf, 0.02);
+        i32(&mut buf, -1);
+        i32(&mut buf, -1);
+        buf.push(0);
+        buf.push(0);
+        i32(&mut buf, -1);
+        string(&mut buf, "");
+        i32(&mut buf, 1);
+
+        // Two bones: root, then child inheriting root.
+        i32(&mut buf, 2);
+        string(&mut buf, "center");
+        string(&mut buf, "center");
+        for c in [0.0f32, 0.0, 0.0] {
+            f32(&mut buf, c);
+        }
+        i32(&mut buf, -1); // parent
+        i32(&mut buf, 0); // layer
+        buf.push(0);
+        buf.push(0);
+        for c in [0.0f32, 0.0, 10.0] {
+            f32(&mut buf, c);
+        }
+        string(&mut buf, "upper");
+        string(&mut buf, "upper");
+        for c in [0.0f32, 10.0, 0.0] {
+            f32(&mut buf, c);
+        }
+        i32(&mut buf, 0); // parent
+        i32(&mut buf, 0);
+        buf.push(0);
+        buf.push(0);
+        for c in [0.0f32, 0.0, 10.0] {
+            f32(&mut buf, c);
+        }
+
+        // One vertex morph.
+        i32(&mut buf, 1);
+        string(&mut buf, "face");
+        string(&mut buf, "face");
+        buf.push(1); // panel
+        buf.push(1); // Vertex morph
+        i32(&mut buf, 1);
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        for c in [1.0f32, -2.0, 3.0] {
+            f32(&mut buf, c);
+        }
+
+        // One display frame.
+        i32(&mut buf, 1);
+        string(&mut buf, "frame");
+        string(&mut buf, "frame");
+        buf.push(0); // special
+        i32(&mut buf, 1);
+        buf.push(0); // Bone kind
+        i32(&mut buf, 0);
+
+        // One rigid body.
+        i32(&mut buf, 1);
+        string(&mut buf, "rigid");
+        string(&mut buf, "rigid");
+        i32(&mut buf, -1); // bone
+        buf.push(1); // group
+        buf.extend_from_slice(&0xffffu16.to_le_bytes());
+        buf.push(1); // Box
+        for c in [10.0f32, 10.0, 10.0] {
+            f32(&mut buf, c);
+        }
+        for c in [0.0f32, 0.0, 0.0] {
+            f32(&mut buf, c);
+        }
+        for c in [0.0f32, 0.0, 0.0] {
+            f32(&mut buf, c);
+        }
+        f32(&mut buf, 1.0); // mass
+        f32(&mut buf, 0.0);
+        f32(&mut buf, 0.0);
+        f32(&mut buf, 0.0);
+        f32(&mut buf, 0.0);
+        buf.push(1); // Physics follow
+
+        // One spring 6DOF joint.
+        i32(&mut buf, 1);
+        string(&mut buf, "joint");
+        string(&mut buf, "joint");
+        buf.push(0); // Spring 6DOF
+        i32(&mut buf, 0);
+        i32(&mut buf, 0);
+        for c in [0.0f32; 3] {
+            f32(&mut buf, c);
+        }
+        for c in [0.0f32; 3] {
+            f32(&mut buf, c);
+        }
+        for c in [-10.0f32; 3] {
+            f32(&mut buf, c);
+        }
+        for c in [10.0f32; 3] {
+            f32(&mut buf, c);
+        }
+        for c in [-0.5f32; 3] {
+            f32(&mut buf, c);
+        }
+        for c in [0.5f32; 3] {
+            f32(&mut buf, c);
+        }
+        for c in [0.0f32; 3] {
+            f32(&mut buf, c);
+        }
+        for c in [0.0f32; 3] {
+            f32(&mut buf, c);
+        }
+
+        // No soft bodies.
+        i32(&mut buf, 0);
+        buf
     }
 
     #[test]
@@ -691,13 +885,67 @@ mod tests {
         assert!(texture.resolved);
         assert_eq!(
             pmx.unevaluated.iter().map(|section| section.name.as_str()).collect::<Vec<_>>(),
-            vec!["bone", "morph", "rigid_body"]
+            vec!["bone", "morph", "rigid_body", "joint", "soft_body"]
         );
+        assert_eq!(pmx.bones.len(), 0);
+        assert_eq!(pmx.morphs.len(), 0);
+        assert_eq!(pmx.rigid_bodies.len(), 0);
+        assert_eq!(pmx.joints.len(), 0);
+        assert_eq!(pmx.display_frames.len(), 0);
+        assert_eq!(pmx.soft_body_count, 0);
+        assert_eq!(pmx.soft_body_state, "NotPresent");
 
         let summary = summary_typed(&imported.document).expect("summary");
         assert_eq!(summary.revision, 1);
         assert_eq!(summary.counts.vertices, 3);
         assert_eq!(summary.counts.faces, 1);
+    }
+
+    #[test]
+    fn pmx_skeleton_morph_rigid_joint_records_pass_through_to_the_report() {
+        let bytes = pmx_encode_with_skeleton();
+        let imported = import_asset_with_strictness(AssetFormat::Pmx, &bytes, &BTreeMap::new(), false, None)
+            .expect("pmx with skeleton imports");
+        let pmx = imported.pmx.expect("pmx report attached");
+
+        // Retained records project onto structured summaries.
+        assert_eq!(pmx.bones.len(), 2);
+        assert_eq!(pmx.bones[0].name_local, "center");
+        assert_eq!(pmx.bones[0].parent, -1);
+        assert_eq!(pmx.bones[0].layer, 0);
+        assert!(!pmx.bones[0].has_ik);
+        assert!(!pmx.bones[0].has_inherit);
+        assert_eq!(pmx.bones[1].name_local, "upper");
+        assert_eq!(pmx.bones[1].parent, 0);
+
+        assert_eq!(pmx.morphs.len(), 1);
+        assert_eq!(pmx.morphs[0].name_local, "face");
+        assert_eq!(pmx.morphs[0].kind, "Vertex");
+        assert_eq!(pmx.morphs[0].entry_count, 1);
+
+        assert_eq!(pmx.display_frames.len(), 1);
+        assert_eq!(pmx.display_frames[0].name_local, "frame");
+        assert_eq!(pmx.display_frames[0].entry_count, 1);
+
+        assert_eq!(pmx.rigid_bodies.len(), 1);
+        assert_eq!(pmx.rigid_bodies[0].name_local, "rigid");
+        assert_eq!(pmx.rigid_bodies[0].shape, "Box");
+        assert_eq!(pmx.rigid_bodies[0].mass, 1.0);
+        assert_eq!(pmx.rigid_bodies[0].follow, "Physics");
+
+        assert_eq!(pmx.joints.len(), 1);
+        assert_eq!(pmx.joints[0].name_local, "joint");
+        assert_eq!(pmx.joints[0].rigid_a, 0);
+        assert_eq!(pmx.joints[0].rigid_b, 0);
+        assert_eq!(pmx.joints[0].joint_type, "SpringSixDof");
+
+        assert_eq!(pmx.soft_body_count, 0);
+        assert_eq!(pmx.soft_body_state, "NotPresent");
+
+        // Skeleton / morph / physics are retained but not evaluated on this static
+        // stage; they are listed as unexecuted rather than marked dynamic.
+        let names: Vec<_> = pmx.unevaluated.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["bone", "morph", "rigid_body", "joint", "soft_body"]);
     }
 
     #[test]
