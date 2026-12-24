@@ -38,6 +38,7 @@ pub(crate) struct Buffers {
     pub(crate) materials: Vec<u16>,
     pub(crate) normals: Vec<Vec3>,
     pub(crate) tangents: Vec<Vec3>,
+    pub(crate) tangent_signs: Vec<f32>,
     pub(crate) uvs: Vec<[f32; 2]>,
     pub(crate) uv_covered: Vec<bool>,
     pub(crate) groups: Vec<u32>,
@@ -219,6 +220,7 @@ impl Buffers {
             materials: vec![NO_MATERIAL; pixels],
             normals: vec![[0.0; 3]; pixels],
             tangents: vec![[0.0; 3]; pixels],
+            tangent_signs: vec![0.0f32; pixels],
             uvs: vec![[0.0; 2]; pixels],
             uv_covered: vec![false; pixels],
             groups: vec![NO_GROUP; pixels],
@@ -236,6 +238,7 @@ impl Buffers {
             buffers.materials[index] = frame.material_at(index);
             buffers.normals[index] = frame.normal_at(index);
             buffers.tangents[index] = frame.tangent_at(index);
+            buffers.tangent_signs[index] = frame.tangent_sign_at(index);
             if let Some(uv) = frame.uv_at(index) {
                 buffers.uvs[index] = uv;
                 buffers.uv_covered[index] = true;
@@ -528,7 +531,11 @@ fn strand_direction(buffers: &Buffers, index: usize, normal: Vec3, flow: [f32; 2
     if flow[0].abs() < 1e-6 && flow[1].abs() < 1e-6 {
         return along_u;
     }
-    let along_v = cross3(normal, along_u);
+    // The tangent handedness sign fixes the v-axis of the surface tangent
+    // frame: a mirrored uv basis flips `along_v` so the flow second component
+    // follows the authored orientation instead of the reflected one.
+    let handedness = if buffers.tangent_signs[index] < 0.0 { -1.0 } else { 1.0 };
+    let along_v = scale3(cross3(normal, along_u), handedness);
     normalize3(add3(scale3(along_u, flow[0]), scale3(along_v, flow[1]))).unwrap_or(along_u)
 }
 
