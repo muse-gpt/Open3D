@@ -11,9 +11,13 @@ use media_types::Error;
 
 pub use media_viewport::{Bone, Camera, Pass, Projection, ReviewOptions, Shade};
 pub use open3d_animation::{RenderClip, RenderPose};
+pub use open3d_document::style;
 
 use open3d_animation::doc::subject_document;
-use open3d_document::decode_document;
+use open3d_document::style::Styling;
+use open3d_document::decode_styled;
+
+mod styled;
 
 /// One review request: camera, frame, passes and optional pose or clip.
 #[derive(Debug, Clone)]
@@ -208,10 +212,29 @@ pub fn camera(
 
 /// Renders one resident revision through one camera and returns the pass bytes.
 pub fn render_document(document: &media_mesh::MeshDocument, request: &RenderRequest) -> Result<RenderResult, Error> {
+    render_styled(document, &Styling::default(), request)
+}
+
+/// Renders one resident revision with its Open3D styling through one camera.
+///
+/// Passes unaffected by styling come from the neutral viewport; the material
+/// and toon passes, plus clay, checker and normals when custom normals exist,
+/// are shaded by the styled renderer from the same pose or clip evaluation.
+pub fn render_styled(
+    document: &media_mesh::MeshDocument,
+    styling: &Styling,
+    request: &RenderRequest,
+) -> Result<RenderResult, Error> {
     let resolved = open3d_modeling::model::resolve_models(document)?;
     let document = &resolved;
     let subject = subject_document(document, request.pose.as_ref(), request.clip.as_ref())?;
-    let review = media_viewport::review(&subject, &request.camera, request.width, request.height, &request.options)?;
+    let mut review = media_viewport::review(&subject, &request.camera, request.width, request.height, &request.options)?;
+    if !styling.is_empty() {
+        let images = styled::render_passes(&subject, styling, &request.camera, request.width, request.height, &request.options)?;
+        for (pass, image) in images {
+            review.images.insert(pass, image);
+        }
+    }
     let mut passes = Vec::new();
     for pass in review.passes() {
         if let Some(png) = review.png(pass)? {
@@ -223,12 +246,20 @@ pub fn render_document(document: &media_mesh::MeshDocument, request: &RenderRequ
 
 /// Renders document text through one camera; explicit file operations decode here.
 pub fn render_typed(document: &str, request: &RenderRequest) -> Result<RenderResult, Error> {
-    let document = decode_document(document)?;
-    render_document(&document, request)
+    let styled = decode_styled(document)?;
+    render_styled(&styled.document, &styled.styling, request)
 }
 
 /// Picks the frontmost surface at one pixel of a resident revision.
 pub fn pick_document(document: &media_mesh::MeshDocument, request: &PickRequest) -> Result<PickResult, Error> {
+    pick_styled(document, &Styling::default(), request)
+}
+
+/// Picks the frontmost surface at one pixel using the styled geometry buffers.
+///
+/// The returned normal honours authored custom normals, so a pick agrees with
+/// the styled shading that drew the pixel.
+pub fn pick_styled(document: &media_mesh::MeshDocument, styling: &Styling, request: &PickRequest) -> Result<PickResult, Error> {
     let resolved = open3d_modeling::model::resolve_models(document)?;
     let document = &resolved;
     if request.width == 0 || request.height == 0 || request.x >= request.width || request.y >= request.height {
@@ -238,9 +269,14 @@ pub fn pick_document(document: &media_mesh::MeshDocument, request: &PickRequest)
         )));
     }
     let subject = subject_document(document, request.pose.as_ref(), request.clip.as_ref())?;
-    let render = media_viewport::render_document(&subject, &request.camera, request.width, request.height)?;
-    let index = request.y as usize * request.width as usize + request.x as usize;
-    let object_id = render.object_ids[index];
+    let (object_id, material, depth_mm, normal, uv) = if styling.is_empty() {
+        let render = media_viewport::render_document(&subject, &request.camera, request.width, request.height)?;
+        let index = request.y as usize * request.width as usize + request.x as usize;
+        (render.object_ids[index], render.materials[index], render.depth_mm[index], render.normals[index], if render.uv_covered[index] { Some(render.uvs[index]) } else { None })
+    }
+    else {
+        styled::pick_from_styled(&subject, styling, &request.camera, request.width, request.height, request.x, request.y)?
+    };
     let hit = if object_id == media_viewport::NO_OBJECT {
         None
     }
@@ -257,10 +293,10 @@ pub fn pick_document(document: &media_mesh::MeshDocument, request: &PickRequest)
             definition: object.definition.0,
             view_definition,
             visible: object.visible,
-            material: render.materials[index],
-            depth_mm: render.depth_mm[index],
-            normal: render.normals[index],
-            uv: if render.uv_covered[index] { Some(render.uvs[index]) } else { None },
+            material,
+            depth_mm,
+            normal,
+            uv,
         })
     };
     Ok(PickResult { x: request.x, y: request.y, width: request.width, height: request.height, hit })
@@ -268,8 +304,8 @@ pub fn pick_document(document: &media_mesh::MeshDocument, request: &PickRequest)
 
 /// Picks document text; explicit file operations decode here.
 pub fn pick_typed(document: &str, request: &PickRequest) -> Result<PickResult, Error> {
-    let document = decode_document(document)?;
-    pick_document(&document, request)
+    let styled = decode_styled(document)?;
+    pick_styled(&styled.document, &styled.styling, request)
 }
 
 #[cfg(test)]

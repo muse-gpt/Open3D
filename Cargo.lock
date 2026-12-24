@@ -619,6 +619,7 @@ name = "open3d-acceptance"
 version = "0.0.1"
 dependencies = [
  "geometry",
+ "media-image",
  "media-mesh",
  "media-types",
  "media-viewport",
@@ -710,6 +711,7 @@ name = "open3d-viewport"
 version = "0.0.1"
 dependencies = [
  "geometry",
+ "media-image",
  "media-mesh",
  "media-types",
  "media-viewport",

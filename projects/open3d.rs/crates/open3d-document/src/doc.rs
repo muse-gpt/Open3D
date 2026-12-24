@@ -8,6 +8,17 @@ use media_mesh::MeshDocument;
 use media_types::Error;
 use serde_json::Value;
 
+use crate::style::Styling;
+
+/// One decoded document together with its Open3D styling extension.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyledDocument {
+    /// Neutral mesh document.
+    pub document: MeshDocument,
+    /// Product styling extension; empty when the document carries none.
+    pub styling: Styling,
+}
+
 /// Canonical JSON text of a fresh document: one neutral material, no geometry.
 pub fn new_document() -> Result<String, Error> {
     MeshDocument::new().to_json()
@@ -22,16 +33,20 @@ pub fn diff_typed(before: &str, after: &str) -> Result<media_mesh::ChangeSet, Er
 ///
 /// An undo or a redo swaps the body back but the result is a new state, so the
 /// revision moves forward instead of being reused. A revision that is not
-/// strictly newer is refused as `stale_revision`.
+/// strictly newer is refused as `stale_revision`. Styling rides along unchanged.
 pub fn stamp_typed(document: &str, revision: u32) -> Result<String, Error> {
-    let mut document = decode_document(document)?;
+    let StyledDocument { mut document, styling } = decode_styled(document)?;
     document.stamp(revision)?;
-    document.to_json()
+    encode_styled(&document, &styling)
 }
-/// Accepts a bare document or the result of a previous call.
+/// Accepts a bare document or the result of a previous call, dropping styling.
 pub fn decode_document(text: &str) -> Result<MeshDocument, Error> {
+    decode_styled(text).map(|styled| styled.document)
+}
+/// Accepts a bare document or the result of a previous call, keeping styling.
+pub fn decode_styled(text: &str) -> Result<StyledDocument, Error> {
     let value: Value = serde_json::from_str(text).map_err(|error| Error::invalid_input(format!("document: {error}")))?;
-    let value = if value.get("schema").is_some() {
+    let mut value = if value.get("schema").is_some() {
         value
     } else {
         value
@@ -39,5 +54,59 @@ pub fn decode_document(text: &str) -> Result<MeshDocument, Error> {
             .cloned()
             .ok_or_else(|| Error::invalid_input("document: expected a document, or a call result carrying one"))?
     };
-    MeshDocument::from_json(&value.to_string())
+    let styling = match value.as_object_mut().and_then(|object| object.remove("styling")) {
+        Some(entry) => Styling::from_json_value(&entry)?,
+        None => Styling::default(),
+    };
+    let document = MeshDocument::from_json(&value.to_string())?;
+    Ok(StyledDocument { document, styling })
+}
+/// Serialises a document and, when present, its styling extension.
+///
+/// An empty styling is omitted, so unstyled documents keep the exact canonical
+/// bytes the neutral document writer produces.
+pub fn encode_styled(document: &MeshDocument, styling: &Styling) -> Result<String, Error> {
+    let text = document.to_json()?;
+    if styling.is_empty() {
+        return Ok(text);
+    }
+    let trimmed = text.trim_end();
+    let Some(body) = trimmed.strip_suffix('}') else {
+        return Err(Error::invalid_input("document: canonical text is not a JSON object"));
+    };
+    let extension = styling.to_json_text()?;
+    Ok(format!("{body},\"styling\":{extension}}}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::{MaterialStylePatch, ShadingClass};
+
+    #[test]
+    fn styling_round_trips_beside_the_neutral_document_fields() {
+        let base = new_document().expect("new");
+        let mut document = MeshDocument::from_json(&base).expect("parse");
+        document.begin_edit(None).expect("edit");
+        let mut styling = Styling::default();
+        styling
+            .apply_material_style(0, &MaterialStylePatch { class: Some(ShadingClass::Hair), ..MaterialStylePatch::default() })
+            .expect("style");
+        let text = encode_styled(&document, &styling).expect("encode");
+        let value: Value = serde_json::from_str(&text).expect("json");
+        assert!(value.get("schema").is_some(), "neutral fields stay at the top level");
+        assert_eq!(value.get("revision").and_then(Value::as_u64), Some(1));
+        assert!(value.get("styling").is_some(), "styling is the additive member");
+        let decoded = decode_styled(&text).expect("decode");
+        assert_eq!(decoded.document, document);
+        assert_eq!(decoded.styling, styling);
+        assert_eq!(decode_document(&text).expect("plain decode"), document);
+    }
+
+    #[test]
+    fn an_unstyled_document_keeps_its_canonical_bytes() {
+        let base = new_document().expect("new");
+        let document = MeshDocument::from_json(&base).expect("parse");
+        assert_eq!(encode_styled(&document, &Styling::default()).expect("encode"), document.to_json().expect("json"));
+    }
 }
