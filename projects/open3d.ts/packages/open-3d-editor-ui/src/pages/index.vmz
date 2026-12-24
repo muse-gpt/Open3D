@@ -276,7 +276,7 @@
                         <span class="hint">角色</span>
                         <select class="filter mono" :value="wardrobeTarget" data-field="wardrobe-target" @change="onWardrobeTarget">
                             <option value="">选择角色实例</option>
-                            <option v-for="model in modelViews" :key="'wardrobe-' + model.path" :value="model.path">{{ model.path }}</option>
+                            <option v-for="model in modelViews.filter((entry) => !entry.host)" :key="'wardrobe-' + model.path" :value="model.path">{{ model.path }}</option>
                         </select>
                         <button class="btn" type="button" :disabled="busy || !wardrobeTarget" data-action="wardrobe-refresh" @click="refreshWardrobe">读回当前装束</button>
                     </div>
@@ -1725,8 +1725,9 @@ export default class WorkbenchPage {
             swatch: palette[index % palette.length],
             url: previousUrls.get(preset.name) || "",
         }));
-        if (!this.wardrobeTarget || !models.some((model) => model.path === this.wardrobeTarget)) {
-            this.wardrobeTarget = models.length ? models[0].path : "";
+        const rootModels = models.filter((model) => !model.host);
+        if (!this.wardrobeTarget || !rootModels.some((model) => model.path === this.wardrobeTarget)) {
+            this.wardrobeTarget = rootModels.length ? rootModels[0].path : "";
         }
         this.syncWardrobeFromTarget();
         if (!this.baselinePreset && models.length) {

@@ -20,6 +20,7 @@ import type { GarmentFitRequest, GarmentRefitRequest } from './garment.js';
 import { applyOutfit, evaluateOutfit, planProjectOutfit } from './wardrobe.js';
 import type {
     WardrobeApplyRequest,
+    WardrobeCatalog,
     WardrobeEvaluateRequest,
     WardrobeOutfit,
     WardrobeProjectPlan,
@@ -183,6 +184,14 @@ function summarizeOutfitChange(before: WardrobeOutfit, after: WardrobeOutfit): O
     };
 }
 
+/** Stable fingerprint of the catalog garment ids and revisions bound to a preview. */
+function catalogFingerprint(catalog: WardrobeCatalog): string {
+    const garments = catalog.garments
+        .map((entry) => `${entry.id}@${entry.revision}`)
+        .sort();
+    return garments.join('|');
+}
+
 /** Stored outfit state of one character, read back from its model record. */
 interface ProjectOutfitState {
     readonly worn: string[];
@@ -336,6 +345,8 @@ export class WorkbenchSession {
     private outfitPreview: {
         token: string;
         baseRevision: number;
+        root: string;
+        catalogFingerprint: string;
         plan: WardrobeProjectPlan;
         request: WardrobeProjectRequest;
         changes: OutfitChangeSummary;
@@ -791,16 +802,16 @@ export class WorkbenchSession {
                           ? request.path
                           : typeof record.target === 'string'
                             ? record.target
-                            : undefined;
-                const target = explicitTarget && explicitTarget.trim() !== '' ? explicitTarget : this.project.current().models()[0]?.path;
-                if (!target) throw new Error('invalid_input: wardrobe.preview needs a `target` model instance');
+                            : '';
                 if (!record.catalog || typeof record.catalog !== 'object' || Array.isArray(record.catalog)) {
                     throw new Error('invalid_input: wardrobe.preview needs a `catalog` object');
                 }
                 if (!record.change || typeof record.change !== 'object' || Array.isArray(record.change)) {
                     throw new Error('invalid_input: wardrobe.preview needs a `change` object');
                 }
-                const projectRequest = JSON.parse(JSON.stringify({ target, catalog: record.catalog, change: record.change })) as WardrobeProjectRequest;
+                const catalog = record.catalog as WardrobeCatalog;
+                const projectRequest = JSON.parse(JSON.stringify({ target: explicitTarget, catalog, change: record.change })) as WardrobeProjectRequest;
+                const fingerprint = catalogFingerprint(catalog);
                 let plan;
                 try {
                     plan = planProjectOutfit(this.project.current().text, projectRequest);
@@ -818,17 +829,27 @@ export class WorkbenchSession {
                         ...plan.report.hiddenRegions,
                     ]),
                 ].sort();
-                this.outfitPreview = { token, baseRevision: this.project.revision, plan, request: projectRequest, changes };
+                this.outfitPreview = {
+                    token,
+                    baseRevision: this.project.revision,
+                    root: plan.target,
+                    catalogFingerprint: fingerprint,
+                    plan,
+                    request: projectRequest,
+                    changes,
+                };
                 return {
                     sessionId: this.sessionId,
                     revision: this.project.revision,
                     preview: {
                         token,
                         baseRevision: this.project.revision,
-                        target,
+                        target: plan.target,
                         accepted: plan.accepted,
                         status: plan.status,
                         changed: plan.changed,
+                        outcome: plan.outcome,
+                        candidates: plan.candidates,
                         undoSteps: plan.changed ? 1 : 0,
                         diagnostics: plan.diagnostics,
                         previous: plan.previous,
@@ -837,6 +858,7 @@ export class WorkbenchSession {
                         changes,
                         regions,
                         visibility: plan.visibility,
+                        migrations: plan.migrations,
                     },
                 };
             }
@@ -852,13 +874,19 @@ export class WorkbenchSession {
                         `stale_preview: the project moved from revision ${this.outfitPreview.baseRevision} to ${this.project.revision}`,
                     );
                 }
-                const { baseRevision, request: projectRequest, changes } = this.outfitPreview;
+                const { baseRevision, root, catalogFingerprint: boundFingerprint, request: projectRequest, changes } = this.outfitPreview;
+                if (catalogFingerprint(projectRequest.catalog) !== boundFingerprint) {
+                    throw new Error('stale_preview: the bound catalog revisions moved since the preview was taken');
+                }
                 let plan;
                 try {
                     plan = planProjectOutfit(this.project.current().text, projectRequest);
                 }
                 catch (error) {
                     throw inputError(error);
+                }
+                if (plan.target !== root) {
+                    throw new Error(`stale_preview: the bound wardrobe root \`${root}\` is no longer the target`);
                 }
                 const commit = {
                     accepted: plan.accepted,

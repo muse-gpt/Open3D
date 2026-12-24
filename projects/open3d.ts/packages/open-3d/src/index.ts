@@ -203,7 +203,7 @@ export {
 } from './garment-fixtures.js';
 export type { ExpressionCalibration, ExpressionCalibrationChannel, ExpressionChannelName, ExpressionEmotion, ExpressionForbidden, ExpressionPolicy, ExpressionResolveRequest, ExpressionResolvedChannel, ExpressionValue } from './expression.js';
 export { resolveExpressions } from './expression.js';
-export type { WardrobeApplyRequest, WardrobeCapability, WardrobeCatalog, WardrobeChange, WardrobeCommit, WardrobeDiagnostic, WardrobeEntry, WardrobeEvaluateRequest, WardrobeEvidence, WardrobeFit, WardrobeGarment, WardrobeInteraction, WardrobeNumberEntry, WardrobeOutfit, WardrobeProjectParam, WardrobeProjectPlan, WardrobeProjectRequest, WardrobeProjectVisibility, WardrobeReport, WardrobeStatus } from './wardrobe.js';
+export type { WardrobeApplyRequest, WardrobeCapability, WardrobeCatalog, WardrobeChange, WardrobeCommit, WardrobeDiagnostic, WardrobeEntry, WardrobeEvaluateRequest, WardrobeEvidence, WardrobeFit, WardrobeGarment, WardrobeInteraction, WardrobeMigration, WardrobeNumberEntry, WardrobeOutfit, WardrobeProjectParam, WardrobeProjectPlan, WardrobeProjectRequest, WardrobeProjectVisibility, WardrobeReport, WardrobeStatus } from './wardrobe.js';
 export { applyOutfit, evaluateOutfit, planProjectOutfit } from './wardrobe.js';
 export type { LocalChain, LocalChainApplyResult, LocalChainJoint, LocalChainKey, LocalChainMainJoint, LocalChainOperation, LocalChainResolved, LocalChainResolvedJoint, LocalChainState, LocalChainTrack } from './local_chain.js';
 export { LocalChainSession, applyLocalChain, createLocalChainState, resolveLocalChains } from './local_chain.js';
