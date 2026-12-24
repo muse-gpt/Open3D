@@ -76,6 +76,9 @@ if (projectPath !== undefined) {
         '.pmx': 'pmx',
         '.pmd': 'pmd',
         '.fbx': 'fbx',
+        '.vrm': 'vrm',
+        '.vmd': 'vmd',
+        '.vpd': 'vpd',
     };
     const assetExtension = Object.keys(assetFormats).find((extension) => lower.endsWith(extension));
     if (assetExtension !== undefined) {
@@ -96,7 +99,7 @@ if (projectPath !== undefined) {
         projectPath = undefined;
     }
     else {
-        console.error(`open-3d: ${resolved} is not a project or a supported asset (expected .json, .glb, .gltf, .obj, .stl, .mqo, .pmx, .pmd or .fbx).`);
+        console.error(`open-3d: ${resolved} is not a project or a supported asset (expected .json, .glb, .gltf, .obj, .stl, .mqo, .pmx, .pmd, .fbx, .vrm, .vmd or .vpd).`);
         process.exit(1);
     }
 }
