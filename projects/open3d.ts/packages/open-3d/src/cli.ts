@@ -13,10 +13,11 @@ import { basename, resolve } from 'node:path';
 import { closeWorkbench, openWorkbench, pumpWorkbenchEvents } from './gui.js';
 import type { WorkbenchMode } from './gui.js';
 import { importAsset } from './import.js';
+import type { ImportFormat } from './import.js';
 import type { Project } from './project.js';
 
 const USAGE = `usage:
-  open-3d viewer [project.json|asset.glb|asset.obj|asset.pmx] [--content-dir dir] [--title text]
+  open-3d viewer [project.json|asset.glb|asset.gltf|asset.obj|asset.stl|asset.mqo|asset.pmx|asset.pmd|asset.fbx] [--content-dir dir] [--title text]
   open-3d editor [project.json] [--content-dir dir] [--title text]`;
 
 const args = process.argv.slice(2);
@@ -66,12 +67,23 @@ if (projectPath !== undefined) {
     if (lower.endsWith('.json')) {
         projectPath = resolved;
     }
-    else if (lower.endsWith('.glb') || lower.endsWith('.obj') || lower.endsWith('.pmx')) {
+    const assetFormats: Record<string, string> = {
+        '.glb': 'glb',
+        '.gltf': 'gltf',
+        '.obj': 'obj',
+        '.stl': 'stl',
+        '.mqo': 'mqo',
+        '.pmx': 'pmx',
+        '.pmd': 'pmd',
+        '.fbx': 'fbx',
+    };
+    const assetExtension = Object.keys(assetFormats).find((extension) => lower.endsWith(extension));
+    if (assetExtension !== undefined) {
         if (mode !== 'viewer') {
             console.error(`open-3d: ${resolved} is a source asset, not an editable project. Import it through the SDK, or view it with \`open-3d viewer\`.`);
             process.exit(1);
         }
-        const format = lower.endsWith('.glb') ? 'glb' : lower.endsWith('.obj') ? 'obj' : 'pmx';
+        const format = assetFormats[assetExtension]! as ImportFormat;
         try {
             const { project, report } = await importAsset({ format, source: new Uint8Array(readFileSync(resolved)), sourcePath: resolved });
             importedProject = project;
@@ -84,7 +96,7 @@ if (projectPath !== undefined) {
         projectPath = undefined;
     }
     else {
-        console.error(`open-3d: ${resolved} is not a project or a supported asset (expected .json, .glb, .obj or .pmx).`);
+        console.error(`open-3d: ${resolved} is not a project or a supported asset (expected .json, .glb, .gltf, .obj, .stl, .mqo, .pmx, .pmd or .fbx).`);
         process.exit(1);
     }
 }
