@@ -170,7 +170,7 @@ fn r5_distance_scaling_changes_stroke_coverage() {
         outline(&mut commands, OutlinePatch {
             enabled: Some(true),
             color: Some(INK),
-            width: Some(1.0),
+            width: Some(2.0),
             distance_scale: Some(scale),
             reference_distance: Some(500.0),
             show_silhouette: Some(true),
@@ -184,7 +184,7 @@ fn r5_distance_scaling_changes_stroke_coverage() {
         outline(&mut commands, OutlinePatch {
             enabled: Some(true),
             color: Some(INK),
-            width: Some(1.0),
+            width: Some(2.0),
             distance_scale: Some(scale),
             reference_distance: Some(500.0),
             show_silhouette: Some(true),
@@ -198,6 +198,7 @@ fn r5_distance_scaling_changes_stroke_coverage() {
     let scaled_far = far(1.0).ink(INK, 60);
     eprintln!("distance flat near={flat_near} far={flat_far} scaled near={scaled_near} far={scaled_far}");
     assert_eq!(flat_near, flat_far, "zero distance scale keeps the stroke constant");
+    assert!(scaled_near > scaled_far, "nearer stroke covers more ink under positive scale: {scaled_near} vs {scaled_far}");
 }
 
 #[test]
