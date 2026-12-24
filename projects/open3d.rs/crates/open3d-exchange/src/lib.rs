@@ -11,6 +11,7 @@ mod companion;
 mod fbx;
 mod pmd;
 mod pmx;
+mod scene;
 
 use std::collections::BTreeMap;
 
@@ -19,7 +20,8 @@ use open3d_document::decode_document;
 
 use open3d_animation::clip::ClipDeclaration;
 
-pub use companion::{CompanionLoss, CompanionReport, CompanionKind, VrmReport, decode_texture, import_vmd, import_vpd, import_vrm_sidecar};
+pub use companion::{CompanionLoss, CompanionReport, CompanionKind, FirstPersonReport, MtoonReport, VrmReport, decode_texture, import_vmd, import_vpd, import_vrm_sidecar};
+pub use scene::{SceneFormat, SceneReport};
 
 /// Exchange formats an asset import accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +48,18 @@ pub enum AssetFormat {
     Vmd,
     /// VPD companion pose data.
     Vpd,
+    /// Blender `.blend` binary scene.
+    Blend,
+    /// Maya ASCII `.ma` scene.
+    MayaAscii,
+    /// Maya binary `.mb` scene, diagnostic only.
+    MayaBinary,
+    /// Unity package archive.
+    UnityPackage,
+    /// 3ds Max OLE2 compound document, diagnostic only.
+    Max,
+    /// Cinema 4D binary candidate, diagnostic only.
+    C4d,
 }
 
 impl AssetFormat {
@@ -63,8 +77,14 @@ impl AssetFormat {
             "vrm" => Ok(Self::Vrm),
             "vmd" => Ok(Self::Vmd),
             "vpd" => Ok(Self::Vpd),
+            "blend" => Ok(Self::Blend),
+            "ma" => Ok(Self::MayaAscii),
+            "mb" => Ok(Self::MayaBinary),
+            "unitypackage" => Ok(Self::UnityPackage),
+            "max" => Ok(Self::Max),
+            "c4d" => Ok(Self::C4d),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd` or `vpd`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max` or `c4d`"
             ))),
         }
     }
@@ -82,6 +102,8 @@ pub struct ImportedAsset {
     pub vrm: Option<VrmReport>,
     /// Structured VMD/VPD companion report, present only for companion imports.
     pub companion: Option<CompanionReport>,
+    /// Structured third-party scene container report, present for scene imports.
+    pub scene: Option<SceneReport>,
 }
 
 pub use pmx::{
@@ -123,7 +145,7 @@ pub fn import_asset_with_strictness(
     let on_disk = |resources: &BTreeMap<String, Vec<u8>>| -> Result<BTreeMap<String, Vec<u8>>, Error> {
         common::fs_map(resource_root, resources)
     };
-    let (mut document, report, pmx, vrm, companion) = match format {
+    let (mut document, report, pmx, vrm, companion, scene) = match format {
         AssetFormat::Obj => {
             let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("obj: the file is not UTF-8: {error}")))?;
             // Keep the legacy resource-free OBJ path when there are no companion
@@ -135,39 +157,39 @@ pub fn import_asset_with_strictness(
                 let map = on_disk(resources)?;
                 media_mesh::import_obj_with_resources(text, &map)?
             };
-            (document, report, None, None, None)
+            (document, report, None, None, None, None)
         }
         AssetFormat::Glb => {
             let (document, report) = media_mesh::import_glb_with_resources(bytes, resources)?;
-            (document, report, None, None, None)
+            (document, report, None, None, None, None)
         }
         AssetFormat::Pmx => {
             let (document, report, pmx) = pmx::import_pmx_asset(bytes, resources, strict, resource_root)?;
-            (document, report, Some(pmx), None, None)
+            (document, report, Some(pmx), None, None, None)
         }
         AssetFormat::Gltf => {
             let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("gltf: the file is not UTF-8: {error}")))?;
             let map = on_disk(resources)?;
             let (document, report) = media_mesh::import_gltf(text, &map)?;
-            (document, report, None, None, None)
+            (document, report, None, None, None, None)
         }
         AssetFormat::Stl => {
             let (document, report) = media_mesh::import_stl(bytes)?;
-            (document, report, None, None, None)
+            (document, report, None, None, None, None)
         }
         AssetFormat::Mqo => {
             let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("mqo: the file is not UTF-8: {error}")))?;
             let map = on_disk(resources)?;
             let (document, report) = media_mesh::import_mqo(text, &map)?;
-            (document, report, None, None, None)
+            (document, report, None, None, None, None)
         }
         AssetFormat::Pmd => {
             let (document, report) = pmd::import_pmd_asset(bytes, resources, strict, resource_root)?;
-            (document, report, None, None, None)
+            (document, report, None, None, None, None)
         }
         AssetFormat::Fbx => {
             let (document, report) = fbx::import_fbx_asset(bytes, resources, strict, resource_root)?;
-            (document, report, None, None, None)
+            (document, report, None, None, None, None)
         }
         AssetFormat::Vrm => {
             let chunks = data_binary_glb::read(bytes).map_err(|source| Error::invalid_input(source.to_string()))?;
@@ -175,23 +197,36 @@ pub fn import_asset_with_strictness(
             let map = on_disk(resources)?;
             let (document, report) = media_mesh::import_gltf(json_text, &map)?;
             let vrm = import_vrm_sidecar(json_text)?;
-            (document, report, None, Some(vrm), None)
+            (document, report, None, Some(vrm), None, None)
         }
         AssetFormat::Vmd => {
             let companion = import_vmd(bytes, strict)?;
             let document = media_mesh::MeshDocument::new();
             let report = media_mesh::ImportReport::default();
-            (document, report, None, None, Some(companion))
+            (document, report, None, None, Some(companion), None)
         }
         AssetFormat::Vpd => {
             let companion = import_vpd(bytes, strict)?;
             let document = media_mesh::MeshDocument::new();
             let report = media_mesh::ImportReport::default();
-            (document, report, None, None, Some(companion))
+            (document, report, None, None, Some(companion), None)
+        }
+        AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
+            let scene_format = match format {
+                AssetFormat::Blend => SceneFormat::Blend,
+                AssetFormat::MayaAscii => SceneFormat::MayaAscii,
+                AssetFormat::MayaBinary => SceneFormat::MayaBinary,
+                AssetFormat::UnityPackage => SceneFormat::UnityPackage,
+                AssetFormat::Max => SceneFormat::Max,
+                AssetFormat::C4d => SceneFormat::C4d,
+                _ => unreachable!("scene dispatch only reaches the six scene formats"),
+            };
+            let (document, report, scene) = scene::import_scene(scene_format, bytes, strict, resources, resource_root)?;
+            (document, report, None, None, None, Some(scene))
         }
     };
     document.stamp(1)?;
-    Ok(ImportedAsset { document: document.to_json()?, report, pmx, vrm, companion })
+    Ok(ImportedAsset { document: document.to_json()?, report, pmx, vrm, companion, scene })
 }
 /// Checks the document at rest and at one evaluated instant, answering a report.
 ///
@@ -1325,13 +1360,62 @@ mod tests {
     }
 
     #[test]
+    fn scene_format_names_roundtrip() {
+        for (label, expected) in [
+            ("blend", AssetFormat::Blend),
+            ("ma", AssetFormat::MayaAscii),
+            ("mb", AssetFormat::MayaBinary),
+            ("unitypackage", AssetFormat::UnityPackage),
+            ("max", AssetFormat::Max),
+            ("c4d", AssetFormat::C4d),
+        ] {
+            assert_eq!(AssetFormat::parse(label).expect(label), expected);
+        }
+    }
+
+    #[test]
+    fn vrm_0x_sidecar_keeps_colliders_first_person_and_mtoon() {
+        let json = r#"{
+          "extensions": {
+            "VRMMeta": { "title": "Legacy", "author": "Z" },
+            "VRMHumanoid": { "bones": [{ "bone": "hips", "node": 0 }] },
+            "VRMSpringBone": { "springBoneGroups": [{ "bones": [2], "colliders": [
+              { "node": 3, "shape": { "sphere": { "offset": [0, 1, 0], "radius": 0.2 } } },
+              { "node": 4, "shape": { "capsule": { "offset": [0, 0, 0], "radius": 0.1, "height": 1.0, "direction": [0, 1, 0] } } }
+            ] }] },
+            "VRMFirstPerson": { "firstPersonBone": 5, "firstPersonBoneOffset": [0, 0.1, 0], "firstPersonMesh": [{ "mesh": 6, "firstPersonFlag": "Auto" }] }
+          },
+          "materials": [{ "extensions": { "VRMC_materials_mtoon": { "shadeTexture": 2, "outlineWidth": 0.02, "rimLightingMix": 0.3, "emissiveColor": [0.1, 0.1, 0.1] } } }]
+        }"#;
+        let vrm = import_vrm_sidecar(json).expect("vrm 0.x sidecar parses");
+        assert_eq!(vrm.schema, "0.x");
+        assert_eq!(vrm.colliders, 2);
+        assert!(vrm.has_first_person);
+        let first = vrm.first_person.expect("first person retained");
+        assert_eq!(first.bone, Some(5));
+        assert_eq!(first.mesh_flags, vec![(6, "Auto".to_owned())]);
+        assert_eq!(vrm.mtoon_materials, 1);
+        let mtoon = &vrm.mtoon[0];
+        assert_eq!(mtoon.shade_texture, Some(2));
+        assert_eq!(mtoon.outline_width, Some(0.02));
+        assert_eq!(mtoon.rim_lighting_mix, Some(0.3));
+        assert_eq!(mtoon.emissive_color, Some([0.1, 0.1, 0.1]));
+    }
+
+    #[test]
+    fn scene_dispatch_does_not_panic_on_foreign_bytes() {
+        let bytes = vec![0u8; 16];
+        for format in [AssetFormat::Max, AssetFormat::C4d, AssetFormat::MayaBinary] {
+            let _ = import_asset_with_strictness(format, &bytes, &BTreeMap::new(), false, None);
+        }
+    }
+
+    #[test]
     fn vrm_rejects_a_plain_glb_without_vrm() {
         let json = r#"{ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [] }], "nodes": [] }"#;
         let glb = data_binary_glb::write(json.as_bytes(), &[]).expect("glb");
         assert!(import_asset(AssetFormat::Vrm, &glb).is_err());
     }
-
-    // ---------- VPD companion ----------
 
     #[test]
     fn vpd_companion_imports_bone_and_expression_poses() {

@@ -156,11 +156,71 @@ export interface NativePmxImportReport {
     mapping: NativePmxSourceMapping;
 }
 
-/** Answer of one asset import: document, counts and the optional PMX report. */
+/** Per-mesh first-person flag carried on the VRM first-person block. */
+export interface NativeFirstPersonMeshFlag {
+    mesh: number;
+    flag: string;
+}
+
+/** First-person settings retained from a legacy VRM block. */
+export interface NativeFirstPersonReport {
+    bone: number | null;
+    offset: [number, number, number] | null;
+    meshFlags: NativeFirstPersonMeshFlag[];
+}
+
+/** One retained MToon material hint. */
+export interface NativeMtoonReport {
+    material: number;
+    shadeTexture: number | null;
+    outlineMode: string | null;
+    outlineWidth: number | null;
+    outlineColor: [number, number, number, number] | null;
+    rimColor: [number, number, number, number] | null;
+    rimLightingMix: number | null;
+    emissiveColor: [number, number, number] | null;
+}
+
+/** Structured VRM sidecar report attached to a VRM import. */
+export interface NativeVrmReport {
+    schema: string;
+    name: string | null;
+    authors: string[];
+    humanoidBones: number;
+    expressions: number;
+    hasLookAt: boolean;
+    springBoneGroups: number;
+    colliders: number;
+    hasFirstPerson: boolean;
+    firstPerson: NativeFirstPersonReport | null;
+    mtoonMaterials: number;
+    mtoon: NativeMtoonReport[];
+    unknownExtensions: string[];
+    losses: string[];
+}
+
+/** Structured third-party scene container report attached to a scene import. */
+export interface NativeSceneReport {
+    format: string;
+    complete: boolean;
+    evaluable: boolean;
+    note: string;
+    objects: number;
+    meshes: number;
+    materials: number;
+    textures: number;
+    vertices: number;
+    faces: number;
+    losses: NativePmxLossEntry[];
+}
+
+/** Answer of one asset import: document, counts and the optional PMX/VRM/scene report. */
 export interface NativeImportAssetAnswer {
     document: string;
     report: NativeImportReport;
     pmx: NativePmxImportReport | null;
+    vrm: NativeVrmReport | null;
+    scene: NativeSceneReport | null;
 }
 
 /** One audio clip on a timeline track as the native binding returns it. */

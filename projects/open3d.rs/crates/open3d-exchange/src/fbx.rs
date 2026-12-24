@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use data_binary_fbx::resolve::{MemoryResolver, ResourceResolver};
-use data_binary_fbx::{BuildMode, ImportedDocument, LayerNormal, LayerUv, TextureRecord, TextureSource};
+use data_binary_fbx::evaluate::{evaluate_skin, world_affines};
+use data_binary_fbx::{BuildMode, ImportedDocument, LayerNormal, LayerUv, ModelClass, TextureRecord, TextureSource};
 use media_types::Error;
 use media_mesh::{CornerNormal, CornerUv, MaterialAlphaMode, Mesh, MeshDocument, TextureUsage};
 
@@ -56,6 +57,39 @@ pub fn import_fbx_asset(
     let resolver: &dyn ResourceResolver = &memory;
     let mode = if strict { BuildMode::Strict } else { BuildMode::Soft };
     let imported = data_binary_fbx::import_fbx(bytes, resolver, mode).map_err(Error::from)?;
+
+    // Pure evaluation over the retained records: world-space transforms, bind
+    // pose and LBS status are evaluated here so the report surfaces real bone
+    // and animation counts instead of placeholders. Axis/unit/handedness
+    // projection still belongs to the downstream scene stage.
+    let world = world_affines(&imported);
+    let bone_models = imported
+        .models
+        .iter()
+        .filter(|model| matches!(model.class, ModelClass::LimbNode | ModelClass::Bone))
+        .count();
+    let mut cluster_bones = std::collections::BTreeSet::new();
+    for cluster in &imported.clusters {
+        if cluster.bone_id >= 0 {
+            cluster_bones.insert(cluster.bone_id);
+        }
+    }
+    let joints = bone_models.max(cluster_bones.len());
+    let mut stacks = std::collections::BTreeSet::new();
+    for track in &imported.animation_tracks {
+        stacks.insert(track.stack_id);
+    }
+    let animations = stacks.len();
+
+    let mut skin_applied = 0usize;
+    let mut skin_missing_bone = 0usize;
+    let mut skin_missing_bind = 0usize;
+    for mesh in &imported.meshes {
+        let (_, status) = evaluate_skin(&imported.clusters, mesh.source_id, &mesh.vertices, &world);
+        skin_applied += status.applied;
+        skin_missing_bone += status.missing_bone;
+        skin_missing_bind += status.missing_bind;
+    }
 
     let mut document = MeshDocument::new();
 
@@ -154,9 +188,17 @@ pub fn import_fbx_asset(
 
     let mut warnings = collect_warnings(&imported);
     warnings.extend(texture_warnings);
+    if skin_applied + skin_missing_bone + skin_missing_bind > 0 {
+        warnings.push(format!(
+            "fbx: {skin_applied} skin cluster(s) applied against bone world and bind matrices; {skin_missing_bone} missing bone, {skin_missing_bind} missing bind"
+        ));
+    }
+    if animations > 0 {
+        warnings.push(format!("fbx: {animations} animation take(s) retained; curve sampling is evaluated in the animation stage"));
+    }
     if !imported.models.is_empty() {
         warnings.push(format!(
-            "fbx: {} model node(s) placed at identity; model transforms and the parent hierarchy are not evaluated in this static stage",
+            "fbx: {} model node(s) placed at identity; world transforms were evaluated but the editable-document transform projection is not applied in this static stage",
             imported.models.len()
         ));
     }
@@ -168,9 +210,9 @@ pub fn import_fbx_asset(
         vertices: total_vertices,
         faces: total_faces,
         uv_corners,
-        joints: 0,
+        joints,
         textures: document.textures().len(),
-        animations: 0,
+        animations,
         warnings,
     };
     Ok((document, report))

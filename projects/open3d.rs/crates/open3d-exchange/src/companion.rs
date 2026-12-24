@@ -102,8 +102,40 @@ pub fn import_vpd(bytes: &[u8], strict: bool) -> Result<CompanionReport, Error> 
     })
 }
 
+/// Retained facts for one MToon material hint carried on a glTF material.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct MtoonReport {
+    /// glTF material index the hint applies to.
+    pub material: usize,
+    /// Shade texture index into the glTF `textures` array, when present.
+    pub shade_texture: Option<usize>,
+    /// Outline mode label, when present.
+    pub outline_mode: Option<String>,
+    /// Outline width multiplier, when present.
+    pub outline_width: Option<f32>,
+    /// Outline color RGBA in 0..1, when present.
+    pub outline_color: Option<[f32; 4]>,
+    /// Rim color RGBA in 0..1, when present.
+    pub rim_color: Option<[f32; 4]>,
+    /// Rim lighting mix, when present.
+    pub rim_lighting_mix: Option<f32>,
+    /// Emissive color RGB in 0..1, when present.
+    pub emissive_color: Option<[f32; 3]>,
+}
+
+/// First-person settings retained from the legacy `VRMFirstPerson` block.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FirstPersonReport {
+    /// First-person bone node index, when present.
+    pub bone: Option<usize>,
+    /// Offset from the first-person bone, when present.
+    pub offset: Option<[f32; 3]>,
+    /// Per-mesh first-person flag: (mesh node/index, source flag label).
+    pub mesh_flags: Vec<(usize, String)>,
+}
+
 /// Summarized VRM sidecar metadata carried beside the neutral glTF geometry.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct VrmReport {
     /// Detected schema label: `1.0` or `0.x`.
     pub schema: String,
@@ -119,8 +151,16 @@ pub struct VrmReport {
     pub has_look_at: bool,
     /// Spring-bone groups retained.
     pub spring_bone_groups: usize,
+    /// Spring-bone colliders retained across all groups.
+    pub colliders: usize,
+    /// Whether a first-person block is present.
+    pub has_first_person: bool,
+    /// First-person settings, when present.
+    pub first_person: Option<FirstPersonReport>,
     /// MToon material hints retained.
     pub mtoon_materials: usize,
+    /// Per-material MToon parameters, in source order.
+    pub mtoon: Vec<MtoonReport>,
     /// Extension names the source carries but this reader does not represent.
     pub unknown_extensions: Vec<String>,
     /// Per-feature losses recorded for the read-only preview.
@@ -135,6 +175,27 @@ pub fn import_vrm_sidecar(json: &str) -> Result<VrmReport, Error> {
         Some(data_text_vrm::VrmKind::Vrm0x) => "0.x",
         None => "unknown",
     };
+    let colliders = document.spring_bones.iter().map(|group| group.colliders.len()).sum();
+    let first_person = document.first_person.as_ref().map(|first| FirstPersonReport {
+        bone: first.bone,
+        offset: first.offset,
+        mesh_flags: first.mesh_flags.clone(),
+    });
+    let mtoon: Vec<MtoonReport> = document
+        .mtoon
+        .iter()
+        .map(|material| MtoonReport {
+            material: material.material,
+            shade_texture: material.shade_texture,
+            outline_mode: material.outline_mode.clone(),
+            outline_width: material.outline_width,
+            outline_color: material.outline_color,
+            rim_color: material.rim_color,
+            rim_lighting_mix: material.rim_lighting_mix,
+            emissive_color: material.emissive_color,
+        })
+        .collect();
+    let mtoon_materials = mtoon.len();
     Ok(VrmReport {
         schema: schema.to_owned(),
         name: document.meta.name,
@@ -143,7 +204,11 @@ pub fn import_vrm_sidecar(json: &str) -> Result<VrmReport, Error> {
         expressions: document.expressions.len(),
         has_look_at: document.look_at.is_some(),
         spring_bone_groups: document.spring_bones.len(),
-        mtoon_materials: document.mtoon.len(),
+        colliders,
+        has_first_person: document.first_person.is_some(),
+        first_person,
+        mtoon_materials,
+        mtoon,
         unknown_extensions: document.unknown_extensions.into_iter().collect(),
         losses: document.losses,
     })
