@@ -16,7 +16,9 @@ use media_types::Error;
 use serde_json::{Map, Value, json};
 
 /// Canonical texture usage names understood by styling bindings.
-pub const TEXTURE_USAGES: [&str; 7] = ["base", "normal", "metallic-roughness", "mask", "emission", "roughness", "metallic"];
+pub const TEXTURE_USAGES: [&str; 11] = [
+    "base", "normal", "metallic-roughness", "mask", "emission", "roughness", "metallic", "face-protect", "hair-flow", "hair-mask", "bang-mask",
+];
 
 /// How a material shades in the stylised toon pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +106,29 @@ pub struct MaterialStyle {
     pub mask_floor: f32,
     /// Whether back faces stay visible with a flipped normal.
     pub double_sided: bool,
+
+    /// R4 face-shadow strength on this skin-like slot, `0..1`; zero turns it off.
+    pub face_shadow: f32,
+    /// R4 face-shadow softening width in the `0..1` facing band.
+    pub face_softness: f32,
+    /// R4 nose/mouth/eye周 protection weight, `0..1`.
+    pub face_protect: f32,
+    /// R4 bang projection strength cast onto the face, `0..1`.
+    pub bang_strength: f32,
+    /// R4 hair anisotropic strand highlight strength, `0..1`.
+    pub hair_aniso: f32,
+    /// R4 secondary strand highlight band strength, `0..1`.
+    pub hair_secondary: f32,
+    /// R4 strand flow offset along the hair direction, `-1..1`.
+    pub hair_offset: f32,
+    /// R4 root suppression along the strand, `0..1`.
+    pub hair_root: f32,
+    /// R4 tip enhancement along the strand, `0..1`.
+    pub hair_tip: f32,
+    /// R4 backlight hair transmission, `0..1`.
+    pub hair_transmission: f32,
+    /// R4 eye secondary highlight toggle; when false the second eye glint is suppressed.
+    pub eye_secondary: bool,
 }
 
 impl Default for MaterialStyle {
@@ -134,6 +159,17 @@ impl MaterialStyle {
             transparency_cutoff: 0.0,
             mask_floor: 0.25,
             double_sided: false,
+            face_shadow: 0.0,
+            face_softness: 0.25,
+            face_protect: 0.0,
+            bang_strength: 0.0,
+            hair_aniso: 0.0,
+            hair_secondary: 0.0,
+            hair_offset: 0.0,
+            hair_root: 0.0,
+            hair_tip: 0.0,
+            hair_transmission: 0.0,
+            eye_secondary: false,
         };
         match class {
             ShadingClass::Classic => {}
@@ -261,6 +297,16 @@ impl MaterialStyle {
         scalar(self.backlight, "backlight", 0.0, f32::INFINITY)?;
         scalar(self.transparency_cutoff, "transparencyCutoff", 0.0, 1.0)?;
         scalar(self.mask_floor, "maskFloor", 0.0, 1.0)?;
+        scalar(self.face_shadow, "faceShadow", 0.0, 1.0)?;
+        scalar(self.face_softness, "faceSoftness", 0.0, 1.0)?;
+        scalar(self.face_protect, "faceProtect", 0.0, 1.0)?;
+        scalar(self.bang_strength, "bangStrength", 0.0, 1.0)?;
+        scalar(self.hair_aniso, "hairAniso", 0.0, 1.0)?;
+        scalar(self.hair_secondary, "hairSecondary", 0.0, 1.0)?;
+        scalar(self.hair_offset, "hairOffset", -1.0, 1.0)?;
+        scalar(self.hair_root, "hairRoot", 0.0, 1.0)?;
+        scalar(self.hair_tip, "hairTip", 0.0, 1.0)?;
+        scalar(self.hair_transmission, "hairTransmission", 0.0, 1.0)?;
         Ok(())
     }
 }
@@ -302,6 +348,28 @@ pub struct MaterialStylePatch {
     pub mask_floor: Option<f32>,
     /// Replacement double-sided flag.
     pub double_sided: Option<bool>,
+    /// R4 face-shadow strength.
+    pub face_shadow: Option<f32>,
+    /// R4 face-shadow softening width.
+    pub face_softness: Option<f32>,
+    /// R4 nose/mouth/eye周 protection weight.
+    pub face_protect: Option<f32>,
+    /// R4 bang projection strength.
+    pub bang_strength: Option<f32>,
+    /// R4 hair anisotropic strand highlight strength.
+    pub hair_aniso: Option<f32>,
+    /// R4 secondary strand highlight band strength.
+    pub hair_secondary: Option<f32>,
+    /// R4 strand flow offset.
+    pub hair_offset: Option<f32>,
+    /// R4 root suppression.
+    pub hair_root: Option<f32>,
+    /// R4 tip enhancement.
+    pub hair_tip: Option<f32>,
+    /// R4 backlight hair transmission.
+    pub hair_transmission: Option<f32>,
+    /// R4 eye secondary highlight toggle.
+    pub eye_secondary: Option<bool>,
 }
 
 impl MaterialStylePatch {
@@ -375,6 +443,39 @@ impl MaterialStylePatch {
         if let Some(value) = self.double_sided {
             style.double_sided = value;
         }
+        if let Some(value) = self.face_shadow {
+            style.face_shadow = value;
+        }
+        if let Some(value) = self.face_softness {
+            style.face_softness = value;
+        }
+        if let Some(value) = self.face_protect {
+            style.face_protect = value;
+        }
+        if let Some(value) = self.bang_strength {
+            style.bang_strength = value;
+        }
+        if let Some(value) = self.hair_aniso {
+            style.hair_aniso = value;
+        }
+        if let Some(value) = self.hair_secondary {
+            style.hair_secondary = value;
+        }
+        if let Some(value) = self.hair_offset {
+            style.hair_offset = value;
+        }
+        if let Some(value) = self.hair_root {
+            style.hair_root = value;
+        }
+        if let Some(value) = self.hair_tip {
+            style.hair_tip = value;
+        }
+        if let Some(value) = self.hair_transmission {
+            style.hair_transmission = value;
+        }
+        if let Some(value) = self.eye_secondary {
+            style.eye_secondary = value;
+        }
         style.validate()?;
         Ok(style)
     }
@@ -406,6 +507,14 @@ pub enum TextureUsageStyle {
     Roughness,
     /// Scalar metallic map.
     Metallic,
+    /// Face-region protection mask: protects nose, mouth and eye周 from the face shadow.
+    FaceProtect,
+    /// Hair strand flow direction field: RG encodes the tangent-plane strand direction.
+    HairFlow,
+    /// Hair root/tip mask: G scales root to tip along the strand.
+    HairMask,
+    /// Bang projection mask: strengths the bang shadow cast onto the face.
+    BangMask,
 }
 
 impl TextureUsageStyle {
@@ -420,6 +529,10 @@ impl TextureUsageStyle {
             Self::Emission => "emission",
             Self::Roughness => "roughness",
             Self::Metallic => "metallic",
+            Self::FaceProtect => "face-protect",
+            Self::HairFlow => "hair-flow",
+            Self::HairMask => "hair-mask",
+            Self::BangMask => "bang-mask",
         }
     }
 
@@ -433,6 +546,10 @@ impl TextureUsageStyle {
             "emission" => Self::Emission,
             "roughness" => Self::Roughness,
             "metallic" => Self::Metallic,
+            "face-protect" => Self::FaceProtect,
+            "hair-flow" => Self::HairFlow,
+            "hair-mask" => Self::HairMask,
+            "bang-mask" => Self::BangMask,
             other => {
                 return Err(Error::invalid_input(format!(
                     "styling: unknown texture usage `{other}`, expected one of {}",
@@ -561,7 +678,7 @@ impl TextureBindingPatch {
 }
 
 /// Which boundaries the outline pass inks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OutlineSeams {
     /// Only the outer silhouette and depth discontinuities.
     Silhouette,
@@ -616,6 +733,18 @@ pub struct OutlineStyle {
     pub reference_distance: f32,
     /// Which boundaries produce ink.
     pub seams: OutlineSeams,
+    /// R5 independent silhouette (outer contour) switch. Absent legacy state derives from [`seams`].
+    pub show_silhouette: bool,
+    /// R5 independent object boundary switch.
+    pub show_object: bool,
+    /// R5 independent material-slot boundary switch.
+    pub show_material: bool,
+    /// R5 independent face-group boundary switch.
+    pub show_group: bool,
+    /// R5 independent occluder/depth-discontinuity line switch.
+    pub show_occluder: bool,
+    /// R5 anti-aliased subpixel edge; false keeps the historical integer fill.
+    pub aa: bool,
     /// Nearest view distance that draws ink, in millimetres.
     pub min_depth: Option<f32>,
     /// Farthest view distance that draws ink, in millimetres.
@@ -631,6 +760,12 @@ impl Default for OutlineStyle {
             distance_scale: 0.0,
             reference_distance: 1000.0,
             seams: OutlineSeams::Objects,
+            show_silhouette: true,
+            show_object: true,
+            show_material: false,
+            show_group: false,
+            show_occluder: false,
+            aa: false,
             min_depth: None,
             max_depth: None,
         }
@@ -683,6 +818,18 @@ pub struct OutlinePatch {
     pub reference_distance: Option<f32>,
     /// Replacement boundary mode.
     pub seams: Option<OutlineSeams>,
+    /// R5 independent silhouette switch.
+    pub show_silhouette: Option<bool>,
+    /// R5 independent object boundary switch.
+    pub show_object: Option<bool>,
+    /// R5 independent material boundary switch.
+    pub show_material: Option<bool>,
+    /// R5 independent face-group boundary switch.
+    pub show_group: Option<bool>,
+    /// R5 independent occluder boundary switch.
+    pub show_occluder: Option<bool>,
+    /// R5 anti-aliased subpixel edge.
+    pub aa: Option<bool>,
     /// Replacement nearest visible distance; present clears a previous range end.
     pub min_depth: Option<Option<f32>>,
     /// Replacement farthest visible distance.
@@ -710,6 +857,31 @@ impl OutlinePatch {
         }
         if let Some(value) = self.seams {
             style.seams = value;
+            // A legacy cumulative mode re-derives the independent toggles, then
+            // explicit R5 switches below can override individual categories.
+            style.show_silhouette = true;
+            style.show_object = value >= OutlineSeams::Objects;
+            style.show_material = value >= OutlineSeams::Materials;
+            style.show_group = value >= OutlineSeams::Groups;
+            style.show_occluder = false;
+        }
+        if let Some(value) = self.show_silhouette {
+            style.show_silhouette = value;
+        }
+        if let Some(value) = self.show_object {
+            style.show_object = value;
+        }
+        if let Some(value) = self.show_material {
+            style.show_material = value;
+        }
+        if let Some(value) = self.show_group {
+            style.show_group = value;
+        }
+        if let Some(value) = self.show_occluder {
+            style.show_occluder = value;
+        }
+        if let Some(value) = self.aa {
+            style.aa = value;
         }
         if let Some(value) = self.min_depth {
             style.min_depth = value;
@@ -1055,6 +1227,14 @@ fn optional_number(object: &Map<String, Value>, key: &str, default: f32, what: &
     }
 }
 
+fn bool_or(object: &Map<String, Value>, key: &str, default: bool) -> Result<bool, Error> {
+    match object.get(key) {
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(Error::invalid_input(format!("styling: {key} must be a boolean"))),
+        None => Ok(default),
+    }
+}
+
 fn numbers<const N: usize>(value: &Value, what: &str) -> Result<[f32; N], Error> {
     let array = value.as_array().ok_or_else(|| Error::invalid_input(format!("styling: {what} must be an array of {N} numbers")))?;
     if array.len() != N {
@@ -1132,6 +1312,17 @@ fn material_style_to_json(style: &MaterialStyle) -> Value {
     object.insert("transparencyCutoff".into(), json!(style.transparency_cutoff));
     object.insert("maskFloor".into(), json!(style.mask_floor));
     object.insert("doubleSided".into(), Value::Bool(style.double_sided));
+    object.insert("faceShadow".into(), json!(style.face_shadow));
+    object.insert("faceSoftness".into(), json!(style.face_softness));
+    object.insert("faceProtect".into(), json!(style.face_protect));
+    object.insert("bangStrength".into(), json!(style.bang_strength));
+    object.insert("hairAniso".into(), json!(style.hair_aniso));
+    object.insert("hairSecondary".into(), json!(style.hair_secondary));
+    object.insert("hairOffset".into(), json!(style.hair_offset));
+    object.insert("hairRoot".into(), json!(style.hair_root));
+    object.insert("hairTip".into(), json!(style.hair_tip));
+    object.insert("hairTransmission".into(), json!(style.hair_transmission));
+    object.insert("eyeSecondary".into(), Value::Bool(style.eye_secondary));
     Value::Object(object)
 }
 
@@ -1164,6 +1355,21 @@ fn material_style_from_json(value: &Value) -> Result<MaterialStyle, Error> {
             Some(Value::Bool(value)) => *value,
             Some(_) => return Err(Error::invalid_input("styling: doubleSided must be a boolean")),
             None => defaults.double_sided,
+        },
+        face_shadow: optional_number(object, "faceShadow", defaults.face_shadow, "faceShadow")?,
+        face_softness: optional_number(object, "faceSoftness", defaults.face_softness, "faceSoftness")?,
+        face_protect: optional_number(object, "faceProtect", defaults.face_protect, "faceProtect")?,
+        bang_strength: optional_number(object, "bangStrength", defaults.bang_strength, "bangStrength")?,
+        hair_aniso: optional_number(object, "hairAniso", defaults.hair_aniso, "hairAniso")?,
+        hair_secondary: optional_number(object, "hairSecondary", defaults.hair_secondary, "hairSecondary")?,
+        hair_offset: optional_number(object, "hairOffset", defaults.hair_offset, "hairOffset")?,
+        hair_root: optional_number(object, "hairRoot", defaults.hair_root, "hairRoot")?,
+        hair_tip: optional_number(object, "hairTip", defaults.hair_tip, "hairTip")?,
+        hair_transmission: optional_number(object, "hairTransmission", defaults.hair_transmission, "hairTransmission")?,
+        eye_secondary: match object.get("eyeSecondary") {
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(Error::invalid_input("styling: eyeSecondary must be a boolean")),
+            None => defaults.eye_secondary,
         },
     };
     Ok(style)
@@ -1226,6 +1432,12 @@ fn outline_style_to_json(style: &OutlineStyle) -> Value {
     object.insert("distanceScale".into(), json!(style.distance_scale));
     object.insert("referenceDistance".into(), json!(style.reference_distance));
     object.insert("seams".into(), Value::String(style.seams.name().to_owned()));
+    object.insert("showSilhouette".into(), Value::Bool(style.show_silhouette));
+    object.insert("showObject".into(), Value::Bool(style.show_object));
+    object.insert("showMaterial".into(), Value::Bool(style.show_material));
+    object.insert("showGroup".into(), Value::Bool(style.show_group));
+    object.insert("showOccluder".into(), Value::Bool(style.show_occluder));
+    object.insert("aa".into(), Value::Bool(style.aa));
     if let Some(min_depth) = style.min_depth {
         object.insert("minDepth".into(), json!(min_depth));
     }
@@ -1256,6 +1468,12 @@ fn outline_style_from_json(value: &Value) -> Result<OutlineStyle, Error> {
             Some(_) => return Err(Error::invalid_input("styling: outline seams must be a string")),
             None => defaults.seams,
         },
+        show_silhouette: bool_or(object, "showSilhouette", defaults.show_silhouette)?,
+        show_object: bool_or(object, "showObject", defaults.show_object)?,
+        show_material: bool_or(object, "showMaterial", defaults.show_material)?,
+        show_group: bool_or(object, "showGroup", defaults.show_group)?,
+        show_occluder: bool_or(object, "showOccluder", defaults.show_occluder)?,
+        aa: bool_or(object, "aa", defaults.aa)?,
         min_depth: match object.get("minDepth") {
             Some(value) if !value.is_null() => Some(number(value, "outline minDepth")?),
             _ => None,
@@ -1287,6 +1505,24 @@ fn outline_patch_to_json(patch: &OutlinePatch) -> Value {
     if let Some(value) = patch.seams {
         object.insert("seams".into(), Value::String(value.name().to_owned()));
     }
+    if let Some(value) = patch.show_silhouette {
+        object.insert("showSilhouette".into(), Value::Bool(value));
+    }
+    if let Some(value) = patch.show_object {
+        object.insert("showObject".into(), Value::Bool(value));
+    }
+    if let Some(value) = patch.show_material {
+        object.insert("showMaterial".into(), Value::Bool(value));
+    }
+    if let Some(value) = patch.show_group {
+        object.insert("showGroup".into(), Value::Bool(value));
+    }
+    if let Some(value) = patch.show_occluder {
+        object.insert("showOccluder".into(), Value::Bool(value));
+    }
+    if let Some(value) = patch.aa {
+        object.insert("aa".into(), Value::Bool(value));
+    }
     if let Some(value) = patch.min_depth {
         match value {
             Some(depth) => object.insert("minDepth".into(), json!(depth)),
@@ -1312,6 +1548,14 @@ fn outline_patch_from_json(value: &Value) -> Result<OutlinePatch, Error> {
             None => None,
             Some(Value::Null) => Some(None),
             Some(value) => Some(Some(number(value, what)?)),
+        })
+    };
+    let optional_bool = |key: &str| -> Result<Option<bool>, Error> {
+        Ok(match object.get(key) {
+            None => None,
+            Some(Value::Null) => None,
+            Some(Value::Bool(value)) => Some(*value),
+            Some(_) => return Err(Error::invalid_input(format!("styling: {key} must be a boolean"))),
         })
     };
     Ok(OutlinePatch {
@@ -1341,6 +1585,12 @@ fn outline_patch_from_json(value: &Value) -> Result<OutlinePatch, Error> {
             Some(Value::Null) | None => None,
             Some(_) => return Err(Error::invalid_input("styling: outline seams must be a string")),
         },
+        show_silhouette: optional_bool("showSilhouette")?,
+        show_object: optional_bool("showObject")?,
+        show_material: optional_bool("showMaterial")?,
+        show_group: optional_bool("showGroup")?,
+        show_occluder: optional_bool("showOccluder")?,
+        aa: optional_bool("aa")?,
         min_depth: optional_opt_number("minDepth", "outline minDepth")?,
         max_depth: optional_opt_number("maxDepth", "outline maxDepth")?,
     })
