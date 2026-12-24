@@ -6,6 +6,9 @@
 
 #![deny(missing_docs)]
 
+mod common;
+mod fbx;
+mod pmd;
 mod pmx;
 
 use std::collections::BTreeMap;
@@ -24,6 +27,16 @@ pub enum AssetFormat {
     Glb,
     /// PMX 2.0/2.1 static mesh container.
     Pmx,
+    /// Standalone glTF 2.0 JSON with external buffers and images.
+    Gltf,
+    /// STL triangle mesh, binary or ASCII.
+    Stl,
+    /// Metasequoia MQO text document.
+    Mqo,
+    /// PMD 1.0 static mesh container.
+    Pmd,
+    /// FBX 7.x static mesh container.
+    Fbx,
 }
 
 impl AssetFormat {
@@ -33,7 +46,14 @@ impl AssetFormat {
             "obj" => Ok(Self::Obj),
             "glb" => Ok(Self::Glb),
             "pmx" => Ok(Self::Pmx),
-            _ => Err(Error::invalid_input(format!("import format `{name}` is not `obj`, `glb` or `pmx`"))),
+            "gltf" => Ok(Self::Gltf),
+            "stl" => Ok(Self::Stl),
+            "mqo" => Ok(Self::Mqo),
+            "pmd" => Ok(Self::Pmd),
+            "fbx" => Ok(Self::Fbx),
+            other => Err(Error::invalid_input(format!(
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd` or `fbx`"
+            ))),
         }
     }
 }
@@ -81,10 +101,21 @@ pub fn import_asset_with_strictness(
     source_path: Option<&str>,
 ) -> Result<ImportedAsset, Error> {
     let resource_root = source_path.map(std::path::Path::new).and_then(|path| path.parent());
+    let on_disk = |resources: &BTreeMap<String, Vec<u8>>| -> Result<BTreeMap<String, Vec<u8>>, Error> {
+        common::fs_map(resource_root, resources)
+    };
     let (mut document, report, pmx) = match format {
         AssetFormat::Obj => {
             let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("obj: the file is not UTF-8: {error}")))?;
-            let (document, report) = media_mesh::import_obj(text)?;
+            // Keep the legacy resource-free OBJ path when there are no companion
+            // files or source directory to resolve against; otherwise the MTL
+            // library and its maps are resolved through the resource set.
+            let (document, report) = if resources.is_empty() && resource_root.is_none() {
+                media_mesh::import_obj(text)?
+            } else {
+                let map = on_disk(resources)?;
+                media_mesh::import_obj_with_resources(text, &map)?
+            };
             (document, report, None)
         }
         AssetFormat::Glb => {
@@ -94,6 +125,30 @@ pub fn import_asset_with_strictness(
         AssetFormat::Pmx => {
             let (document, report, pmx) = pmx::import_pmx_asset(bytes, resources, strict, resource_root)?;
             (document, report, Some(pmx))
+        }
+        AssetFormat::Gltf => {
+            let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("gltf: the file is not UTF-8: {error}")))?;
+            let map = on_disk(resources)?;
+            let (document, report) = media_mesh::import_gltf(text, &map)?;
+            (document, report, None)
+        }
+        AssetFormat::Stl => {
+            let (document, report) = media_mesh::import_stl(bytes)?;
+            (document, report, None)
+        }
+        AssetFormat::Mqo => {
+            let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("mqo: the file is not UTF-8: {error}")))?;
+            let map = on_disk(resources)?;
+            let (document, report) = media_mesh::import_mqo(text, &map)?;
+            (document, report, None)
+        }
+        AssetFormat::Pmd => {
+            let (document, report) = pmd::import_pmd_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None)
+        }
+        AssetFormat::Fbx => {
+            let (document, report) = fbx::import_fbx_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None)
         }
     };
     document.stamp(1)?;
@@ -554,7 +609,7 @@ mod tests {
     }
 
     fn pmx_png_stub() -> Vec<u8> {
-        vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]
+        data_binary_png::encode_png(1, 1, &[10, 20, 30, 255]).expect("a 1x1 PNG")
     }
 
     #[test]
@@ -651,5 +706,244 @@ mod tests {
         assert!(import_asset(AssetFormat::Pmx, b"NOTPMX bytes").is_err());
         assert!(import_asset(AssetFormat::Pmx, &bytes[..4]).is_err());
         assert!(import_asset(AssetFormat::Pmx, &bytes[..bytes.len() / 2]).is_err());
+    }
+
+    // ---------- STL fixture writer (one hand-written binary facet) ----------
+
+    fn stl_binary_one_triangle() -> Vec<u8> {
+        let mut buf = Vec::with_capacity(84 + 50);
+        buf.extend_from_slice(&[0u8; 80]); // 80-byte header
+        buf.extend_from_slice(&1u32.to_le_bytes()); // facet count
+        for value in [0.0f32, 0.0, 1.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0] {
+            buf.extend_from_slice(&value.to_le_bytes());
+        }
+        buf.extend_from_slice(&0u16.to_le_bytes()); // attribute byte count
+        buf
+    }
+
+    #[test]
+    fn stl_binary_and_ascii_import_through_the_shared_channel() {
+        let binary = stl_binary_one_triangle();
+        let imported = import_asset(AssetFormat::Stl, &binary).expect("binary stl imports");
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.vertices, 3);
+
+        let ascii = "solid plate\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 20 0 0\nvertex 0 20 0\nendloop\nendfacet\nendsolid plate\n";
+        let imported = import_asset(AssetFormat::Stl, ascii.as_bytes()).expect("ascii stl imports");
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.vertices, 3);
+    }
+
+    #[test]
+    fn stl_rejects_non_stl_and_truncated_input() {
+        assert!(import_asset(AssetFormat::Stl, b"plain text, not a mesh").is_err());
+        let binary = stl_binary_one_triangle();
+        assert!(import_asset(AssetFormat::Stl, &binary[..20]).is_err());
+    }
+
+    // ---------- MQO fixture ----------
+
+    #[test]
+    fn mqo_imports_two_objects_and_a_shared_material() {
+        let text = "Metasequoia Ver 3.0\n\
+            Material \"brass\"\n\
+            color 0.8 0.4 0.2\n\
+            alpha 0.5\n\
+            Object \"cube\"\n\
+            vertex 3\n\
+            0 0 0\n\
+            10 0 0\n\
+            0 10 0\n\
+            face 1\n\
+            3 0 1 2 m0\n\
+            Object \"lid\"\n\
+            vertex 3\n\
+            0 0 0\n\
+            20 0 0\n\
+            0 20 0\n\
+            face 1\n\
+            3 0 1 2 m0\n\
+            Eof\n";
+        let imported = import_asset(AssetFormat::Mqo, text.as_bytes()).expect("mqo imports");
+        assert_eq!(imported.report.definitions, 2);
+        assert_eq!(imported.report.objects, 2);
+        assert_eq!(imported.report.vertices, 6);
+        assert_eq!(imported.report.faces, 2);
+    }
+
+    #[test]
+    fn mqo_refuses_a_non_mqo_header() {
+        let error = import_asset(AssetFormat::Mqo, "plain text, not a mesh".as_bytes()).expect_err("not mqo");
+        assert_eq!(error.code(), "invalid_input");
+    }
+
+    // ---------- OBJ + MTL companion resources ----------
+
+    #[test]
+    fn obj_mtl_imports_color_opacity_and_diffuse_map() {
+        let obj = "o lid\nmtllib materials.mtl\nv 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl brass\nf 1/1 2/2 3/3 4/4\n";
+        let mtl = "newmtl brass\nKd 0.8 0.4 0.2\nd 0.5\nmap_Kd textures/brass.png\n";
+        let png = pmx_png_stub();
+        let mut resources = BTreeMap::new();
+        resources.insert("materials.mtl".to_owned(), mtl.as_bytes().to_vec());
+        resources.insert("textures/brass.png".to_owned(), png.clone());
+        let imported = import_asset_with_strictness(AssetFormat::Obj, obj.as_bytes(), &resources, false, None).expect("obj with mtl");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.materials, 2, "the neutral slot plus brass");
+
+        // Without any companion resource or source path the legacy OBJ path keeps
+        // ignoring the mtllib name and does not resolve the texture.
+        let legacy = import_asset(AssetFormat::Obj, obj.as_bytes()).expect("legacy obj");
+        assert!(legacy.report.warnings.is_empty(), "{:?}", legacy.report.warnings);
+    }
+
+    #[test]
+    fn obj_mtl_refuses_a_missing_library() {
+        let obj = "o lid\nmtllib materials.mtl\nv 0 0 0\nv 10 0 0\nv 10 10 0\nf 1 2 3\n";
+        let error =
+            import_asset_with_strictness(AssetFormat::Obj, obj.as_bytes(), &BTreeMap::new(), false, Some("model.obj"))
+                .expect_err("missing mtl");
+        assert!(error.message.contains("materials.mtl"), "{}", error.message);
+    }
+
+    // ---------- standalone glTF external buffer ----------
+
+    fn gltf_positions_bin() -> Vec<u8> {
+        let mut bin = Vec::new();
+        for value in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        bin
+    }
+
+    #[test]
+    fn standalone_gltf_imports_the_external_buffer() {
+        let bin = gltf_positions_bin();
+        let json = "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\
+            \"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],\
+            \"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],\
+            \"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36,\"target\":34962}],\
+            \"buffers\":[{\"uri\":\"mesh.bin\",\"byteLength\":36}]}";
+        let mut resources = BTreeMap::new();
+        resources.insert("mesh.bin".to_owned(), bin);
+        let imported = import_asset_with_strictness(AssetFormat::Gltf, json.as_bytes(), &resources, false, None).expect("external gltf");
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+
+        // A missing external buffer is a stable error, not a silent empty mesh.
+        let missing = import_asset_with_strictness(AssetFormat::Gltf, json.as_bytes(), &BTreeMap::new(), false, None);
+        assert!(missing.is_err());
+    }
+
+    // ---------- PMD minimal fixture ----------
+
+    fn pmd_fixed(len: usize, text: &str) -> Vec<u8> {
+        let mut bytes = vec![0u8; len];
+        let raw = text.as_bytes();
+        bytes[..raw.len()].copy_from_slice(&raw[..raw.len().min(len)]);
+        bytes
+    }
+
+    fn pmd_encode() -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"Pmd");
+        buf.extend_from_slice(&1.0f32.to_le_bytes());
+        buf.extend_from_slice(&pmd_fixed(20, "model"));
+        buf.extend_from_slice(&pmd_fixed(256, "comment"));
+
+        buf.extend_from_slice(&3i32.to_le_bytes());
+        for (position, uv) in [
+            ([0.0f32, 0.0, 0.0], [0.0f32, 0.0]),
+            ([1.0, 0.0, 0.0], [1.0, 0.0]),
+            ([0.0, 1.0, 0.0], [0.0, 1.0]),
+        ] {
+            for component in position {
+                buf.extend_from_slice(&component.to_le_bytes());
+            }
+            for component in [0.0f32, 0.0, 1.0] {
+                buf.extend_from_slice(&component.to_le_bytes());
+            }
+            for component in uv {
+                buf.extend_from_slice(&component.to_le_bytes());
+            }
+            buf.extend_from_slice(&(-1i16).to_le_bytes());
+            buf.extend_from_slice(&(-1i16).to_le_bytes());
+            buf.push(100);
+            buf.push(0);
+        }
+
+        buf.extend_from_slice(&3i32.to_le_bytes());
+        for corner in [0u16, 1, 2] {
+            buf.extend_from_slice(&corner.to_le_bytes());
+        }
+
+        buf.extend_from_slice(&1i32.to_le_bytes());
+        for component in [0.2f32, 0.3, 0.4, 1.0] {
+            buf.extend_from_slice(&component.to_le_bytes());
+        }
+        for component in [0.1f32, 0.1, 0.1] {
+            buf.extend_from_slice(&component.to_le_bytes());
+        }
+        buf.extend_from_slice(&1.0f32.to_le_bytes());
+        for component in [0.05f32, 0.05, 0.05] {
+            buf.extend_from_slice(&component.to_le_bytes());
+        }
+        buf.extend_from_slice(&pmd_fixed(200, "tex/a.png"));
+        buf.extend_from_slice(&pmd_fixed(200, ""));
+        buf.push(0); // sphere mode
+        buf.push(0); // toon
+        buf.push(0); // edge
+        buf.push(0); // membrane
+        buf.extend_from_slice(&1i32.to_le_bytes()); // face count
+        buf.extend_from_slice(&0i16.to_le_bytes()); // bone count
+        buf
+    }
+
+    #[test]
+    fn pmd_static_imports_vertices_faces_and_material() {
+        let bytes = pmd_encode();
+        let mut resources = BTreeMap::new();
+        resources.insert("tex/a.png".to_owned(), pmx_png_stub());
+        let imported = import_asset_with_strictness(AssetFormat::Pmd, &bytes, &resources, false, None).expect("pmd imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2, "the neutral slot plus the PMD material");
+    }
+
+    #[test]
+    fn pmd_rejects_foreign_magic_and_truncated_input() {
+        let bytes = pmd_encode();
+        assert!(import_asset(AssetFormat::Pmd, b"NOTPMD bytes").is_err());
+        assert!(import_asset(AssetFormat::Pmd, &bytes[..8]).is_err());
+        assert!(import_asset(AssetFormat::Pmd, &bytes[..bytes.len() / 2]).is_err());
+    }
+
+    // ---------- FBX minimal ASCII fixture ----------
+
+    #[test]
+    fn fbx_ascii_static_imports_the_geometry() {
+        let text = "; FBX 7.3.0 project file\nFBXHeaderExtension:  {\n}\nObjects:  {\n    Geometry: 200, \"Box\", \"\" {\n        Vertices: * { a: 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0 }\n        PolygonVertexIndex: * { a: 0, 1, 2 }\n    }\n}\nConnections:  {\n    C: \"OO\", 200, 100, \"\" {\n    }\n}\n";
+        let imported = import_asset_with_strictness(AssetFormat::Fbx, text.as_bytes(), &BTreeMap::new(), false, None).expect("fbx ascii imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+    }
+
+    #[test]
+    fn fbx_rejects_a_foreign_header() {
+        assert!(import_asset(AssetFormat::Fbx, b"not an fbx at all, just text padding").is_err());
+    }
+
+    #[test]
+    fn unknown_format_error_lists_the_i4_formats() {
+        let error = AssetFormat::parse("dae").expect_err("an unknown format is refused");
+        assert!(error.message.contains("gltf"), "{}", error.message);
+        assert!(error.message.contains("stl"), "{}", error.message);
+        assert!(error.message.contains("mqo"), "{}", error.message);
+        assert!(error.message.contains("pmd"), "{}", error.message);
+        assert!(error.message.contains("fbx"), "{}", error.message);
     }
 }

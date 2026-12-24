@@ -3126,9 +3126,9 @@ struct ImportAssetAnswer {
     pmx: Option<PmxImportReportDto>,
 }
 
-/// Imports an OBJ text, GLB binary or PMX file as a fresh document with optional
-/// external resources. `strict` rejects PMX shortfalls; the default is a soft
-/// preview that lists its losses.
+/// Imports an OBJ/GLB/PMX/glTF/STL/MQO/PMD/FBX asset as a fresh document with
+/// optional external resources. `strict` rejects PMX/PMD/FBX shortfalls; the
+/// default is a soft preview that lists its losses.
 #[wasm_function(js_name = "docImportAsset")]
 fn doc_import_asset(format: String, bytes: Bytes, resources: Option<Vec<ImportResourceDto>>, strict: Option<bool>) -> Result<ImportAssetAnswer, String> {
     let format = doc::AssetFormat::parse(&format).map_err(failure)?;

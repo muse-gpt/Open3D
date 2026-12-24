@@ -17,7 +17,10 @@ geometry = { workspace = true }
 media-mesh = { workspace = true }
 media-types = { workspace = true }
 data-binary-pmx = { workspace = true }
+data-binary-pmd = { workspace = true }
+data-binary-fbx = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+data-binary-png = { workspace = true }
