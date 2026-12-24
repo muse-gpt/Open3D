@@ -6,9 +6,12 @@
 //! checks all consume the resident document or an immutable snapshot, so no
 //! frame path parses project JSON.
 
+use std::cell::Cell;
+
 use media_mesh::ChangeSet;
 use media_types::Error;
 use open3d_document::{DocumentSession, Snapshot};
+use open3d_viewport::{Camera, RenderClip, RenderPose, ReviewOptions, StyledEvaluation};
 
 use crate::batch::{Command, CommandResult};
 use crate::doc::{
@@ -37,16 +40,42 @@ pub struct SessionStep {
     pub changes: ChangeSet,
 }
 
+/// Identity of one evaluated frame the resident session may reuse for repeated
+/// hot picks and relights. The frame is reused only while the revision, camera,
+/// size, pose, clip and review options all match; any edit, undo, redo, pose or
+/// topology change moves the revision and misses the key.
+#[derive(Debug, Clone, PartialEq)]
+struct FrameKey {
+    revision: u32,
+    camera: Camera,
+    width: u32,
+    height: u32,
+    pose: Option<RenderPose>,
+    clip: Option<RenderClip>,
+    options: ReviewOptions,
+}
+
+struct CachedFrame {
+    key: FrameKey,
+    evaluation: StyledEvaluation,
+}
+
 /// One live editing session over one project document.
 pub struct Project {
     session: DocumentSession,
+    /// Last evaluated frame, retained so repeated identical hot picks and
+    /// relights skip the visibility evaluator a second time.
+    cache: std::cell::RefCell<Option<CachedFrame>>,
+    /// Number of Boost visibility evaluations actually run; test-only evidence
+    /// that a repeated hot pick does not re-evaluate.
+    evaluations: Cell<u32>,
 }
 
 impl Project {
     /// Creates a new project: one neutral material, no geometry, empty history.
     #[must_use]
     pub fn new() -> Self {
-        Self { session: DocumentSession::new() }
+        Self { session: DocumentSession::new(), cache: std::cell::RefCell::new(None), evaluations: Cell::new(0) }
     }
 
     /// Opens saved document text; explicit file input decodes here once.
@@ -54,7 +83,19 @@ impl Project {
     /// # Errors
     /// Malformed or unknown documents are refused by the codec.
     pub fn open(text: &str) -> Result<Self, Error> {
-        Ok(Self { session: DocumentSession::open(text)? })
+        Ok(Self { session: DocumentSession::open(text)?, cache: std::cell::RefCell::new(None), evaluations: Cell::new(0) })
+    }
+
+    /// Drops the retained evaluated frame after any mutation, so a later render
+    /// or pick cannot read a frame evaluated against an older revision.
+    fn invalidate_cache(&mut self) {
+        *self.cache.borrow_mut() = None;
+    }
+
+    /// Number of visibility evaluations run through this session; test-only.
+    #[must_use]
+    pub fn evaluation_count(&self) -> u32 {
+        self.evaluations.get()
     }
 
     /// Current revision.
@@ -108,6 +149,7 @@ impl Project {
             open3d_modeling::model::validate_models(document)?;
             Ok(results)
         })?;
+        self.invalidate_cache();
         Ok(SessionApplyResult { results: commit.result, revision: commit.revision, changes: commit.changes })
     }
 
@@ -118,6 +160,7 @@ impl Project {
     /// `invalid_input` when there is no batch to undo.
     pub fn undo(&mut self, base: Option<u32>) -> Result<SessionStep, Error> {
         let commit = self.session.undo(base)?;
+        self.invalidate_cache();
         Ok(SessionStep { revision: commit.revision, changes: commit.changes })
     }
 
@@ -128,27 +171,85 @@ impl Project {
     /// `invalid_input` when there is no undone batch.
     pub fn redo(&mut self, base: Option<u32>) -> Result<SessionStep, Error> {
         let commit = self.session.redo(base)?;
+        self.invalidate_cache();
         Ok(SessionStep { revision: commit.revision, changes: commit.changes })
     }
 
-    /// Renders the resident revision through one camera without decoding text.
+    /// Evaluates and renders the resident revision through one camera.
+    ///
+    /// A repeated identical request reuses the retained frame and does not run
+    /// the visibility evaluator again. Any edit, undo, redo, pose or topology
+    /// change moves the revision and misses the cached frame.
     ///
     /// # Errors
     /// Refused as `closed` after close, or the renderer's diagnostic.
     pub fn render(&self, request: &RenderRequest) -> Result<RenderResult, Error> {
         let snapshot = self.session.snapshot()?;
         let (document, styling) = snapshot.read_styled()?;
-        open3d_viewport::render_styled(document, styling, request)
+        let key = FrameKey {
+            revision: snapshot.revision(),
+            camera: request.camera,
+            width: request.width,
+            height: request.height,
+            pose: request.pose.clone(),
+            clip: request.clip.clone(),
+            options: request.options.clone(),
+        };
+        let mut cache = self.cache.borrow_mut();
+        if cache.as_ref().is_none_or(|entry| entry.key != key) {
+            let evaluation = open3d_viewport::evaluate_styled(
+                document,
+                styling,
+                &request.camera,
+                request.width,
+                request.height,
+                request.pose.as_ref(),
+                request.clip.as_ref(),
+                &request.options,
+            )?;
+            self.evaluations.set(self.evaluations.get() + 1);
+            *cache = Some(CachedFrame { key, evaluation });
+        }
+        let entry = cache.as_ref().expect("the cache holds the evaluation");
+        open3d_viewport::render_evaluation(&entry.evaluation, styling, request)
     }
 
     /// Picks the frontmost surface at one pixel of the resident revision.
+    ///
+    /// A repeated identical pick reuses the retained frame and does not run the
+    /// visibility evaluator again.
     ///
     /// # Errors
     /// Refused as `closed` after close, or the picker's diagnostic.
     pub fn pick(&self, request: &PickRequest) -> Result<PickResult, Error> {
         let snapshot = self.session.snapshot()?;
         let (document, styling) = snapshot.read_styled()?;
-        open3d_viewport::pick_styled(document, styling, request)
+        let key = FrameKey {
+            revision: snapshot.revision(),
+            camera: request.camera,
+            width: request.width,
+            height: request.height,
+            pose: request.pose.clone(),
+            clip: request.clip.clone(),
+            options: ReviewOptions::default(),
+        };
+        let mut cache = self.cache.borrow_mut();
+        if cache.as_ref().is_none_or(|entry| entry.key != key) {
+            let evaluation = open3d_viewport::evaluate_styled(
+                document,
+                styling,
+                &request.camera,
+                request.width,
+                request.height,
+                request.pose.as_ref(),
+                request.clip.as_ref(),
+                &ReviewOptions::default(),
+            )?;
+            self.evaluations.set(self.evaluations.get() + 1);
+            *cache = Some(CachedFrame { key, evaluation });
+        }
+        let entry = cache.as_ref().expect("the cache holds the evaluation");
+        open3d_viewport::pick_evaluation(&entry.evaluation, request)
     }
 
     /// Evaluates the resident revision at one instant.
@@ -222,9 +323,11 @@ impl Project {
         self.session.save()
     }
 
-    /// Refuses every later call and invalidates outstanding snapshots.
+    /// Refuses every later call and invalidates outstanding snapshots and the
+    /// retained evaluated frame.
     pub fn close(&mut self) {
         self.session.close();
+        self.invalidate_cache();
     }
 }
 

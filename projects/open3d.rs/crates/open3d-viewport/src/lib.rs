@@ -48,7 +48,7 @@
 
 #![deny(missing_docs)]
 
-use media_mesh::MeshDocument;
+use media_mesh::{DefinitionId, MeshDocument};
 use media_types::Error;
 
 pub use media_viewport::{Bone, Camera, NO_OBJECT, Pass, Projection, ReviewOptions, Shade};
@@ -294,32 +294,157 @@ pub fn render_document(document: &MeshDocument, request: &RenderRequest) -> Resu
     Ok(RenderResult { width: review.width, height: review.height, covered_pixels: review.covered, revision: document.revision, passes })
 }
 
-/// Renders one resident revision with its Open3D styling through one camera.
+/// Bakes the persisted authored/vertex normal overrides onto a cloned subject
+/// mesh before evaluation.
 ///
-/// Passes unaffected by styling come from the neutral viewport; the material
-/// and toon passes, plus clay, checker and normals when custom normals exist,
-/// are shaded by the styled renderer from the same pose or clip evaluation.
-pub fn render_styled(
-    document: &MeshDocument,
-    styling: &Styling,
-    request: &RenderRequest,
-) -> Result<RenderResult, Error> {
-    let resolved = open3d_modeling::model::resolve_models(document)?;
-    let subject = subject_document(&resolved, request.pose.as_ref(), request.clip.as_ref())?;
-    let mut review = media_viewport::review(&subject, &request.camera, request.width, request.height, &request.options)?;
-    if !styling.is_empty() {
-        let images = styled::render_passes(&subject, styling, &request.camera, request.width, request.height, &request.options)?;
-        for (pass, image) in images {
-            review.images.insert(pass, image);
+/// Priority on every corner: styling corner override → styling vertex override
+/// → the mesh's imported raw corner normal → (Boost's geometric fallback once
+/// evaluated). The authored normals live in the styling extension, so they are
+/// copied onto the evaluated clone only; the resident document is untouched.
+fn bake_styling_normals(subject: &mut MeshDocument, styling: &Styling) -> Result<(), Error> {
+    for (&definition, normals) in &styling.normals {
+        let Some(mesh) = subject.definition_mesh(DefinitionId(definition))
+        else {
+            continue;
+        };
+        let mut baked = mesh.clone();
+        let mut updates: Vec<(media_mesh::FaceId, usize, [f32; 3])> = Vec::new();
+        for face in baked.faces() {
+            for (corner, vertex) in face.vertices.iter().enumerate() {
+                let authored = normals
+                    .corners
+                    .get(&(face.id.0, corner as u32))
+                    .copied()
+                    .or_else(|| normals.vertices.get(&vertex.0).copied())
+                    .or_else(|| baked.corner_normal(face.id, corner));
+                if let Some(normal) = authored {
+                    updates.push((face.id, corner, normal));
+                }
+            }
+        }
+        for (face, corner, normal) in updates {
+            baked.set_corner_normal(face, corner, normal)?;
+        }
+        subject.set_definition_mesh(DefinitionId(definition), baked)?;
+    }
+    // Bake per-slot product visibility flags onto the evaluated clone so the
+    // Boost single pass owns MASK discard and double-sided culling. A style that
+    // sets a positive threshold overrides to Mask; an unset threshold leaves the
+    // source material's alpha mode, cutoff and side inherited.
+    let slots: Vec<(u16, f32, bool)> = subject
+        .materials()
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            let slot = index as u16;
+            let style = styling.style_for(slot);
+            (slot, style.transparency_cutoff, style.double_sided)
+        })
+        .collect();
+    for (slot, cutoff, double_sided) in slots {
+        if cutoff > 0.0 {
+            subject.set_material_surface(slot, media_mesh::MaterialAlphaMode::Mask, cutoff, double_sided)?;
         }
     }
+    Ok(())
+}
+
+/// Encodes one review into the pass-byte result.
+fn encode_review(review: media_viewport::Review, revision: u32) -> Result<RenderResult, Error> {
     let mut passes = Vec::new();
     for pass in review.passes() {
         if let Some(png) = review.png(pass)? {
             passes.push(RenderPassBytes { pass, png });
         }
     }
-    Ok(RenderResult { width: review.width, height: review.height, covered_pixels: review.covered, revision: resolved.revision, passes })
+    Ok(RenderResult { width: review.width, height: review.height, covered_pixels: review.covered, revision, passes })
+}
+
+/// One resident evaluation the session keeps to serve repeated hot picks and
+/// relights without running the visibility evaluator a second time.
+///
+/// The bundled [`media_viewport::Evaluated`] is the single authority frame; the
+/// session reuses it for every pixel query and pass shade that match the same
+/// revision, camera, frame size, pose, clip and review options. It never holds
+/// a second rasterisation.
+#[derive(Clone, Debug)]
+pub struct StyledEvaluation {
+    resolved: MeshDocument,
+    subject: MeshDocument,
+    feed: MeshDocument,
+    evaluated: media_viewport::Evaluated,
+    styled: bool,
+}
+
+/// Resolves the model layer, applies the pose or clip, bakes authored normal
+/// overrides and runs the single Boost visibility evaluation once.
+///
+/// An empty styling feeds the posed subject straight to the neutral evaluator; a
+/// non-empty styling bakes its authored normals onto a cloned subject first. The
+/// returned handle can be reused for later renders and picks of the same frame.
+pub fn evaluate_styled(
+    document: &MeshDocument,
+    styling: &Styling,
+    camera: &Camera,
+    width: u32,
+    height: u32,
+    pose: Option<&RenderPose>,
+    clip: Option<&RenderClip>,
+    options: &ReviewOptions,
+) -> Result<StyledEvaluation, Error> {
+    let resolved = open3d_modeling::model::resolve_models(document)?;
+    let subject = subject_document(&resolved, pose, clip)?;
+    let styled = !styling.is_empty();
+    let feed = if styled {
+        let mut baked = subject.clone();
+        bake_styling_normals(&mut baked, styling)?;
+        baked
+    } else {
+        subject.clone()
+    };
+    let evaluated = media_viewport::evaluate(&feed, camera, width, height, options, &media_viewport::StyleOverrides::inherited())?;
+    Ok(StyledEvaluation { resolved, subject, feed, evaluated, styled })
+}
+
+/// Shades the requested passes from one already-evaluated frame.
+///
+/// The styled overlay only annotates pixels the authority frame reached; it
+/// never re-rasterises or picks a second copy of the scene.
+pub fn render_evaluation(evaluation: &StyledEvaluation, styling: &Styling, request: &RenderRequest) -> Result<RenderResult, Error> {
+    let mut review = evaluation.evaluated.review.clone();
+    if evaluation.styled {
+        let images = styled::render_passes(&evaluation.feed, styling, &evaluation.evaluated.frame, &request.options)?;
+        for (pass, image) in images {
+            review.images.insert(pass, image);
+        }
+    }
+    encode_review(review, evaluation.resolved.revision)
+}
+
+/// Renders one resident revision with its Open3D styling through one camera.
+///
+/// An empty styling routes to the neutral Boost evaluation, whose own single
+/// pass owns visibility, MASK discard, blending and coverage. A non-empty
+/// styling bakes its authored normals onto the cloned subject, runs the one
+/// Boost evaluation to obtain the review and the read-only authoritative
+/// frame, and shades the product passes on top of that frame; the styled
+/// overlay never rasterises or picks a second copy of the scene.
+pub fn render_styled(
+    document: &MeshDocument,
+    styling: &Styling,
+    request: &RenderRequest,
+) -> Result<RenderResult, Error> {
+    let evaluation = evaluate_styled(
+        document,
+        styling,
+        &request.camera,
+        request.width,
+        request.height,
+        request.pose.as_ref(),
+        request.clip.as_ref(),
+        &request.options,
+    )?;
+    render_evaluation(&evaluation, styling, request)
 }
 
 /// Renders document text through one camera; explicit file operations decode here.
@@ -369,42 +494,46 @@ pub fn pick_document(document: &MeshDocument, request: &PickRequest) -> Result<P
     Ok(PickResult { x: request.x, y: request.y, width: request.width, height: request.height, hit })
 }
 
-/// Picks the frontmost surface at one pixel using the styled geometry buffers.
+/// Picks the frontmost surface at one pixel from one already-evaluated frame.
 ///
-/// The returned normal honours authored custom normals, so a pick agrees with
-/// the styled shading that drew the pixel.
-pub fn pick_styled(document: &MeshDocument, styling: &Styling, request: &PickRequest) -> Result<PickResult, Error> {
-    let resolved = open3d_modeling::model::resolve_models(document)?;
+/// The object, material, depth, normal and UV are the frame's authority channels
+/// for that pixel. The styled overlay owns no pick target of its own.
+pub fn pick_evaluation(evaluation: &StyledEvaluation, request: &PickRequest) -> Result<PickResult, Error> {
     if request.width == 0 || request.height == 0 || request.x >= request.width || request.y >= request.height {
         return Err(Error::invalid_input(format!(
             "pick: pixel ({}, {}) is outside a {}x{} frame",
             request.x, request.y, request.width, request.height
         )));
     }
-    let subject = subject_document(&resolved, request.pose.as_ref(), request.clip.as_ref())?;
-    let (object_id, material, depth_mm, normal, uv) = if styling.is_empty() {
-        let render = media_viewport::render_document(&subject, &request.camera, request.width, request.height)?;
-        let index = request.y as usize * request.width as usize + request.x as usize;
-        (
-            render.object_ids[index],
-            render.materials[index],
-            render.depth_mm[index],
-            render.normals[index],
-            if render.uv_covered[index] { Some(render.uvs[index]) } else { None },
-        )
-    } else {
-        styled::pick_from_styled(&subject, styling, &request.camera, request.width, request.height, request.x, request.y)?
-    };
+    let index = request.y as usize * request.width as usize + request.x as usize;
+    let frame = &evaluation.evaluated.frame;
+    let mut object_id = frame.object_at(index);
+    let material = frame.material_at(index);
+    // A frontmost blend fragment with zero alpha composites nothing; per the R2
+    // contract it must not own a hit. This reads the frame's own blend record
+    // (far-to-nearest), it does not re-rasterise a second visibility pass.
+    let invisible = object_id != NO_OBJECT
+        && frame
+            .surface_binding(material)
+            .is_some_and(|binding| binding.alpha_mode == media_mesh::MaterialAlphaMode::Blend)
+        && frame.blend_fragments_at(index).last().is_some_and(|fragment| fragment.alpha <= f32::EPSILON);
+    if invisible {
+        object_id = NO_OBJECT;
+    }
+    let depth_mm = frame.depth_at(index);
+    let normal = frame.normal_at(index);
+    let uv = frame.uv_at(index);
     let hit = if object_id == NO_OBJECT {
         None
     }
     else {
-        let object = resolved
+        let object = evaluation
+            .resolved
             .objects()
             .iter()
             .find(|object| object.id.0 == object_id)
             .ok_or_else(|| Error::invalid_input(format!("pick: object {object_id} is not in the document")))?;
-        let view_definition = subject.object(object.id).map(|viewed| viewed.definition.0);
+        let view_definition = evaluation.subject.object(object.id).map(|viewed| viewed.definition.0);
         Some(PickHit {
             object: object.id.0,
             name: object.name.clone(),
@@ -418,6 +547,25 @@ pub fn pick_styled(document: &MeshDocument, styling: &Styling, request: &PickReq
         })
     };
     Ok(PickResult { x: request.x, y: request.y, width: request.width, height: request.height, hit })
+}
+
+/// Picks the frontmost surface at one pixel from the single authoritative frame.
+///
+/// An empty styling reads the neutral evaluation; a non-empty styling bakes its
+/// authored normals onto the cloned subject and evaluates the same single pass,
+/// so a pick agrees with the styled shading that drew the pixel.
+pub fn pick_styled(document: &MeshDocument, styling: &Styling, request: &PickRequest) -> Result<PickResult, Error> {
+    let evaluation = evaluate_styled(
+        document,
+        styling,
+        &request.camera,
+        request.width,
+        request.height,
+        request.pose.as_ref(),
+        request.clip.as_ref(),
+        &ReviewOptions::default(),
+    )?;
+    pick_evaluation(&evaluation, request)
 }
 
 /// Picks document text; explicit file operations decode here.

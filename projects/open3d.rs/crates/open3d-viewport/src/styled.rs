@@ -1,19 +1,24 @@
-//! Styled rendering passes over the neutral mesh document and Open3D styling.
+//! Product stylised overlay over the Boost authoritative frame.
 //!
-//! The neutral viewport owns projection, picking and the base passes. This
-//! module adds the product's stylised material pass: per-material cel-shading
+//! The neutral viewport owns projection, culling, MASK discard, blending,
+//! picking and the base passes in one visibility evaluation. This module adds
+//! the product's material styling on top of that frame: per-material cel
 //! classes, texture channels with explicit samplers, authored custom normals
 //! and controllable outlines by material, face group and view distance.
-//! Geometry is rasterised once into buffers; every pass shades those buffers
-//! deterministically so pixel tests can be computed by hand.
+//!
+//! Visibility, coverage, object id, material, depth, normal, UV and tangent are
+//! read from the single [`Frame`] the Boost evaluator produced; this module
+//! never rasterises a second copy of the scene, decides its own depth or emits
+//! its own pick target. Outline decoration only annotates pixels the real
+//! geometry already reached; it never writes a second surface.
 
 use std::collections::BTreeMap;
 
-use geometry::{Vec3, add3, cross3, dot3, length3, lerp3, normalize3, scale3, sub3};
+use geometry::{Vec3, add3, cross3, dot3, length3, normalize3, scale3, sub3};
 use media_image::Bitmap;
-use media_mesh::{DefinitionId, MeshDocument};
+use media_mesh::MeshDocument;
 use media_types::Error;
-use media_viewport::{Camera, Framing, Pass, Projection, ReviewOptions, NO_MATERIAL, NO_OBJECT};
+use media_viewport::{Camera, Frame, Pass, ReviewOptions, NO_MATERIAL, NO_OBJECT};
 use open3d_document::style::{
     FilterMode, MaterialStyle, OutlineSeams, OutlineStyle, Styling, TextureBinding, TextureUsageStyle, WrapMode,
 };
@@ -21,7 +26,10 @@ use open3d_document::style::{
 const NO_GROUP: u32 = u32::MAX;
 const TEXTURE_LIMITS: media_image::DecodeLimits = media_image::DecodeLimits::pixel_budget(1 << 24);
 
-/// One pixel's geometry buffers produced by the styled rasteriser.
+/// One pixel's geometry channels, sourced from the Boost authoritative frame.
+///
+/// There is no second rasteriser here: every channel is the value the single
+/// visibility evaluation recorded for that pixel.
 pub(crate) struct Buffers {
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -34,7 +42,6 @@ pub(crate) struct Buffers {
     pub(crate) uv_covered: Vec<bool>,
     pub(crate) groups: Vec<u32>,
     pub(crate) covered: usize,
-    pub(crate) extent_mm: f32,
 }
 
 /// One decoded texture binding for a slot.
@@ -59,7 +66,6 @@ struct SlotRender<'a> {
 struct Scene<'a> {
     styling: &'a Styling,
     options: &'a ReviewOptions,
-    camera: Camera,
     light: Vec3,
     view: Vec3,
     half: Vec3,
@@ -119,7 +125,7 @@ impl<'a> Scene<'a> {
                 }
             })
             .collect();
-        Self { styling, options, camera, light, view, half, ambient, slots, background: options.shade.background }
+        Self { styling, options, light, view, half, ambient, slots, background: options.shade.background }
     }
 
     fn slot(&self, material: u16) -> Option<&SlotRender<'a>> {
@@ -193,295 +199,47 @@ fn group_table(document: &MeshDocument, styling: &Styling) -> GroupTable {
     table
 }
 
-#[derive(Clone, Copy)]
-struct ClipVertex {
-    camera: Vec3,
-    normal: Vec3,
-    uv: Option<[f32; 2]>,
-}
-
-/// Rasterises the styled scene into per-pixel geometry buffers.
-pub(crate) fn rasterize(
-    document: &MeshDocument,
-    styling: &Styling,
-    groups: &GroupTable,
-    camera: &Camera,
-    width: u32,
-    height: u32,
-    options: &ReviewOptions,
-) -> Result<Buffers, Error> {
-    let framing = camera.framing(width, height)?;
-    let pixels = (width as usize) * (height as usize);
-    let maps = decode_textures(document);
-    let scene = Scene::new(document, styling, options, *camera, &maps);
-    let mut buffers = Buffers {
-        width,
-        height,
-        depth: vec![f32::INFINITY; pixels],
-        object_ids: vec![NO_OBJECT; pixels],
-        materials: vec![NO_MATERIAL; pixels],
-        normals: vec![[0.0; 3]; pixels],
-        tangents: vec![[0.0; 3]; pixels],
-        uvs: vec![[0.0; 2]; pixels],
-        uv_covered: vec![false; pixels],
-        groups: vec![NO_GROUP; pixels],
-        covered: 0,
-        extent_mm: length3(document.evaluated_world_bounds()?.size()).max(1.0),
-    };
-    for object in document.objects() {
-        if !object.visible {
-            continue;
-        }
-        let Some(mesh) = document.evaluated_mesh(object.definition)?
-        else {
-            continue;
+impl Buffers {
+    /// Reads every geometry channel for the shaded overlay from one frame.
+    fn from_frame(frame: &Frame, document: &MeshDocument, groups: &GroupTable) -> Self {
+        let pixels = frame.len();
+        let mut buffers = Self {
+            width: frame.width(),
+            height: frame.height(),
+            depth: vec![f32::INFINITY; pixels],
+            object_ids: vec![NO_OBJECT; pixels],
+            materials: vec![NO_MATERIAL; pixels],
+            normals: vec![[0.0; 3]; pixels],
+            tangents: vec![[0.0; 3]; pixels],
+            uvs: vec![[0.0; 2]; pixels],
+            uv_covered: vec![false; pixels],
+            groups: vec![NO_GROUP; pixels],
+            covered: 0,
         };
-        let transform = object.transform;
-        let mut positions: BTreeMap<u32, Vec3> = BTreeMap::new();
-        for vertex in mesh.vertices() {
-            positions.insert(vertex.id.0, transform.apply_point(vertex.position));
-        }
-        let mut incident: BTreeMap<u32, Vec<Vec3>> = BTreeMap::new();
-        for face in mesh.faces() {
-            let points: Vec<Vec3> = face.vertices.iter().filter_map(|id| positions.get(&id.0).copied()).collect();
-            if points.len() < 3 {
+        let definition_of: BTreeMap<u32, u32> =
+            document.objects().iter().map(|object| (object.id.0, object.definition.0)).collect();
+        for index in 0..pixels {
+            if !frame.covered_at(index) {
                 continue;
             }
-            let normal = newell(&points);
-            for id in &face.vertices {
-                incident.entry(id.0).or_default().push(normal);
-            }
-        }
-        let definition_normals = styling.normals.get(&object.definition.0);
-        let definition_groups = groups.by_definition.get(&object.definition.0);
-        for face in mesh.faces() {
-            let points: Vec<Vec3> = face.vertices.iter().filter_map(|id| positions.get(&id.0).copied()).collect();
-            if points.len() < 3 {
-                continue;
-            }
-            let raw = newell(&points);
-            let centroid = points.iter().fold([0.0f32; 3], |sum, point| [sum[0] + point[0], sum[1] + point[1], sum[2] + point[2]]);
-            let centroid = scale3(centroid, 1.0 / points.len() as f32);
-            let toward_camera = match camera.projection {
-                Projection::Perspective { .. } => normalize3(sub3(camera.eye, centroid)),
-                Projection::Orthographic { .. } => normalize3(sub3(camera.eye, camera.target)),
-            };
-            let flip = toward_camera.is_some_and(|view| dot3(raw, view) < 0.0);
-            let Some(slot) = scene.slot(face.material)
-            else {
-                continue;
-            };
-            if flip && !slot.style.double_sided {
-                continue;
-            }
-            let mut corners: Vec<ClipVertex> = Vec::with_capacity(face.vertices.len());
-            for (corner, id) in face.vertices.iter().enumerate() {
-                let Some(point) = positions.get(&id.0)
-                else {
-                    continue;
-                };
-                let authored = definition_normals.and_then(|normals| {
-                    normals
-                        .corners
-                        .get(&(face.id.0, corner as u32))
-                        .copied()
-                        .or_else(|| normals.vertices.get(&id.0).copied())
-                        .map(|normal| normalize3(transform.apply_vector(normal)).unwrap_or(normal))
-                });
-                let mut normal = authored.unwrap_or_else(|| {
-                    smooth_normal(incident.get(&id.0).map_or(&[][..], Vec::as_slice), raw)
-                });
-                if flip {
-                    normal = scale3(normal, -1.0);
-                }
-                corners.push(ClipVertex { camera: framing.camera_point(*point), normal, uv: mesh.corner_uv(face.id, corner) });
-            }
-            if corners.len() < 3 {
-                continue;
-            }
-            let polygon = clip_polygon(corners, |vertex| -camera.near - vertex.camera[2]);
-            let polygon = clip_polygon(polygon, |vertex| vertex.camera[2] + camera.far);
-            if polygon.len() < 3 {
-                continue;
-            }
-            let group = definition_groups.and_then(|definition| definition.get(&face.id.0).copied()).unwrap_or(NO_GROUP);
-            for corner in 1..polygon.len() - 1 {
-                raster_triangle(
-                    &mut buffers,
-                    &scene,
-                    &framing,
-                    polygon[0],
-                    polygon[corner],
-                    polygon[corner + 1],
-                    object.id.0,
-                    face.material,
-                    group,
-                    slot,
-                );
-            }
-        }
-    }
-    Ok(buffers)
-}
-
-fn newell(points: &[Vec3]) -> Vec3 {
-    let mut normal = [0.0f32; 3];
-    for index in 0..points.len() {
-        let a = points[index];
-        let b = points[(index + 1) % points.len()];
-        normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
-        normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
-        normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
-    }
-    normalize3(normal).unwrap_or([0.0, 0.0, 1.0])
-}
-
-fn smooth_normal(incident: &[Vec3], face: Vec3) -> Vec3 {
-    let mut sum = [0.0f32; 3];
-    for normal in incident {
-        if dot3(*normal, face) >= 0.5 {
-            sum = add3(sum, *normal);
-        }
-    }
-    normalize3(sum).unwrap_or(face)
-}
-
-fn clip_polygon<F>(polygon: Vec<ClipVertex>, distance: F) -> Vec<ClipVertex>
-where
-    F: Fn(&ClipVertex) -> f32,
-{
-    let mut out = Vec::with_capacity(polygon.len() + 1);
-    for index in 0..polygon.len() {
-        let current = polygon[index];
-        let next = polygon[(index + 1) % polygon.len()];
-        let (dc, dn) = (distance(&current), distance(&next));
-        if dc >= 0.0 {
-            out.push(current);
-        }
-        if (dc >= 0.0) != (dn >= 0.0) {
-            let span = dc - dn;
-            let t = if span.abs() <= f32::EPSILON { 0.0 } else { (dc / span).clamp(0.0, 1.0) };
-            let uv = match (current.uv, next.uv) {
-                (Some(from), Some(to)) => Some([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]),
-                _ => None,
-            };
-            let normal = normalize3(lerp3(current.normal, next.normal, t)).unwrap_or(current.normal);
-            out.push(ClipVertex { camera: lerp3(current.camera, next.camera, t), normal, uv });
-        }
-    }
-    out
-}
-
-fn camera_to_world(camera: &Camera, velocity: Vec3) -> Vec3 {
-    let Some(basis) = camera.basis()
-    else {
-        return velocity;
-    };
-    add3(add3(scale3(basis.m.x, velocity[0]), scale3(basis.m.y, velocity[1])), scale3(basis.m.z, velocity[2]))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn raster_triangle(
-    buffers: &mut Buffers,
-    scene: &Scene<'_>,
-    framing: &Framing,
-    a: ClipVertex,
-    b: ClipVertex,
-    c: ClipVertex,
-    object: u32,
-    material: u16,
-    group: u32,
-    slot: &SlotRender<'_>,
-) {
-    let pa = framing.project_camera(a.camera);
-    let pb = framing.project_camera(b.camera);
-    let pc = framing.project_camera(c.camera);
-    let area = (pb.screen[0] - pa.screen[0]) * (pc.screen[1] - pa.screen[1]) - (pb.screen[1] - pa.screen[1]) * (pc.screen[0] - pa.screen[0]);
-    if area.abs() < 1e-6 {
-        return;
-    }
-    let inverse_area = 1.0 / area;
-    let min_x = pa.screen[0].min(pb.screen[0]).min(pc.screen[0]).floor().max(0.0) as i64;
-    let max_x = pa.screen[0].max(pb.screen[0]).max(pc.screen[0]).ceil().min(buffers.width as f32) as i64;
-    let min_y = pa.screen[1].min(pb.screen[1]).min(pc.screen[1]).floor().max(0.0) as i64;
-    let max_y = pa.screen[1].max(pb.screen[1]).max(pc.screen[1]).ceil().min(buffers.height as f32) as i64;
-    let width = buffers.width as usize;
-    let tangent = match (a.uv, b.uv, c.uv) {
-        (Some(ua), Some(ub), Some(uc)) => {
-            let edge1 = sub3(b.camera, a.camera);
-            let edge2 = sub3(c.camera, a.camera);
-            let d1 = [ub[0] - ua[0], ub[1] - ua[1]];
-            let d2 = [uc[0] - ua[0], uc[1] - ua[1]];
-            let determinant = d1[0] * d2[1] - d2[0] * d1[1];
-            if determinant.abs() > 1e-9 {
-                let camera_tangent = scale3(sub3(scale3(edge1, d2[1]), scale3(edge2, d1[1])), 1.0 / determinant);
-                camera_to_world(&scene.camera, camera_tangent)
-            }
-            else {
-                [0.0, 0.0, 0.0]
-            }
-        }
-        _ => [0.0, 0.0, 0.0],
-    };
-    for y in min_y..max_y {
-        for x in min_x..max_x {
-            let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
-            let w0 = ((pb.screen[0] - px) * (pc.screen[1] - py) - (pb.screen[1] - py) * (pc.screen[0] - px)) * inverse_area;
-            let w1 = ((pc.screen[0] - px) * (pa.screen[1] - py) - (pc.screen[1] - py) * (pa.screen[0] - px)) * inverse_area;
-            let w2 = 1.0 - w0 - w1;
-            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                continue;
-            }
-            let denominator = w0 * pa.inverse_w + w1 * pb.inverse_w + w2 * pc.inverse_w;
-            if denominator <= 0.0 {
-                continue;
-            }
-            let depth = (w0 * pa.depth * pa.inverse_w + w1 * pb.depth * pb.inverse_w + w2 * pc.depth * pc.inverse_w) / denominator;
-            let index = y as usize * width + x as usize;
-            if depth >= buffers.depth[index] {
-                continue;
-            }
-            let interpolated = [
-                (w0 * a.normal[0] * pa.inverse_w + w1 * b.normal[0] * pb.inverse_w + w2 * c.normal[0] * pc.inverse_w) / denominator,
-                (w0 * a.normal[1] * pa.inverse_w + w1 * b.normal[1] * pb.inverse_w + w2 * c.normal[1] * pc.inverse_w) / denominator,
-                (w0 * a.normal[2] * pa.inverse_w + w1 * b.normal[2] * pb.inverse_w + w2 * c.normal[2] * pc.inverse_w) / denominator,
-            ];
-            let normal = normalize3(interpolated).unwrap_or(a.normal);
-            let uv = match (a.uv, b.uv, c.uv) {
-                (Some(ua), Some(ub), Some(uc)) => {
-                    let u = (w0 * ua[0] * pa.inverse_w + w1 * ub[0] * pb.inverse_w + w2 * uc[0] * pc.inverse_w) / denominator;
-                    let v = (w0 * ua[1] * pa.inverse_w + w1 * ub[1] * pb.inverse_w + w2 * uc[1] * pc.inverse_w) / denominator;
-                    Some([u, v])
-                }
-                _ => None,
-            };
-            let mut alpha = slot.color[3];
-            if let (Some(uv), Some(base)) = (uv, slot.base.as_ref())
-                && let Some(texel) = sample_bitmap(base.bitmap, &base.binding, uv)
-            {
-                alpha *= (texel[3] / 255.0).clamp(0.0, 1.0);
-            }
-            if alpha < slot.style.transparency_cutoff {
-                continue;
-            }
-            if buffers.depth[index].is_infinite() {
-                buffers.covered += 1;
-            }
-            buffers.depth[index] = depth;
-            buffers.object_ids[index] = object;
-            buffers.materials[index] = material;
-            buffers.normals[index] = normal;
-            buffers.tangents[index] = tangent;
-            buffers.groups[index] = group;
-            if let Some(uv) = uv {
+            buffers.covered += 1;
+            buffers.depth[index] = frame.depth_at(index);
+            buffers.object_ids[index] = frame.object_at(index);
+            buffers.materials[index] = frame.material_at(index);
+            buffers.normals[index] = frame.normal_at(index);
+            buffers.tangents[index] = frame.tangent_at(index);
+            if let Some(uv) = frame.uv_at(index) {
                 buffers.uvs[index] = uv;
                 buffers.uv_covered[index] = true;
             }
-            else {
-                buffers.uv_covered[index] = false;
-            }
+            let face = frame.face_at(index);
+            buffers.groups[index] = definition_of
+                .get(&buffers.object_ids[index])
+                .and_then(|definition| groups.by_definition.get(definition))
+                .and_then(|by_face| by_face.get(&face).copied())
+                .unwrap_or(NO_GROUP);
         }
+        buffers
     }
 }
 
@@ -994,19 +752,17 @@ fn draw_outlines(scene: &Scene<'_>, groups: &GroupTable, buffers: &Buffers, imag
 // Entry points
 // ---------------------------------------------------------------------------
 
-/// Renders every styled pass for the requested pass set.
+/// Renders every styled pass for the requested pass set over one authoritative frame.
 pub(crate) fn render_passes(
     document: &MeshDocument,
     styling: &Styling,
-    camera: &Camera,
-    width: u32,
-    height: u32,
+    frame: &Frame,
     options: &ReviewOptions,
 ) -> Result<BTreeMap<Pass, Vec<u8>>, Error> {
     let groups = group_table(document, styling);
-    let buffers = rasterize(document, styling, &groups, camera, width, height, options)?;
+    let buffers = Buffers::from_frame(frame, document, &groups);
     let maps = decode_textures(document);
-    let scene = Scene::new(document, styling, options, *camera, &maps);
+    let scene = Scene::new(document, styling, options, *frame.camera(), &maps);
     let pixels = buffers.depth.len();
     let mut images = BTreeMap::new();
     let empty_slot: SlotRender<'_> = SlotRender {
@@ -1082,26 +838,3 @@ pub(crate) fn render_passes(
     }
     Ok(images)
 }
-
-/// Picks one pixel from the styled buffers; custom normals answer the pick normal.
-pub(crate) fn pick_from_styled(
-    document: &MeshDocument,
-    styling: &Styling,
-    camera: &Camera,
-    width: u32,
-    height: u32,
-    x: u32,
-    y: u32,
-) -> Result<(u32, u16, f32, Vec3, Option<[f32; 2]>), Error> {
-    let options = ReviewOptions::default();
-    let groups = group_table(document, styling);
-    let buffers = rasterize(document, styling, &groups, camera, width, height, &options)?;
-    let index = y as usize * width as usize + x as usize;
-    let object = buffers.object_ids[index];
-    if object == NO_OBJECT {
-        return Ok((NO_OBJECT, NO_MATERIAL, f32::INFINITY, [0.0; 3], None));
-    }
-    let uv = if buffers.uv_covered[index] { Some(buffers.uvs[index]) } else { None };
-    Ok((object, buffers.materials[index], buffers.depth[index], buffers.normals[index], uv))
-}
-
