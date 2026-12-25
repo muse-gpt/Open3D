@@ -18,6 +18,7 @@ open3d-exchange = { path = "../open3d-exchange" }
 open3d-audio = { path = "../open3d-audio" }
 geometry = { workspace = true }
 media-mesh = { workspace = true }
+media-semantics = { workspace = true }
 media-types = { workspace = true }
 
 [dev-dependencies]

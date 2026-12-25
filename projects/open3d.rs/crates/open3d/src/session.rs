@@ -40,6 +40,17 @@ pub struct SessionStep {
     pub changes: ChangeSet,
 }
 
+/// 观察票据固定下的会话身份与修订摘要（54 · A4）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectObservation {
+    /// 会话当前修订。
+    pub revision: u32,
+    /// 票据固定的修订。
+    pub ticket_revision: u32,
+    /// 已通过校验的票据。
+    pub ticket: crate::doc::ObservationTicket,
+}
+
 /// Identity of one evaluated frame the resident session may reuse for repeated
 /// hot picks and relights. The frame is reused only while the revision, camera,
 /// size, pose, clip and review options all match; any edit, undo, redo, pose or
@@ -324,6 +335,66 @@ impl Project {
     /// Refused as `closed` after close, or the codec's error.
     pub fn save(&self) -> Result<String, Error> {
         self.session.save()
+    }
+
+    /// 发一张观察票据并立即校验它与当前修订一致（54 · A4）。
+    ///
+    /// # Errors
+    /// 会话关闭或请求非法时返回错误。
+    pub fn issue_observation(&self, request: &crate::doc::ObservationRequest) -> Result<ProjectObservation, Error> {
+        let revision = self.session.revision()?;
+        let ticket = self.session.issue_ticket(request)?;
+        Ok(ProjectObservation { revision, ticket_revision: ticket.revision, ticket })
+    }
+
+    /// 显式推进运行状态（54 · A5）；不修改文档修订或渲染缓存键。
+    ///
+    /// # Errors
+    /// 会话关闭或步骤非法时返回错误。
+    pub fn advance_evolution(&mut self, step: crate::doc::EvolutionStep) -> Result<crate::doc::RunState, Error> {
+        self.session.advance_evolution(step).cloned()
+    }
+
+    /// 撤销一步运行状态推进。
+    ///
+    /// # Errors
+    /// 会话关闭时返回 `closed`。
+    pub fn undo_evolution(&mut self) -> Result<bool, Error> {
+        self.session.undo_evolution()
+    }
+
+    /// 重做一步运行状态推进。
+    ///
+    /// # Errors
+    /// 会话关闭时返回 `closed`。
+    pub fn redo_evolution(&mut self) -> Result<bool, Error> {
+        self.session.redo_evolution()
+    }
+
+    /// 当前运行状态；纯读，不推进。
+    ///
+    /// # Errors
+    /// 会话关闭时返回 `closed`。
+    pub fn run_state(&self) -> Result<crate::doc::RunState, Error> {
+        self.session.run_state().cloned()
+    }
+
+    /// 经使用表与定义修订目录解析对象的实际定义（54 · A1/A7）。
+    ///
+    /// # Errors
+    /// 会话关闭或对象未绑定使用身份时返回错误。
+    pub fn effective_definition(&self, object: u32) -> Result<u32, Error> {
+        self.session.effective_definition(media_mesh::ObjectId(object)).map(|id| id.0)
+    }
+
+    /// 只重绑该对象的语义定义引用（54 · A7）。
+    ///
+    /// # Errors
+    /// 会话关闭、对象未绑定或目标定义不存在时返回错误。
+    pub fn rebind_object(&mut self, base: Option<u32>, object: u32, target: u32) -> Result<crate::doc::DefinitionRef, Error> {
+        let reference = self.session.rebind_object(base, media_mesh::ObjectId(object), media_mesh::DefinitionId(target))?;
+        self.invalidate_cache();
+        Ok(reference)
     }
 
     /// Refuses every later call and invalidates outstanding snapshots and the

@@ -101,3 +101,28 @@ fn stale_revision_is_diagnosed_without_mutating_use() {
     assert_eq!(report.stale().count(), 1);
     assert_eq!(semantics.effective_definition(a).expect("A def"), body);
 }
+#[test]
+fn session_resolves_and_rebinds_through_use_table() {
+    let mut session = DocumentSession::new();
+    let (a, b, body, alt) = session
+        .transact_semantic(None, |document, _, semantics| {
+            let body = document.add_definition("body", Mesh::boxy([10.0, 10.0, 10.0]))?;
+            let alt = document.add_definition("alt", Mesh::boxy([20.0, 20.0, 20.0]))?;
+            let a = document.add_object("A", body, Affine3::IDENTITY)?;
+            let b = document.add_object("B", body, Affine3::IDENTITY)?;
+            semantics.bind_object(document, a)?;
+            semantics.bind_object(document, b)?;
+            Ok((a, b, body, alt))
+        })
+        .expect("seed")
+        .result;
+    assert_eq!(session.effective_definition(a).expect("A"), body);
+    session.rebind_object(Some(1), a, alt).expect("rebind");
+    assert_eq!(session.effective_definition(a).expect("A"), alt);
+    assert_eq!(session.effective_definition(b).expect("B"), body);
+    let resolved = session.resolved_objects().expect("resolved");
+    assert_eq!(resolved.len(), 2);
+    let snapshot = session.snapshot().expect("snapshot");
+    let (document, _, _) = snapshot.read_semantic().expect("read");
+    assert_eq!(document.object(a).expect("A").definition, body, "领域 Object.definition 仍保留源字段，读取以 resolved 路径为准");
+}

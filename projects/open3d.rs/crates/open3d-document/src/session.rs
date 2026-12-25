@@ -10,12 +10,15 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use media_mesh::{ChangeSet, MeshDocument};
+use media_mesh::{ChangeSet, DefinitionId, MeshDocument, ObjectId};
 use media_types::Error;
 
 use crate::doc::{decode_styled, encode_styled_full, StyledDocument};
 use crate::semantics::SceneSemantics;
-use media_semantics::{ObservationRequest, ObservationSession, ObservationTicket, Observed};
+use media_semantics::{
+    DefinitionRef, Evolution, EvolutionStep, ObservationRequest, ObservationSession,
+    ObservationTicket, Observed, RunState, UseId,
+};
 use std::collections::BTreeMap;
 
 fn observation_error(error: media_semantics::SemanticsError) -> Error {
@@ -114,6 +117,7 @@ pub struct DocumentSession {
     gate: Arc<AtomicBool>,
     state: Option<SessionState>,
     observation: ObservationSession,
+    evolution: Evolution,
 }
 
 impl DocumentSession {
@@ -129,6 +133,7 @@ impl DocumentSession {
             gate: Arc::new(AtomicBool::new(false)),
             state: Some(SessionState { history: vec![Arc::clone(&current)], current, cursor: 0 }),
             observation: ObservationSession::new(0),
+            evolution: Evolution::new(RunState::initial()),
         }
     }
 
@@ -143,6 +148,7 @@ impl DocumentSession {
             gate: Arc::new(AtomicBool::new(false)),
             state: Some(SessionState { history: vec![Arc::clone(&current)], current, cursor: 0 }),
             observation: ObservationSession::new(revision),
+            evolution: Evolution::new(RunState::initial()),
         })
     }
 
@@ -293,6 +299,74 @@ impl DocumentSession {
     ) -> Result<Observed<T>, Error> {
         self.state()?;
         self.observation.bind(ticket, outputs).map_err(observation_error)
+    }
+
+    /// 显式推进运行状态（54 · A5）；只改演化时间线，不改文档修订。
+    ///
+    /// # Errors
+    /// 会话关闭或步骤非法时返回 `invalid_input`。
+    pub fn advance_evolution(&mut self, step: EvolutionStep) -> Result<&RunState, Error> {
+        self.state()?;
+        self.evolution.advance(step).map_err(|error| Error::invalid_input(format!("evolution {:?}: {}", error.code(), error.message())))
+    }
+
+    /// 撤销一步运行状态推进（54 · A5）。
+    ///
+    /// # Errors
+    /// 会话关闭时返回 `closed`。
+    pub fn undo_evolution(&mut self) -> Result<bool, Error> {
+        self.state()?;
+        Ok(self.evolution.undo())
+    }
+
+    /// 重做一步运行状态推进（54 · A5）。
+    ///
+    /// # Errors
+    /// 会话关闭时返回 `closed`。
+    pub fn redo_evolution(&mut self) -> Result<bool, Error> {
+        self.state()?;
+        Ok(self.evolution.redo())
+    }
+
+    /// 当前运行状态；纯读，不推进演化。
+    ///
+    /// # Errors
+    /// 会话关闭时返回 `closed`。
+    pub fn run_state(&self) -> Result<&RunState, Error> {
+        self.state()?;
+        Ok(self.evolution.observe())
+    }
+
+    /// 对象当前经使用表与定义修订目录解析出的文档定义（54 · A1/A7）。
+    ///
+    /// # Errors
+    /// 会话关闭或对象未绑定使用身份时返回 `invalid_input`。
+    pub fn effective_definition(&self, object: ObjectId) -> Result<DefinitionId, Error> {
+        self.state()?.current.semantics.effective_definition(object)
+    }
+
+    /// 只重绑该对象的语义定义引用，不改其它共享同一旧修订的对象。
+    ///
+    /// # Errors
+    /// 会话关闭、对象未绑定、目标定义不存在或重绑失败时拒绝。
+    pub fn rebind_object(&mut self, base: Option<u32>, object: ObjectId, target: DefinitionId) -> Result<DefinitionRef, Error> {
+        let commit = self.transact_semantic(base, |document, _styling, semantics| semantics.rebind_object(document, object, target))?;
+        Ok(commit.result)
+    }
+
+    /// 当前对象解析结果：(对象, 使用身份, 实际定义)。
+    ///
+    /// # Errors
+    /// 会话关闭或使用表指向缺失条目时返回 `invalid_input`。
+    pub fn resolved_objects(&self) -> Result<Vec<(ObjectId, UseId, DefinitionId)>, Error> {
+        let state = self.state()?;
+        let mut resolved = Vec::new();
+        for object in state.current.document.objects() {
+            if let Some(use_id) = state.current.semantics.object_use(object.id) {
+                resolved.push((object.id, use_id, state.current.semantics.effective_definition(object.id)?));
+            }
+        }
+        Ok(resolved)
     }
 
     /// Steps back one accepted transaction and claims a newer revision.

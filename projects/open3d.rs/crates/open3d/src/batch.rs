@@ -8,7 +8,7 @@
 use media_mesh::MeshDocument;
 use media_types::Error;
 use open3d_document::style::Styling;
-use open3d_document::{decode_styled, encode_styled};
+use open3d_document::{decode_styled, encode_styled_full};
 
 /// Runs one typed command against the caller's working document copy and styling.
 pub(crate) fn execute(document: &mut MeshDocument, styling: &mut Styling, command: &Command) -> Result<CommandResult, Error> {
@@ -75,6 +75,7 @@ pub fn apply_commands(document: &str, commands: &[Command], base: Option<u32>) -
     let decoded = decode_styled(document)?;
     let mut document = decoded.document;
     let mut styling = decoded.styling;
+    let semantics = decoded.semantics;
     let before = document.clone();
     document.begin_edit(base)?;
     let mut results = Vec::with_capacity(commands.len());
@@ -87,6 +88,6 @@ pub fn apply_commands(document: &str, commands: &[Command], base: Option<u32>) -
     document.validate()?;
     let changes = document.changes_since(&before);
     let revision = document.revision;
-    let text = encode_styled(&document, &styling)?;
+    let text = encode_styled_full(&document, &styling, &semantics)?;
     Ok(ApplyResult { document: text, results, revision, changes })
 }
