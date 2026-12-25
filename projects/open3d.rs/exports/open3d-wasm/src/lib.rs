@@ -204,6 +204,9 @@ struct MaterialStylePatchDto {
     hair_transmission: Option<f32>,
     eye_secondary: Option<bool>,
     physical_specular: Option<bool>,
+    narrow_roughness: Option<f32>,
+    narrow_weight: Option<f32>,
+    wetness: Option<f32>,
 }
 
 #[wasm_object(deny_unknown_fields)]
@@ -274,6 +277,9 @@ struct MaterialStyleDto {
     hair_transmission: f32,
     eye_secondary: bool,
     physical_specular: bool,
+    narrow_roughness: f32,
+    narrow_weight: f32,
+    wetness: f32,
 }
 
 #[wasm_object]
@@ -1370,6 +1376,9 @@ fn style_patch_into_core(dto: MaterialStylePatchDto) -> Result<MaterialStylePatc
         hair_transmission: dto.hair_transmission,
         eye_secondary: dto.eye_secondary,
         physical_specular: dto.physical_specular,
+        narrow_roughness: dto.narrow_roughness,
+        narrow_weight: dto.narrow_weight,
+        wetness: dto.wetness,
     })
 }
 
@@ -3729,6 +3738,9 @@ fn material_style_dto(style: MaterialStyle) -> MaterialStyleDto {
         hair_transmission: style.hair_transmission,
         eye_secondary: style.eye_secondary,
         physical_specular: style.physical_specular,
+        narrow_roughness: style.narrow_roughness,
+        narrow_weight: style.narrow_weight,
+        wetness: style.wetness,
     }
 }
 

@@ -421,6 +421,9 @@ struct SurfaceSample {
     flow: [f32; 2],
     hair_mask: f32,
     bang: f32,
+    /// 53-G2 region weight from the mask map (`1` when no mask is bound or UV
+    /// is missing); scales the narrow reflection peak per pixel.
+    region_weight: f32,
 }
 
 fn surface_sample(
@@ -440,10 +443,12 @@ fn surface_sample(
         }
         alpha *= (texel[3] / 255.0).clamp(0.0, 1.0);
     }
+    let mut region_weight = 1.0f32;
     if let (Some(uv), Some(map)) = (uv, slot.mask.as_ref())
         && let Some(texel) = sample_bitmap(map.bitmap, &map.binding, uv)
     {
         let mask = channel_value(texel, map.binding.channel, 'r');
+        region_weight = mask.clamp(0.0, 1.0);
         let floor = slot.style.mask_floor.clamp(0.0, 1.0);
         let factor = floor + (1.0 - floor) * mask;
         for value in &mut base {
@@ -527,7 +532,7 @@ fn surface_sample(
     let mask_binding = slot.mask.as_ref().map(|map| map.binding.clone());
     let _ = scene;
     Some((
-        SurfaceSample { base, alpha, normal, emission_map, roughness, metallic, protect, flow, hair_mask, bang },
+        SurfaceSample { base, alpha, normal, emission_map, roughness, metallic, protect, flow, hair_mask, bang, region_weight },
         mask_binding,
     ))
 }
@@ -548,6 +553,25 @@ fn strand_direction(buffers: &Buffers, index: usize, normal: Vec3, flow: [f32; 2
     }
     let along_v = scale3(cross3(normal, along_u), buffers.tangent_signs[index]);
     normalize3(add3(scale3(along_u, flow[0]), scale3(along_v, flow[1]))).unwrap_or(along_u)
+}
+
+/// 53-G2 dual-peak budget: wetness lowers both authored roughness values and
+/// the region mask weighs the narrow peak. Zero narrow weight yields one lobe.
+fn physical_lobes(style: &MaterialStyle, roughness: f32, region_weight: f32) -> Vec<ReflectionLobe> {
+    let wet = (1.0 - style.wetness.clamp(0.0, 1.0) * 0.85).clamp(0.15, 1.0);
+    let broad = ReflectionLobe::full((roughness * wet).clamp(0.04, 1.0));
+    let narrow_weight = (style.narrow_weight.clamp(0.0, 1.0) * region_weight.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    if narrow_weight <= 0.0 {
+        return vec![broad];
+    }
+    vec![
+        ReflectionLobe { roughness: broad.roughness, weight: 1.0 - narrow_weight, mask: 1.0 },
+        ReflectionLobe {
+            roughness: (style.narrow_roughness.clamp(0.04, 1.0) * wet).clamp(0.04, 1.0),
+            weight: narrow_weight,
+            mask: 1.0,
+        },
+    ]
 }
 
 fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRender<'_>) -> [u8; 4] {
@@ -614,6 +638,7 @@ fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRen
             dielectric * slot.style.specular_color[2],
         ];
         let roughness = sample.roughness.unwrap_or(0.5);
+        let lobes = physical_lobes(&slot.style, roughness, sample.region_weight);
         let shading = shade_direct(&DirectLight {
             normal,
             view,
@@ -621,7 +646,7 @@ fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRen
             base_color: sample.base,
             f0,
             roughness,
-            lobes: &[ReflectionLobe::full(roughness)],
+            lobes: &lobes,
         });
         for axis in 0..3 {
             rgb[axis] *= shading.diffuse_share[axis];
@@ -677,6 +702,7 @@ fn shade_material(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &Slo
             dielectric * slot.style.specular_color[2] * (1.0 - metallic) + sample.base[2] * metallic,
         ];
         let roughness = roughness.unwrap_or(0.5);
+        let lobes = physical_lobes(&slot.style, roughness, sample.region_weight);
         let shading = shade_direct(&DirectLight {
             normal,
             view,
@@ -684,10 +710,11 @@ fn shade_material(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &Slo
             base_color: sample.base,
             f0,
             roughness,
-            lobes: &[ReflectionLobe::full(roughness)],
+            lobes: &lobes,
         });
         for axis in 0..3 {
-            rgb[axis] = rgb[axis] * shading.diffuse_share[axis] + shading.specular[axis] * std::f32::consts::PI;
+            rgb[axis] = rgb[axis] * shading.diffuse_share[axis]
+                + shading.specular[axis] * std::f32::consts::PI * slot.style.specular_strength;
         }
     }
     else if let Some(roughness) = roughness {

@@ -133,6 +133,14 @@ pub struct MaterialStyle {
     /// model, consuming the roughness map. False keeps the legacy Toon/Material
     /// highlight byte-for-byte so pre-53 documents render unchanged.
     pub physical_specular: bool,
+    /// 53-G2: roughness of the narrow (second) reflection peak, `0.04..=1`.
+    pub narrow_roughness: f32,
+    /// 53-G2: share of the specular budget given to the narrow peak, `0..=1`.
+    /// Zero keeps a single broad peak; a bound mask map weighs it per region.
+    pub narrow_weight: f32,
+    /// 53-G2: runtime wetness overlay in `0..=1`; drives roughness down without
+    /// changing the authored material definition.
+    pub wetness: f32,
 }
 
 impl Default for MaterialStyle {
@@ -175,6 +183,9 @@ impl MaterialStyle {
             hair_transmission: 0.0,
             eye_secondary: false,
             physical_specular: false,
+            narrow_roughness: 0.25,
+            narrow_weight: 0.0,
+            wetness: 0.0,
         };
         match class {
             ShadingClass::Classic => {}
@@ -312,6 +323,9 @@ impl MaterialStyle {
         scalar(self.hair_root, "hairRoot", 0.0, 1.0)?;
         scalar(self.hair_tip, "hairTip", 0.0, 1.0)?;
         scalar(self.hair_transmission, "hairTransmission", 0.0, 1.0)?;
+        scalar(self.narrow_roughness, "narrowRoughness", 0.04, 1.0)?;
+        scalar(self.narrow_weight, "narrowWeight", 0.0, 1.0)?;
+        scalar(self.wetness, "wetness", 0.0, 1.0)?;
         Ok(())
     }
 }
@@ -377,6 +391,12 @@ pub struct MaterialStylePatch {
     pub eye_secondary: Option<bool>,
     /// 53-G1: switch the specular path to the shared GGX microfacet model.
     pub physical_specular: Option<bool>,
+    /// 53-G2: narrow peak roughness.
+    pub narrow_roughness: Option<f32>,
+    /// 53-G2: narrow peak budget share.
+    pub narrow_weight: Option<f32>,
+    /// 53-G2: runtime wetness overlay.
+    pub wetness: Option<f32>,
 }
 
 impl MaterialStylePatch {
@@ -485,6 +505,15 @@ impl MaterialStylePatch {
         }
         if let Some(value) = self.physical_specular {
             style.physical_specular = value;
+        }
+        if let Some(value) = self.narrow_roughness {
+            style.narrow_roughness = value;
+        }
+        if let Some(value) = self.narrow_weight {
+            style.narrow_weight = value;
+        }
+        if let Some(value) = self.wetness {
+            style.wetness = value;
         }
         style.validate()?;
         Ok(style)
@@ -1003,6 +1032,13 @@ impl Styling {
     /// Applies a material style patch to one slot.
     pub fn apply_material_style(&mut self, slot: u16, patch: &MaterialStylePatch) -> Result<MaterialStyle, Error> {
         let style = patch.apply(self.materials.get(&slot))?;
+        // 53-G2: a per-region narrow peak needs its mask map; report the slot
+        // and usage instead of silently shading a full-strength narrow lobe.
+        if style.narrow_weight > 0.0 && self.binding(slot, TextureUsageStyle::Mask).is_none() {
+            return Err(Error::invalid_input(format!(
+                "styling: slot {slot} narrowWeight needs a mask texture binding (usage mask)"
+            )));
+        }
         self.materials.insert(slot, style.clone());
         Ok(style)
     }
@@ -1334,6 +1370,9 @@ fn material_style_to_json(style: &MaterialStyle) -> Value {
     object.insert("hairTransmission".into(), json!(style.hair_transmission));
     object.insert("eyeSecondary".into(), Value::Bool(style.eye_secondary));
     object.insert("physicalSpecular".into(), Value::Bool(style.physical_specular));
+    object.insert("narrowRoughness".into(), json!(style.narrow_roughness));
+    object.insert("narrowWeight".into(), json!(style.narrow_weight));
+    object.insert("wetness".into(), json!(style.wetness));
     Value::Object(object)
 }
 
@@ -1387,6 +1426,9 @@ fn material_style_from_json(value: &Value) -> Result<MaterialStyle, Error> {
             Some(_) => return Err(Error::invalid_input("styling: physicalSpecular must be a boolean")),
             None => defaults.physical_specular,
         },
+        narrow_roughness: optional_number(object, "narrowRoughness", defaults.narrow_roughness, "narrowRoughness")?,
+        narrow_weight: optional_number(object, "narrowWeight", defaults.narrow_weight, "narrowWeight")?,
+        wetness: optional_number(object, "wetness", defaults.wetness, "wetness")?,
     };
     Ok(style)
 }
