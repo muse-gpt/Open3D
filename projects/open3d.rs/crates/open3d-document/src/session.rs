@@ -15,6 +15,12 @@ use media_types::Error;
 
 use crate::doc::{decode_styled, encode_styled_full, StyledDocument};
 use crate::semantics::SceneSemantics;
+use media_semantics::{ObservationRequest, ObservationSession, ObservationTicket, Observed};
+use std::collections::BTreeMap;
+
+fn observation_error(error: media_semantics::SemanticsError) -> Error {
+    Error::invalid_input(format!("observation {:?}: {}", error.code(), error.message()))
+}
 use crate::style::Styling;
 
 fn closed(message: &str) -> Error {
@@ -107,6 +113,7 @@ struct SessionState {
 pub struct DocumentSession {
     gate: Arc<AtomicBool>,
     state: Option<SessionState>,
+    observation: ObservationSession,
 }
 
 impl DocumentSession {
@@ -121,6 +128,7 @@ impl DocumentSession {
         Self {
             gate: Arc::new(AtomicBool::new(false)),
             state: Some(SessionState { history: vec![Arc::clone(&current)], current, cursor: 0 }),
+            observation: ObservationSession::new(0),
         }
     }
 
@@ -130,9 +138,11 @@ impl DocumentSession {
     /// A malformed or unknown document is refused with the codec's error.
     pub fn open(text: &str) -> Result<Self, Error> {
         let current = Arc::new(decode_styled(text)?);
+        let revision = current.document.revision;
         Ok(Self {
             gate: Arc::new(AtomicBool::new(false)),
             state: Some(SessionState { history: vec![Arc::clone(&current)], current, cursor: 0 }),
+            observation: ObservationSession::new(revision),
         })
     }
 
@@ -140,6 +150,7 @@ impl DocumentSession {
     /// is refused as `closed`, and the undo history is dropped.
     pub fn close(&mut self) {
         self.gate.store(true, Ordering::Release);
+        self.observation.close();
         self.state = None;
     }
 
@@ -257,7 +268,31 @@ impl DocumentSession {
         state.history.push(Arc::clone(&next));
         state.cursor = state.history.len() - 1;
         state.current = next;
+        self.observation.advance(revision).map_err(observation_error)?;
         Ok(SessionCommit { result, revision, changes })
+    }
+
+    /// 按当前会话状态发一张观察票据（54 · A4）；只固定派生观察的输入，
+    /// 不修改文档、历史或修订。
+    ///
+    /// # Errors
+    /// 会话关闭或请求非法时返回 `invalid_input`。
+    pub fn issue_ticket(&self, request: &ObservationRequest) -> Result<ObservationTicket, Error> {
+        self.state()?;
+        self.observation.issue(request).map_err(observation_error)
+    }
+
+    /// 把输出通道绑定到票据；票据过期或通道不一致时显式失败。
+    ///
+    /// # Errors
+    /// 会话关闭、票据过期或通道不匹配时返回 `invalid_input`。
+    pub fn bind_observation<T>(
+        &self,
+        ticket: ObservationTicket,
+        outputs: BTreeMap<String, T>,
+    ) -> Result<Observed<T>, Error> {
+        self.state()?;
+        self.observation.bind(ticket, outputs).map_err(observation_error)
     }
 
     /// Steps back one accepted transaction and claims a newer revision.
@@ -313,6 +348,7 @@ impl DocumentSession {
         let state = self.state_mut()?;
         state.cursor = cursor;
         state.current = next;
+        self.observation.advance(revision).map_err(observation_error)?;
         Ok(SessionCommit { result: (), revision, changes })
     }
 
