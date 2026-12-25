@@ -7,11 +7,13 @@
 #![deny(missing_docs)]
 
 pub mod change;
+pub mod contribution;
 pub mod doc;
 pub mod semantics;
 pub mod session;
 pub mod style;
 
+pub use contribution::{AppearanceContribution, SceneContributions};
 pub use doc::{
     decode_document, decode_styled, diff_typed, encode_styled, encode_styled_full, new_document, stamp_typed,
     StyledDocument,
