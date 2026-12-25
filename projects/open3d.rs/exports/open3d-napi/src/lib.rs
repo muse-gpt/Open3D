@@ -945,6 +945,7 @@ struct MaterialStylePatchDto {
     hair_tip: Option<f32>,
     hair_transmission: Option<f32>,
     eye_secondary: Option<bool>,
+    physical_specular: Option<bool>,
 }
 
 /// Partial outline update from JavaScript.
@@ -1019,6 +1020,7 @@ struct MaterialStyleDto {
     hair_tip: f32,
     hair_transmission: f32,
     eye_secondary: bool,
+    physical_specular: bool,
 }
 
 /// One texture binding projection.
@@ -1603,6 +1605,7 @@ fn style_patch_into_core(dto: MaterialStylePatchDto) -> Result<open3d::command::
         hair_tip: dto.hair_tip,
         hair_transmission: dto.hair_transmission,
         eye_secondary: dto.eye_secondary,
+        physical_specular: dto.physical_specular,
     })
 }
 
@@ -1655,6 +1658,7 @@ fn material_style_dto(style: open3d::command::MaterialStyle) -> MaterialStyleDto
         hair_tip: style.hair_tip,
         hair_transmission: style.hair_transmission,
         eye_secondary: style.eye_secondary,
+        physical_specular: style.physical_specular,
     }
 }
 

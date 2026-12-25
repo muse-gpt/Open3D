@@ -129,6 +129,10 @@ pub struct MaterialStyle {
     pub hair_transmission: f32,
     /// R4 eye secondary highlight toggle; when false the second eye glint is suppressed.
     pub eye_secondary: bool,
+    /// 53-G1: evaluate specular with the shared GGX/Smith/Fresnel microfacet
+    /// model, consuming the roughness map. False keeps the legacy Toon/Material
+    /// highlight byte-for-byte so pre-53 documents render unchanged.
+    pub physical_specular: bool,
 }
 
 impl Default for MaterialStyle {
@@ -170,6 +174,7 @@ impl MaterialStyle {
             hair_tip: 0.0,
             hair_transmission: 0.0,
             eye_secondary: false,
+            physical_specular: false,
         };
         match class {
             ShadingClass::Classic => {}
@@ -370,6 +375,8 @@ pub struct MaterialStylePatch {
     pub hair_transmission: Option<f32>,
     /// R4 eye secondary highlight toggle.
     pub eye_secondary: Option<bool>,
+    /// 53-G1: switch the specular path to the shared GGX microfacet model.
+    pub physical_specular: Option<bool>,
 }
 
 impl MaterialStylePatch {
@@ -475,6 +482,9 @@ impl MaterialStylePatch {
         }
         if let Some(value) = self.eye_secondary {
             style.eye_secondary = value;
+        }
+        if let Some(value) = self.physical_specular {
+            style.physical_specular = value;
         }
         style.validate()?;
         Ok(style)
@@ -1323,6 +1333,7 @@ fn material_style_to_json(style: &MaterialStyle) -> Value {
     object.insert("hairTip".into(), json!(style.hair_tip));
     object.insert("hairTransmission".into(), json!(style.hair_transmission));
     object.insert("eyeSecondary".into(), Value::Bool(style.eye_secondary));
+    object.insert("physicalSpecular".into(), Value::Bool(style.physical_specular));
     Value::Object(object)
 }
 
@@ -1370,6 +1381,11 @@ fn material_style_from_json(value: &Value) -> Result<MaterialStyle, Error> {
             Some(Value::Bool(value)) => *value,
             Some(_) => return Err(Error::invalid_input("styling: eyeSecondary must be a boolean")),
             None => defaults.eye_secondary,
+        },
+        physical_specular: match object.get("physicalSpecular") {
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(Error::invalid_input("styling: physicalSpecular must be a boolean")),
+            None => defaults.physical_specular,
         },
     };
     Ok(style)

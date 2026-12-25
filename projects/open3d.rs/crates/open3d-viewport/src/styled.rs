@@ -18,6 +18,7 @@ use geometry::{Vec3, add3, cross3, dot3, length3, normalize3, scale3, sub3};
 use media_image::Bitmap;
 use media_mesh::MeshDocument;
 use media_types::Error;
+use media_viewport::microfacet::{DirectLight, ReflectionLobe, dielectric_f0, shade_direct};
 use media_viewport::{Frame, Pass, ReviewOptions, NO_MATERIAL, NO_OBJECT};
 use open3d_document::style::{
     FilterMode, MaterialStyle, OutlineStyle, ShadingClass, Styling, TextureBinding, TextureUsageStyle, WrapMode,
@@ -600,14 +601,48 @@ fn shade_toon(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &SlotRen
     let hair_transmission = slot.style.hair_transmission.clamp(0.0, 1.0)
         * dot3(normal, scale3(scene.light, -1.0)).max(0.0);
 
+    // 53-G1: when physical specular is requested, share the boost microfacet
+    // model for the highlight and deduct its reserved share from the ramp
+    // diffuse; the legacy phong term is skipped so old styles stay identical.
+    let physical = slot.style.physical_specular;
+    let mut physical_specular = [0.0f32; 3];
+    if physical {
+        let dielectric = dielectric_f0(1.5);
+        let f0 = [
+            dielectric * slot.style.specular_color[0],
+            dielectric * slot.style.specular_color[1],
+            dielectric * slot.style.specular_color[2],
+        ];
+        let roughness = sample.roughness.unwrap_or(0.5);
+        let shading = shade_direct(&DirectLight {
+            normal,
+            view,
+            light: scene.light,
+            base_color: sample.base,
+            f0,
+            roughness,
+            lobes: &[ReflectionLobe::full(roughness)],
+        });
+        for axis in 0..3 {
+            rgb[axis] *= shading.diffuse_share[axis];
+            physical_specular[axis] = shading.specular[axis] * std::f32::consts::PI * slot.style.specular_strength;
+        }
+    }
+
     let rim = slot.style.rim_strength
         * (1.0 - dot3(normal, view).abs().clamp(0.0, 1.0)).max(0.0).powf(slot.style.rim_power);
-    let specular = slot.style.specular_strength * dot3(normal, half).max(0.0).powf(slot.style.specular_power);
+    let specular = if physical {
+        0.0
+    }
+    else {
+        slot.style.specular_strength * dot3(normal, half).max(0.0).powf(slot.style.specular_power)
+    };
     let backlight = slot.style.backlight * dot3(normal, scale3(scene.light, -1.0)).max(0.0);
     let emission_scale = slot.style.emission_strength;
     for axis in 0..3 {
         rgb[axis] += slot.style.rim_color[axis] * rim;
         rgb[axis] += slot.style.specular_color[axis] * specular;
+        rgb[axis] += physical_specular[axis];
         rgb[axis] += slot.style.specular_color[axis] * (hair_primary + hair_secondary + eye_glint);
         rgb[axis] += slot.style.backlight_color[axis] * (backlight + hair_transmission);
         rgb[axis] += slot.style.emission[axis] * emission_scale + sample.emission_map[axis] * emission_scale;
@@ -627,13 +662,35 @@ fn shade_material(scene: &Scene<'_>, buffers: &Buffers, index: usize, slot: &Slo
         return rgb_byte(scene.background);
     };
     let normal = sample.normal;
-    let half = scene.half(buffers.views[index]);
+    let view = buffers.views[index];
+    let half = scene.half(view);
     let facing = dot3(normal, scene.light).max(0.0);
     let intensity = scene.ambient + (1.0 - scene.ambient) * facing;
     let mut rgb = [sample.base[0] * intensity, sample.base[1] * intensity, sample.base[2] * intensity];
     let metallic = sample.metallic.unwrap_or(0.0);
     let roughness = sample.roughness;
-    if let Some(roughness) = roughness {
+    if slot.style.physical_specular {
+        let dielectric = dielectric_f0(1.5);
+        let f0 = [
+            dielectric * slot.style.specular_color[0] * (1.0 - metallic) + sample.base[0] * metallic,
+            dielectric * slot.style.specular_color[1] * (1.0 - metallic) + sample.base[1] * metallic,
+            dielectric * slot.style.specular_color[2] * (1.0 - metallic) + sample.base[2] * metallic,
+        ];
+        let roughness = roughness.unwrap_or(0.5);
+        let shading = shade_direct(&DirectLight {
+            normal,
+            view,
+            light: scene.light,
+            base_color: sample.base,
+            f0,
+            roughness,
+            lobes: &[ReflectionLobe::full(roughness)],
+        });
+        for axis in 0..3 {
+            rgb[axis] = rgb[axis] * shading.diffuse_share[axis] + shading.specular[axis] * std::f32::consts::PI;
+        }
+    }
+    else if let Some(roughness) = roughness {
         let shininess = (2.0 / roughness.powi(4) - 2.0).clamp(1.0, 2048.0);
         let specular = dot3(normal, half).max(0.0).powf(shininess);
         for axis in 0..3 {

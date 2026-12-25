@@ -52,6 +52,8 @@ use media_mesh::{DefinitionId, MeshDocument};
 use media_types::Error;
 
 pub use media_viewport::{Bone, Camera, NO_OBJECT, Pass, Projection, ReviewOptions, Shade};
+/// Shared direct-light microfacet shading (53-G1), re-exported for consumers.
+pub use media_viewport::microfacet;
 pub use open3d_animation::{RenderClip, RenderPose};
 
 use open3d_animation::doc::subject_document;
