@@ -36,24 +36,24 @@ wae-wasm = { git = "https://github.com/doki-land/wae-framework.git", rev = "ddaf
 # Three-dimensional math, the mesh domain, the neutral viewport and the shared
 # error contract live in the neutral media tree; this product keeps the
 # authoring surface.
-geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-media-mesh = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-media-viewport = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-media-motion = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-media-skeletal-animation = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-media-audio = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-media-image = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-data-binary-pmx = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-data-binary-pmd = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-data-binary-fbx = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-data-binary-png = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-data-binary-glb = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-data-binary-vmd = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-data-binary-vpd = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
-data-text-vrm = { git = "https://github.com/oovm/boost.rs.git", rev = "77fcd9c595726f012fda9a841f00662080c944e7" }
+geometry = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+media-types = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+media-mesh = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+media-viewport = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+media-motion = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+media-skeletal-animation = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+media-audio = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+media-image = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+data-binary-pmx = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+data-binary-pmd = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+data-binary-fbx = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+data-binary-png = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+data-checksum = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+data-binary-glb = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+data-binary-vmd = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+data-binary-vpd = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
+data-text-vrm = { git = "https://github.com/oovm/boost.rs.git", rev = "07069e20694417c6c4973be3ef8edf50f7ef3a7b" }
 
 [profile.release]
 lto = true
 panic = "abort"
-

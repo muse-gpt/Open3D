@@ -18,3 +18,4 @@ media-viewport = { workspace = true }
 open3d = { path = "../open3d" }
 serde_json = { workspace = true }
 data-binary-png = { workspace = true }
+data-checksum = { workspace = true }
