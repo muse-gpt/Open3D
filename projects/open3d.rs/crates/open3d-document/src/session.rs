@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use media_mesh::{ChangeSet, MeshDocument};
 use media_types::Error;
 
-use crate::doc::{decode_styled, encode_styled, StyledDocument};
+use crate::doc::{decode_styled, encode_styled_full, StyledDocument};
+use crate::semantics::SceneSemantics;
 use crate::style::Styling;
 
 fn closed(message: &str) -> Error {
@@ -59,6 +60,16 @@ impl Snapshot {
         Ok((&self.document.document, &self.document.styling))
     }
 
+    /// Reads the pinned document with styling and neutral identities (54 · A1).
+    ///
+    /// # Errors
+    /// Returns `closed` after [`Snapshot::dispose`] or once the owning session
+    /// has been closed.
+    pub fn read_semantic(&self) -> Result<(&MeshDocument, &Styling, &SceneSemantics), Error> {
+        self.check_open()?;
+        Ok((&self.document.document, &self.document.styling, &self.document.semantics))
+    }
+
     fn check_open(&self) -> Result<(), Error> {
         if self.disposed.load(Ordering::Acquire) {
             return Err(closed("the snapshot was disposed"));
@@ -102,7 +113,11 @@ impl DocumentSession {
     /// A new session over an empty document at revision zero.
     #[must_use]
     pub fn new() -> Self {
-        let current = Arc::new(StyledDocument { document: MeshDocument::new(), styling: Styling::default() });
+        let current = Arc::new(StyledDocument {
+            document: MeshDocument::new(),
+            styling: Styling::default(),
+            semantics: SceneSemantics::default(),
+        });
         Self {
             gate: Arc::new(AtomicBool::new(false)),
             state: Some(SessionState { history: vec![Arc::clone(&current)], current, cursor: 0 }),
@@ -216,10 +231,23 @@ impl DocumentSession {
         base: Option<u32>,
         run: impl FnOnce(&mut MeshDocument, &mut Styling) -> Result<R, Error>,
     ) -> Result<SessionCommit<R>, Error> {
+        self.transact_semantic(base, |document, styling, _| run(document, styling))
+    }
+
+    /// Runs one atomic transaction that may edit the document, styling and
+    /// neutral definition/use identities together (54 · A1).
+    ///
+    /// # Errors
+    /// Same refusals as [`DocumentSession::transact`].
+    pub fn transact_semantic<R>(
+        &mut self,
+        base: Option<u32>,
+        run: impl FnOnce(&mut MeshDocument, &mut Styling, &mut SceneSemantics) -> Result<R, Error>,
+    ) -> Result<SessionCommit<R>, Error> {
         let state = self.state()?;
         let mut working = (*state.current).clone();
         working.document.begin_edit(base)?;
-        let result = run(&mut working.document, &mut working.styling)?;
+        let result = run(&mut working.document, &mut working.styling, &mut working.semantics)?;
         working.document.validate()?;
         let changes = working.document.changes_since(&state.current.document);
         let revision = working.document.revision;
@@ -294,7 +322,7 @@ impl DocumentSession {
     /// Refused as `closed` after close, or the codec's error.
     pub fn save(&self) -> Result<String, Error> {
         let current = &self.state()?.current;
-        encode_styled(&current.document, &current.styling)
+        encode_styled_full(&current.document, &current.styling, &current.semantics)
     }
 }
 

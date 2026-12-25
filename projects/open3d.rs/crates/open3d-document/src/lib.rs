@@ -8,8 +8,13 @@
 
 pub mod change;
 pub mod doc;
+pub mod semantics;
 pub mod session;
 pub mod style;
 
-pub use doc::{decode_document, decode_styled, diff_typed, encode_styled, new_document, stamp_typed, StyledDocument};
+pub use doc::{
+    decode_document, decode_styled, diff_typed, encode_styled, encode_styled_full, new_document, stamp_typed,
+    StyledDocument,
+};
+pub use semantics::{Open3dPart, SceneSemantics};
 pub use session::{DocumentSession, SessionCommit, Snapshot};

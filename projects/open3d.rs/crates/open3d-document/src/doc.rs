@@ -8,6 +8,7 @@ use media_mesh::MeshDocument;
 use media_types::Error;
 use serde_json::Value;
 
+use crate::semantics::SceneSemantics;
 use crate::style::Styling;
 
 /// One decoded document together with its Open3D styling extension.
@@ -17,6 +18,8 @@ pub struct StyledDocument {
     pub document: MeshDocument,
     /// Product styling extension; empty when the document carries none.
     pub styling: Styling,
+    /// Neutral definition/use identities (54 · A1); empty when none are bound.
+    pub semantics: SceneSemantics,
 }
 
 /// Canonical JSON text of a fresh document: one neutral material, no geometry.
@@ -35,9 +38,9 @@ pub fn diff_typed(before: &str, after: &str) -> Result<media_mesh::ChangeSet, Er
 /// revision moves forward instead of being reused. A revision that is not
 /// strictly newer is refused as `stale_revision`. Styling rides along unchanged.
 pub fn stamp_typed(document: &str, revision: u32) -> Result<String, Error> {
-    let StyledDocument { mut document, styling } = decode_styled(document)?;
+    let StyledDocument { mut document, styling, semantics } = decode_styled(document)?;
     document.stamp(revision)?;
-    encode_styled(&document, &styling)
+    encode_styled_full(&document, &styling, &semantics)
 }
 /// Accepts a bare document or the result of a previous call, dropping styling.
 pub fn decode_document(text: &str) -> Result<MeshDocument, Error> {
@@ -58,24 +61,43 @@ pub fn decode_styled(text: &str) -> Result<StyledDocument, Error> {
         Some(entry) => Styling::from_json_value(&entry)?,
         None => Styling::default(),
     };
+    let semantics = SceneSemantics::from_json_value(value.as_object().and_then(|object| object.get("semantics")))?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove("semantics");
+    }
     let document = MeshDocument::from_json(&value.to_string())?;
-    Ok(StyledDocument { document, styling })
+    Ok(StyledDocument { document, styling, semantics })
 }
 /// Serialises a document and, when present, its styling extension.
 ///
 /// An empty styling is omitted, so unstyled documents keep the exact canonical
 /// bytes the neutral document writer produces.
 pub fn encode_styled(document: &MeshDocument, styling: &Styling) -> Result<String, Error> {
+    encode_styled_full(document, styling, &SceneSemantics::default())
+}
+
+/// Serialises a document with its styling and neutral identity extensions.
+///
+/// Empty extensions are omitted so a plain document keeps canonical bytes.
+pub fn encode_styled_full(document: &MeshDocument, styling: &Styling, semantics: &SceneSemantics) -> Result<String, Error> {
     let text = document.to_json()?;
-    if styling.is_empty() {
+    let styling_text = if styling.is_empty() { None } else { Some(styling.to_json_text()?) };
+    let semantics_text = semantics.to_json_text()?;
+    if styling_text.is_none() && semantics_text.is_none() {
         return Ok(text);
     }
     let trimmed = text.trim_end();
     let Some(body) = trimmed.strip_suffix('}') else {
         return Err(Error::invalid_input("document: canonical text is not a JSON object"));
     };
-    let extension = styling.to_json_text()?;
-    Ok(format!("{body},\"styling\":{extension}}}"))
+    let mut extension = String::new();
+    if let Some(styling_text) = styling_text {
+        extension.push_str(&format!(",\"styling\":{styling_text}"));
+    }
+    if let Some(semantics_text) = semantics_text {
+        extension.push_str(&format!(",\"semantics\":{semantics_text}"));
+    }
+    Ok(format!("{body}{extension}}}"))
 }
 
 #[cfg(test)]

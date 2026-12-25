@@ -11,5 +11,10 @@ description = "Open3D document ownership: transactions, snapshots, revisions and
 [dependencies]
 open3d-types = { path = "../open3d-types" }
 media-mesh = { workspace = true }
+media-semantics = { workspace = true }
+serde = { workspace = true }
 media-types = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+geometry = { workspace = true }
