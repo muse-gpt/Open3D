@@ -1,15 +1,18 @@
-//! Native static 3D export writers: STL, PLY, OFF, USDA and USDZ.
+//! Native static 3D export writers: STL, PLY, OFF, OBJ, COLLADA, USDA and
+//! USDZ.
 //!
 //! Every writer exports the resolved scene of visible placements with object
 //! transforms baked into world millimetres. STL, PLY and OFF carry geometry
-//! (and per-face base colours for PLY/OFF); USDA/USDZ keep materials, UVs and
-//! the diffuse texture set as external resources or stored ZIP members.
+//! (and per-face base colours for PLY/OFF); OBJ/MTL and COLLADA carry objects,
+//! materials, UVs, normals and diffuse texture resources; USDA/USDZ keep
+//! materials, UVs and the diffuse texture set as external resources or stored
+//! ZIP members.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use geometry::Mat3;
-use media_mesh::{Face, MaterialAlphaMode, MeshDocument};
+use media_mesh::{EmissionMode, Face, MaterialAlphaMode, MeshDocument};
 use media_types::Error;
 use open3d_document::decode_document;
 
@@ -22,6 +25,10 @@ pub enum StaticExportFormat {
     Ply,
     /// ASCII COFF with per-vertex and per-face RGBA colours.
     Off,
+    /// Wavefront OBJ with a sidecar MTL library and diffuse textures.
+    Obj,
+    /// COLLADA 1.4.1 XML scene with materials, UVs, normals and textures.
+    Dae,
     /// ASCII Universal Scene Description layer plus sidecar resources.
     Usda,
     /// Universal Scene Description ZIP package with the layer and textures.
@@ -35,10 +42,12 @@ impl StaticExportFormat {
             "stl" => Ok(Self::Stl),
             "ply" => Ok(Self::Ply),
             "off" => Ok(Self::Off),
+            "obj" => Ok(Self::Obj),
+            "dae" => Ok(Self::Dae),
             "usda" => Ok(Self::Usda),
             "usdz" => Ok(Self::Usdz),
             other => Err(Error::invalid_input(format!(
-                "static export format `{other}` is not `stl`, `ply`, `off`, `usda` or `usdz`"
+                "static export format `{other}` is not `stl`, `ply`, `off`, `obj`, `dae`, `usda` or `usdz`"
             ))),
         }
     }
@@ -49,6 +58,8 @@ impl StaticExportFormat {
             Self::Stl => "stl",
             Self::Ply => "ply",
             Self::Off => "off",
+            Self::Obj => "obj",
+            Self::Dae => "dae",
             Self::Usda => "usda",
             Self::Usdz => "usdz",
         }
@@ -300,6 +311,34 @@ fn gather_losses(
     });
     let any_uv_transform = materials.iter().any(|slot| slot.uv_transform.is_some());
     let any_base_alpha = materials.iter().any(|slot| slot.linear_base_color()[3] < 1.0);
+    let any_alpha_mode = materials.iter().any(|slot| slot.alpha_mode != MaterialAlphaMode::Opaque);
+    let any_non_diffuse_texture = materials.iter().any(|slot| {
+        slot.normal_texture.is_some()
+            || slot.metallic_roughness_texture.is_some()
+            || slot.emission.is_some_and(|emission| emission.texture.is_some() || emission.mask.is_some())
+            || slot.toon_layers.is_some_and(|layers| layers.ramp.is_some() || layers.sphere.is_some())
+            || slot.mtoon.is_some_and(|mtoon| mtoon.shade_texture.is_some() || mtoon.shift_texture.is_some())
+    });
+    let any_obj_dae_reduced = materials.iter().any(|slot| {
+        slot.metallic_factor.is_some()
+            || slot.roughness_factor.is_some()
+            || slot.normal_texture.is_some()
+            || slot.metallic_roughness_texture.is_some()
+            || slot.normal_scale.is_some()
+            || slot.emission.is_some()
+            || slot.toon_layers.is_some()
+            || slot.mtoon.is_some()
+    });
+    let any_usd_reduced = materials.iter().any(|slot| {
+        slot.normal_texture.is_some()
+            || slot.metallic_roughness_texture.is_some()
+            || slot.normal_scale.is_some()
+            || slot.emission.is_some_and(|emission| {
+                emission.texture.is_some() || emission.mask.is_some() || !matches!(emission.mode, EmissionMode::Add | EmissionMode::GltfAdd)
+            })
+            || slot.toon_layers.is_some()
+            || slot.mtoon.is_some()
+    });
     match format {
         StaticExportFormat::Stl => {
             push("materials-omitted", "materials", format!("{} material slot(s) reduced to geometry-only STL", materials.len()));
@@ -339,20 +378,68 @@ fn gather_losses(
                 push("normals-omitted", "normals", "authored corner normals are omitted by coloured face export".to_owned());
             }
         }
-        StaticExportFormat::Usda | StaticExportFormat::Usdz => {
-            if any_surface {
+        StaticExportFormat::Obj | StaticExportFormat::Dae => {
+            if any_obj_dae_reduced {
                 push(
                     "material-shading-reduced",
                     "materials",
-                    "UsdPreviewSurface carries diffuse colour, opacity, roughness and metallic only; normal, metallic-roughness, emission and toon layers are omitted"
+                    if format == StaticExportFormat::Obj {
+                        "MTL carries base colour, opacity, double-sidedness and diffuse maps only; PBR factors, normal and metallic-roughness maps, emission and toon layers are omitted"
+                            .to_owned()
+                    } else {
+                        "COLLADA profile_COMMON carries base colour, opacity, double-sidedness, diffuse maps and approximate shininess only; metallic, normal and metallic-roughness maps, emission and toon layers are omitted"
+                            .to_owned()
+                    },
+                );
+            }
+            if any_non_diffuse_texture {
+                push(
+                    "textures-omitted",
+                    "textures",
+                    "normal, metallic-roughness, emission and toon textures are omitted; only base-colour diffuse maps are written"
                         .to_owned(),
                 );
             }
             if any_uv_transform {
                 push("uv-transform-baked", "uvs", "material UV scale and offset were baked into exported texture coordinates".to_owned());
             }
-            if any_base_alpha {
-                push("alpha-mode-simplified", "materials", "material alpha is written as UsdPreviewSurface opacity".to_owned());
+            if any_alpha_mode || any_base_alpha {
+                push(
+                    "alpha-mode-simplified",
+                    "materials",
+                    if format == StaticExportFormat::Obj {
+                        "alpha mode and cutoff are omitted; opacity is written as MTL `d`".to_owned()
+                    } else {
+                        "alpha mode and cutoff are omitted; opacity is written as COLLADA transparency".to_owned()
+                    },
+                );
+            }
+            if unused > 0 {
+                push(
+                    "unused-materials-omitted",
+                    "materials",
+                    format!("{unused} material slot(s) not referenced by any visible face were omitted"),
+                );
+            }
+        }
+        StaticExportFormat::Usda | StaticExportFormat::Usdz => {
+            if any_usd_reduced {
+                push(
+                    "material-shading-reduced",
+                    "materials",
+                    "UsdPreviewSurface carries diffuse colour, opacity, roughness, metallic and scalar emission only; normal, metallic-roughness, emissive and toon textures and toon layers are omitted"
+                        .to_owned(),
+                );
+            }
+            if any_uv_transform {
+                push("uv-transform-baked", "uvs", "material UV scale and offset were baked into exported texture coordinates".to_owned());
+            }
+            if any_alpha_mode || any_base_alpha {
+                push(
+                    "alpha-mode-simplified",
+                    "materials",
+                    "material alpha is written as UsdPreviewSurface opacity and opacityThreshold".to_owned(),
+                );
             }
             if scene.multi_material_objects > 0 {
                 push(
@@ -539,6 +626,450 @@ fn write_off(scene: &ExportScene, document: &MeshDocument) -> Result<Vec<u8>, Er
     Ok(out.into_bytes())
 }
 
+// ---------- OBJ / MTL ----------
+
+fn sanitize_obj_atom(raw: &str, fallback: &str) -> String {
+    let mut text: String = raw
+        .trim()
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.') { character } else { '_' })
+        .collect();
+    if text.is_empty() || text.chars().all(|character| character == '_') {
+        text = fallback.to_owned();
+    }
+    text
+}
+
+fn obj_material_name(raw: &str, fallback: &str, used: &mut BTreeSet<String>) -> String {
+    let raw = if raw.trim().eq_ignore_ascii_case("default") { "default_material" } else { raw };
+    let base = sanitize_obj_atom(raw, fallback);
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn write_obj(scene: &ExportScene, document: &MeshDocument) -> Result<(Vec<u8>, BTreeMap<String, Vec<u8>>), Error> {
+    let mut resources = BTreeMap::new();
+    let mut material_names: BTreeMap<u16, String> = BTreeMap::new();
+    let mut used_material_names = BTreeSet::new();
+    for material_index in &scene.used_materials {
+        let slot = &document.materials()[*material_index as usize];
+        let name = obj_material_name(&slot.name, "Material", &mut used_material_names);
+        material_names.insert(*material_index, name);
+    }
+    let mut texture_paths: BTreeMap<u16, String> = BTreeMap::new();
+    let mut used_files = BTreeSet::new();
+    for material_index in &scene.used_materials {
+        let slot = &document.materials()[*material_index as usize];
+        if let Some(texture_index) = slot.texture
+            && !texture_paths.contains_key(&texture_index)
+        {
+            let texture = document
+                .textures()
+                .get(texture_index as usize)
+                .ok_or_else(|| Error::invalid_input(format!("obj: material `{}` references missing texture {texture_index}", slot.name)))?;
+            let file = sanitize_file_name(&texture.name, &mut used_files);
+            let path = format!("textures/{file}");
+            resources.insert(path.clone(), texture.bytes.clone());
+            texture_paths.insert(texture_index, path);
+        }
+    }
+    let mut mtl = String::new();
+    writeln!(mtl, "# Open3D native MTL export").ok();
+    for material_index in &scene.used_materials {
+        let slot = &document.materials()[*material_index as usize];
+        let name = &material_names[material_index];
+        let base = slot.linear_base_color();
+        writeln!(mtl, "newmtl {name}").ok();
+        writeln!(
+            mtl,
+            "Kd {} {} {}",
+            off_float(base[0].clamp(0.0, 1.0)),
+            off_float(base[1].clamp(0.0, 1.0)),
+            off_float(base[2].clamp(0.0, 1.0))
+        )
+        .ok();
+        writeln!(mtl, "d {}", off_float(base[3].clamp(0.0, 1.0))).ok();
+        writeln!(mtl, "illum {}", if slot.double_sided { 2 } else { 1 }).ok();
+        if let Some(texture_index) = slot.texture
+            && let Some(path) = texture_paths.get(&texture_index)
+        {
+            writeln!(mtl, "map_Kd {path}").ok();
+        }
+        writeln!(mtl).ok();
+    }
+    resources.insert("scene.mtl".to_owned(), mtl.into_bytes());
+
+    let mut vertex_lines = Vec::new();
+    let mut uv_lines = Vec::new();
+    let mut normal_lines = Vec::new();
+    let mut uv_indices: BTreeMap<[u32; 2], usize> = BTreeMap::new();
+    let mut normal_indices: BTreeMap<[u32; 3], usize> = BTreeMap::new();
+    let mut faces_by_part: Vec<(usize, Vec<String>)> = Vec::with_capacity(scene.parts.len());
+    let mut vertex_offset = 0usize;
+    for part in &scene.parts {
+        for position in &part.positions {
+            vertex_lines.push(format!("v {} {} {}", off_float(position[0]), off_float(position[1]), off_float(position[2])));
+        }
+        let mut faces = Vec::with_capacity(part.polygons.len());
+        for polygon in &part.polygons {
+            let mut tokens = Vec::with_capacity(polygon.indices.len());
+            for (corner, index) in polygon.indices.iter().enumerate() {
+                let vertex = vertex_offset + *index as usize + 1;
+                let uv = polygon.uvs.get(corner).copied().flatten();
+                let normal = polygon.normals.get(corner).copied().flatten();
+                let uv_index = uv.map(|uv| {
+                    let key = [uv[0].to_bits(), uv[1].to_bits()];
+                    if let Some(index) = uv_indices.get(&key) {
+                        *index
+                    } else {
+                        let index = uv_lines.len() + 1;
+                        uv_lines.push(format!("vt {} {}", off_float(uv[0]), off_float(uv[1])));
+                        uv_indices.insert(key, index);
+                        index
+                    }
+                });
+                let normal_index = normal.map(|normal| {
+                    let key = [normal[0].to_bits(), normal[1].to_bits(), normal[2].to_bits()];
+                    if let Some(index) = normal_indices.get(&key) {
+                        *index
+                    } else {
+                        let index = normal_lines.len() + 1;
+                        normal_lines.push(format!("vn {} {} {}", off_float(normal[0]), off_float(normal[1]), off_float(normal[2])));
+                        normal_indices.insert(key, index);
+                        index
+                    }
+                });
+                tokens.push(match (uv_index, normal_index) {
+                    (Some(uv), Some(normal)) => format!("{vertex}/{uv}/{normal}"),
+                    (Some(uv), None) => format!("{vertex}/{uv}"),
+                    (None, Some(normal)) => format!("{vertex}//{normal}"),
+                    (None, None) => vertex.to_string(),
+                });
+            }
+            faces.push(format!("f {}", tokens.join(" ")));
+        }
+        faces_by_part.push((part.material as usize, faces));
+        vertex_offset += part.positions.len();
+    }
+
+    let mut out = String::new();
+    writeln!(out, "# Open3D native OBJ export").ok();
+    writeln!(out, "mtllib scene.mtl").ok();
+    for line in &vertex_lines {
+        writeln!(out, "{line}").ok();
+    }
+    for line in &uv_lines {
+        writeln!(out, "{line}").ok();
+    }
+    for line in &normal_lines {
+        writeln!(out, "{line}").ok();
+    }
+    let mut last_object: Option<&str> = None;
+    for (part, (material, faces)) in scene.parts.iter().zip(&faces_by_part) {
+        if last_object != Some(part.object_name.as_str()) {
+            writeln!(out, "o {}", sanitize_obj_atom(&part.object_name, "Object")).ok();
+            last_object = Some(part.object_name.as_str());
+        }
+        writeln!(out, "usemtl {}", material_names[&(*material as u16)]).ok();
+        for face in faces {
+            writeln!(out, "{face}").ok();
+        }
+    }
+    Ok((out.into_bytes(), resources))
+}
+
+// ---------- COLLADA ----------
+
+fn xml_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for character in raw.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(character),
+        }
+    }
+    out
+}
+
+fn write_dae(scene: &ExportScene, document: &MeshDocument) -> Result<(Vec<u8>, BTreeMap<String, Vec<u8>>), Error> {
+    let mut resources = BTreeMap::new();
+    let mut texture_images: BTreeMap<u16, (String, String)> = BTreeMap::new();
+    let mut used_files = BTreeSet::new();
+    for material_index in &scene.used_materials {
+        let slot = &document.materials()[*material_index as usize];
+        if let Some(texture_index) = slot.texture
+            && !texture_images.contains_key(&texture_index)
+        {
+            let texture = document
+                .textures()
+                .get(texture_index as usize)
+                .ok_or_else(|| Error::invalid_input(format!("dae: material `{}` references missing texture {texture_index}", slot.name)))?;
+            let file = sanitize_file_name(&texture.name, &mut used_files);
+            let path = format!("textures/{file}");
+            resources.insert(path.clone(), texture.bytes.clone());
+            let image_id = format!("image_{}", texture_images.len());
+            texture_images.insert(texture_index, (image_id, path));
+        }
+    }
+    let mut groups: Vec<(String, Vec<&ScenePart>)> = Vec::new();
+    for part in &scene.parts {
+        if let Some((_, parts)) = groups.iter_mut().find(|(name, _)| *name == part.object_name) {
+            parts.push(part);
+        } else {
+            groups.push((part.object_name.clone(), vec![part]));
+        }
+    }
+
+    let mut out = String::new();
+    writeln!(out, "<?xml version=\"1.0\" encoding=\"utf-8\"?>").ok();
+    writeln!(out, "<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\">").ok();
+    writeln!(out, "  <asset>").ok();
+    writeln!(out, "    <contributor><authoring_tool>Open3D native exporter</authoring_tool></contributor>").ok();
+    writeln!(out, "    <unit name=\"millimeter\" meter=\"0.001\"/>").ok();
+    writeln!(out, "    <up_axis>Y_UP</up_axis>").ok();
+    writeln!(out, "  </asset>").ok();
+    if !texture_images.is_empty() {
+        writeln!(out, "  <library_images>").ok();
+        for (image_id, path) in texture_images.values() {
+            writeln!(out, "    <image id=\"{image_id}\"><init_from>{}</init_from></image>", xml_escape(path)).ok();
+        }
+        writeln!(out, "  </library_images>").ok();
+    }
+    writeln!(out, "  <library_effects>").ok();
+    for material_index in &scene.used_materials {
+        let slot = &document.materials()[*material_index as usize];
+        let sid = *material_index as usize;
+        let base = slot.linear_base_color();
+        let srgb = [linear_to_srgb(base[0]), linear_to_srgb(base[1]), linear_to_srgb(base[2])];
+        let roughness = slot.roughness_factor.unwrap_or(0.5).clamp(0.04, 1.0);
+        let shininess = (2.0 / (roughness * roughness) - 2.0).clamp(0.0, 1000.0);
+        let texture = slot.texture.and_then(|texture_index| texture_images.get(&texture_index));
+        writeln!(out, "    <effect id=\"effect_{sid}\">").ok();
+        writeln!(out, "      <profile_COMMON>").ok();
+        if let Some((image_id, _)) = texture {
+            writeln!(out, "        <newparam sid=\"surface_{sid}\"><surface type=\"2D\"><init_from>{image_id}</init_from></surface></newparam>").ok();
+            writeln!(out, "        <newparam sid=\"sampler_{sid}\"><sampler2D><source>surface_{sid}</source></sampler2D></newparam>").ok();
+        }
+        writeln!(out, "        <technique sid=\"common\">").ok();
+        writeln!(out, "          <phong>").ok();
+        writeln!(out, "            <emission><color>0 0 0 1</color></emission>").ok();
+        write!(
+            out,
+            "            <diffuse><color>{} {} {} 1</color>",
+            usd_float(srgb[0]),
+            usd_float(srgb[1]),
+            usd_float(srgb[2])
+        )
+        .ok();
+        if texture.is_some() {
+            write!(out, "<texture texture=\"sampler_{sid}\" texcoord=\"UVSET0\"/>").ok();
+        }
+        writeln!(out, "</diffuse>").ok();
+        writeln!(out, "            <specular><color>0.04 0.04 0.04 1</color></specular>").ok();
+        writeln!(out, "            <shininess><float>{}</float></shininess>", usd_float(shininess)).ok();
+        writeln!(out, "            <transparent opaque=\"A_ONE\"><color>1 1 1 1</color></transparent>").ok();
+        writeln!(out, "            <transparency><float>{}</float></transparency>", usd_float(base[3].clamp(0.0, 1.0))).ok();
+        if slot.double_sided {
+            writeln!(out, "            <extra><technique profile=\"GOOGLEEARTH\"><double_sided>1</double_sided></technique></extra>").ok();
+        }
+        writeln!(out, "          </phong>").ok();
+        writeln!(out, "        </technique>").ok();
+        writeln!(out, "      </profile_COMMON>").ok();
+        writeln!(out, "    </effect>").ok();
+    }
+    writeln!(out, "  </library_effects>").ok();
+    writeln!(out, "  <library_materials>").ok();
+    for material_index in &scene.used_materials {
+        let slot = &document.materials()[*material_index as usize];
+        let sid = *material_index as usize;
+        writeln!(
+            out,
+            "    <material id=\"mat_{sid}\" name=\"{}\"><instance_effect url=\"#effect_{sid}\"/></material>",
+            xml_escape(&slot.name)
+        )
+        .ok();
+    }
+    writeln!(out, "  </library_materials>").ok();
+    writeln!(out, "  <library_geometries>").ok();
+    for (group_index, (object_name, parts)) in groups.iter().enumerate() {
+        let g = group_index + 1;
+        let mut positions: Vec<[f32; 3]> = Vec::new();
+        let mut part_offsets = Vec::with_capacity(parts.len());
+        for part in parts {
+            part_offsets.push(positions.len());
+            positions.extend_from_slice(&part.positions);
+        }
+        writeln!(out, "    <geometry id=\"geom_{g}\" name=\"{}\">", xml_escape(object_name)).ok();
+        writeln!(out, "      <mesh>").ok();
+        writeln!(
+            out,
+            "        <source id=\"geom_{g}_pos\"><float_array id=\"geom_{g}_pos_arr\" count=\"{}\">",
+            positions.len() * 3
+        )
+        .ok();
+        for (index, point) in positions.iter().enumerate() {
+            if index > 0 {
+                write!(out, " ").ok();
+            }
+            write!(out, "{} {} {}", usd_float(point[0]), usd_float(point[1]), usd_float(point[2])).ok();
+        }
+        writeln!(out, "</float_array><technique_common><accessor source=\"#geom_{g}_pos_arr\" count=\"{}\" stride=\"3\"><param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/><param name=\"Z\" type=\"float\"/></accessor></technique_common></source>", positions.len()).ok();
+        writeln!(out, "        <vertices id=\"geom_{g}_vertices\"><input semantic=\"POSITION\" source=\"#geom_{g}_pos\"/></vertices>").ok();
+        for (part_index, part) in parts.iter().enumerate() {
+            let part_position_offset = part_offsets[part_index];
+            let all_have_normals = !part.polygons.is_empty()
+                && part
+                    .polygons
+                    .iter()
+                    .all(|polygon| polygon.normals.len() == polygon.indices.len() && polygon.normals.iter().all(Option::is_some));
+            let all_have_uvs = !part.polygons.is_empty()
+                && part
+                    .polygons
+                    .iter()
+                    .all(|polygon| polygon.uvs.len() == polygon.indices.len() && polygon.uvs.iter().all(Option::is_some));
+            let corner_count: usize = part.polygons.iter().map(|polygon| polygon.indices.len()).sum();
+            if all_have_normals {
+                writeln!(
+                    out,
+                    "        <source id=\"geom_{g}_p{part_index}_norm\"><float_array id=\"geom_{g}_p{part_index}_norm_arr\" count=\"{}\">",
+                    corner_count * 3
+                )
+                .ok();
+                let mut first = true;
+                for polygon in &part.polygons {
+                    for normal in polygon.normals.iter().flatten() {
+                        if !first {
+                            write!(out, " ").ok();
+                        }
+                        first = false;
+                        write!(out, "{} {} {}", usd_float(normal[0]), usd_float(normal[1]), usd_float(normal[2])).ok();
+                    }
+                }
+                writeln!(
+                    out,
+                    "</float_array><technique_common><accessor source=\"#geom_{g}_p{part_index}_norm_arr\" count=\"{corner_count}\" stride=\"3\"><param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/><param name=\"Z\" type=\"float\"/></accessor></technique_common></source>"
+                )
+                .ok();
+            }
+            if all_have_uvs {
+                writeln!(
+                    out,
+                    "        <source id=\"geom_{g}_p{part_index}_uv\"><float_array id=\"geom_{g}_p{part_index}_uv_arr\" count=\"{}\">",
+                    corner_count * 2
+                )
+                .ok();
+                let mut first = true;
+                for polygon in &part.polygons {
+                    for uv in polygon.uvs.iter().flatten() {
+                        if !first {
+                            write!(out, " ").ok();
+                        }
+                        first = false;
+                        write!(out, "{} {}", usd_float(uv[0]), usd_float(uv[1])).ok();
+                    }
+                }
+                writeln!(
+                    out,
+                    "</float_array><technique_common><accessor source=\"#geom_{g}_p{part_index}_uv_arr\" count=\"{corner_count}\" stride=\"2\"><param name=\"S\" type=\"float\"/><param name=\"T\" type=\"float\"/></accessor></technique_common></source>"
+                )
+                .ok();
+            }
+            writeln!(out, "        <polylist material=\"sym_{}\" count=\"{}\">", part.material, part.polygons.len()).ok();
+            writeln!(out, "          <input semantic=\"VERTEX\" source=\"#geom_{g}_vertices\" offset=\"0\"/>").ok();
+            let mut offset = 1usize;
+            if all_have_normals {
+                writeln!(
+                    out,
+                    "          <input semantic=\"NORMAL\" source=\"#geom_{g}_p{part_index}_norm\" offset=\"{offset}\"/>"
+                )
+                .ok();
+                offset += 1;
+            }
+            if all_have_uvs {
+                writeln!(
+                    out,
+                    "          <input semantic=\"TEXCOORD\" source=\"#geom_{g}_p{part_index}_uv\" offset=\"{offset}\" set=\"0\"/>"
+                )
+                .ok();
+            }
+            write!(out, "          <vcount>").ok();
+            for (index, polygon) in part.polygons.iter().enumerate() {
+                if index > 0 {
+                    write!(out, " ").ok();
+                }
+                write!(out, "{}", polygon.indices.len()).ok();
+            }
+            writeln!(out, "</vcount>").ok();
+            write!(out, "          <p>").ok();
+            let mut corner_cursor = 0usize;
+            let mut first = true;
+            for polygon in &part.polygons {
+                for index in &polygon.indices {
+                    if !first {
+                        write!(out, " ").ok();
+                    }
+                    first = false;
+                    write!(out, "{}", part_position_offset + *index as usize).ok();
+                    if all_have_normals {
+                        write!(out, " {corner_cursor}").ok();
+                    }
+                    if all_have_uvs {
+                        write!(out, " {corner_cursor}").ok();
+                    }
+                    corner_cursor += 1;
+                }
+            }
+            writeln!(out, "</p>").ok();
+            writeln!(out, "        </polylist>").ok();
+        }
+        writeln!(out, "      </mesh>").ok();
+        writeln!(out, "    </geometry>").ok();
+    }
+    writeln!(out, "  </library_geometries>").ok();
+    writeln!(out, "  <library_visual_scenes>").ok();
+    writeln!(out, "    <visual_scene id=\"Scene\" name=\"Scene\">").ok();
+    for (group_index, (object_name, parts)) in groups.iter().enumerate() {
+        let g = group_index + 1;
+        writeln!(out, "      <node id=\"node_{g}\" name=\"{}\" type=\"NODE\">", xml_escape(object_name)).ok();
+        writeln!(out, "        <instance_geometry url=\"#geom_{g}\">").ok();
+        writeln!(out, "          <bind_material>").ok();
+        writeln!(out, "            <technique_common>").ok();
+        let mut seen_materials = BTreeSet::new();
+        for part in parts {
+            if seen_materials.insert(part.material) {
+                writeln!(
+                    out,
+                    "              <instance_material symbol=\"sym_{}\" target=\"#mat_{}\"><bind_vertex_input semantic=\"UVSET0\" input_semantic=\"TEXCOORD\" input_set=\"0\"/></instance_material>",
+                    part.material, part.material
+                )
+                .ok();
+            }
+        }
+        writeln!(out, "            </technique_common>").ok();
+        writeln!(out, "          </bind_material>").ok();
+        writeln!(out, "        </instance_geometry>").ok();
+        writeln!(out, "      </node>").ok();
+    }
+    writeln!(out, "    </visual_scene>").ok();
+    writeln!(out, "  </library_visual_scenes>").ok();
+    writeln!(out, "  <scene><instance_visual_scene url=\"#Scene\"/></scene>").ok();
+    writeln!(out, "</COLLADA>").ok();
+    Ok((out.into_bytes(), resources))
+}
+
 // ---------- USDA / USDZ ----------
 
 fn usd_float(value: f32) -> String {
@@ -703,6 +1234,9 @@ fn write_usda(
             writeln!(out, "        )").ok();
         }
         writeln!(out, "        uniform token subdivisionScheme = \"none\"").ok();
+        if document.materials()[part.material as usize].double_sided {
+            writeln!(out, "        uniform bool doubleSided = 1").ok();
+        }
         writeln!(out, "        rel material:binding = </World/Looks/{material_name}>").ok();
         writeln!(out, "    }}").ok();
     }
@@ -732,6 +1266,20 @@ fn write_usda(
         writeln!(out, "                float inputs:roughness = {}", usd_float(roughness)).ok();
         writeln!(out, "                float inputs:metallic = {}", usd_float(metallic)).ok();
         writeln!(out, "                float inputs:opacity = {}", usd_float(opacity)).ok();
+        if slot.alpha_mode == MaterialAlphaMode::Mask {
+            writeln!(out, "                float inputs:opacityThreshold = {}", usd_float(slot.alpha_cutoff.clamp(0.0, 1.0))).ok();
+        }
+        if let Some(emission) = slot.emission {
+            let strength = emission.strength.max(0.0);
+            writeln!(
+                out,
+                "                color3f inputs:emissiveColor = ({}, {}, {})",
+                usd_float(emission.color[0] * strength),
+                usd_float(emission.color[1] * strength),
+                usd_float(emission.color[2] * strength)
+            )
+            .ok();
+        }
         if let Some(texture_index) = slot.texture
             && let Some(path) = texture_paths.get(&texture_index)
         {
@@ -755,6 +1303,8 @@ pub fn export_static_document(document: &MeshDocument, format: StaticExportForma
         StaticExportFormat::Stl => (write_stl(&scene)?, BTreeMap::new()),
         StaticExportFormat::Ply => (write_ply(&scene, document)?, BTreeMap::new()),
         StaticExportFormat::Off => (write_off(&scene, document)?, BTreeMap::new()),
+        StaticExportFormat::Obj => write_obj(&scene, document)?,
+        StaticExportFormat::Dae => write_dae(&scene, document)?,
         StaticExportFormat::Usda => write_usda(&scene, document)?,
         StaticExportFormat::Usdz => {
             let (usda, resources) = write_usda(&scene, document)?;

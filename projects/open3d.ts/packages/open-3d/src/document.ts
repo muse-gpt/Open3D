@@ -1838,7 +1838,7 @@ export interface GlbExportResult {
 }
 
 /** Static exchange formats written by `exportStatic`. */
-export type StaticExportFormat = 'stl' | 'ply' | 'off' | 'usda' | 'usdz';
+export type StaticExportFormat = 'stl' | 'ply' | 'off' | 'obj' | 'dae' | 'usda' | 'usdz';
 
 /** One explicit bake, drop or omission of a static export. */
 export interface StaticExportLoss {
@@ -2196,8 +2196,10 @@ export class ModelDocument {
      * Writes the visible scene in one native static exchange format.
      *
      * Object transforms are baked into world millimetres. STL, PLY and OFF
-     * carry geometry and base colour only; USDA and USDZ also carry materials,
-     * UVs and diffuse textures (USDZ stores everything in one ZIP package).
+     * carry geometry and base colour only; OBJ returns an MTL library and
+     * textures as sidecar resources, COLLADA carries objects, materials, UVs,
+     * normals and textures in one XML file, and USDA/USDZ carry materials, UVs
+     * and diffuse textures (USDZ stores everything in one ZIP package).
      */
     exportStatic(format: StaticExportFormat): Uint8Array {
         return this.exportStaticReport(format).data;

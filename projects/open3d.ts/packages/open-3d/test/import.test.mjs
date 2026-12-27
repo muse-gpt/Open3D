@@ -2064,6 +2064,31 @@ test('static exports roundtrip through public import and report losses', async (
         { kind: 'texture-add', name: 'panel_tex', data: checkerPng().toString('base64') },
         { kind: 'texture-assign', slot: 0, texture: 0 },
     ]);
+    const obj = textured.current().exportStaticReport('obj');
+    assert.ok(Buffer.from(obj.data).toString('utf8').startsWith('# Open3D native OBJ export\nmtllib scene.mtl\n'));
+    assert.ok(Object.keys(obj.resources).includes('scene.mtl'), 'OBJ returns an MTL sidecar');
+    assert.ok(Buffer.from(obj.resources['scene.mtl']).toString('utf8').includes('map_Kd textures/'));
+    const fromObj = await importAsset({ format: 'obj', source: obj.data, resources: obj.resources, strict: true });
+    assert.equal(fromObj.report.textures, 1);
+    assert.equal(fromObj.report.uvCorners, 4);
+    assert.equal(fromObj.report.faces, 1);
+    assert.deepEqual(Project.open(fromObj.project.current().text).current().summary().worldBounds, {
+        min: [30, 10, 5], max: [50, 30, 5],
+    });
+
+    const dae = textured.current().exportStaticReport('dae');
+    const daeText = Buffer.from(dae.data).toString('utf8');
+    assert.ok(daeText.startsWith('<?xml version="1.0" encoding="utf-8"?>'));
+    assert.ok(daeText.includes('<polylist material="sym_0" count="1">'));
+    assert.ok(Object.keys(dae.resources).some((path) => path.endsWith('.png')), 'COLLADA returns sidecar textures');
+    const fromDae = await importAsset({ format: 'dae', source: dae.data, resources: dae.resources, strict: true });
+    assert.equal(fromDae.report.textures, 1);
+    assert.equal(fromDae.report.uvCorners, 6);
+    assert.equal(fromDae.report.faces, 2);
+    assert.deepEqual(Project.open(fromDae.project.current().text).current().summary().worldBounds, {
+        min: [30, 10, 5], max: [50, 30, 5],
+    });
+
     const usda = textured.current().exportStaticReport('usda');
     assert.ok(Buffer.from(usda.data).toString('utf8').startsWith('#usda 1.0'));
     assert.ok(Object.keys(usda.resources).some((path) => path.endsWith('.png')), 'USDA returns sidecar textures');

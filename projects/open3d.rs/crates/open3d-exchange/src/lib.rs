@@ -5101,6 +5101,21 @@ def Xform "World"
         let material = document.add_material("paint", "#ffffff").expect("material");
         document.assign_texture(material, Some(texture)).expect("bind texture");
         document.set_material_pbr_factors(material, Some(0.25), Some(0.6), None).expect("pbr");
+        document
+            .set_material_surface(material, media_mesh::MaterialAlphaMode::Opaque, 0.5, true)
+            .expect("surface");
+        document
+            .set_material_emission(
+                material,
+                Some(media_mesh::EmissionLayer {
+                    texture: None,
+                    mask: None,
+                    color: [0.2, 0.3, 0.4],
+                    strength: 2.0,
+                    mode: media_mesh::EmissionMode::GltfAdd,
+                }),
+            )
+            .expect("emission");
         let mut mesh = Mesh::new();
         let ids: Vec<_> = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 20.0, 0.0], [0.0, 20.0, 0.0]]
             .iter()
@@ -5123,6 +5138,8 @@ def Xform "World"
         assert!(text.starts_with("#usda 1.0"));
         assert!(text.contains("def Mesh \"panel_a\""), "{text}");
         assert!(text.contains("def Material \"paint\""));
+        assert!(text.contains("uniform bool doubleSided = 1"), "{text}");
+        assert!(text.contains("color3f inputs:emissiveColor = (0.4, 0.6, 0.8)"), "{text}");
         assert!(text.contains("asset inputs:file = @textures/panel.png@"));
         assert_eq!(usda.resources.len(), 1);
         assert!(usda.resources.contains_key("textures/panel.png"));
@@ -5153,6 +5170,112 @@ def Xform "World"
     }
 
     #[test]
+    fn obj_mtl_and_collada_exports_roundtrip_materials_uvs_normals_and_textures() {
+        use media_mesh::{Mesh, MeshDocument};
+        let mut document = MeshDocument::new();
+        let texture = document.add_texture("panel", "image/png", pmx_png_stub()).expect("texture");
+        let material = document.add_material("paint", "#336699").expect("material");
+        document.assign_texture(material, Some(texture)).expect("bind texture");
+        document.set_material_base_factor(material, Some([0.2, 0.4, 0.8, 0.75])).expect("base factor");
+        document.set_material_pbr_factors(material, Some(0.25), Some(0.6), None).expect("pbr");
+        document
+            .set_material_surface(material, media_mesh::MaterialAlphaMode::Blend, 0.5, true)
+            .expect("surface");
+        let mut mesh = Mesh::new();
+        let ids: Vec<_> = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 20.0, 0.0], [0.0, 20.0, 0.0]]
+            .iter()
+            .map(|point| mesh.add_vertex(*point))
+            .collect();
+        let face = mesh.add_face(&ids).expect("face");
+        for (corner, uv) in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].into_iter().enumerate() {
+            mesh.set_corner_uv(face, corner, uv).expect("uv");
+            mesh.set_corner_normal(face, corner, [0.0, 0.0, 1.0]).expect("normal");
+        }
+        mesh.set_material(face, material).expect("face material");
+        let definition = document.add_definition("panel", mesh).expect("definition");
+        document
+            .add_object("panel-a", definition, geometry::Affine3::translate([30.0, 10.0, 5.0]))
+            .expect("placement");
+        let expected_min = [30.0, 10.0, 5.0];
+        let expected_max = [50.0, 30.0, 5.0];
+
+        let obj = export_static_document(&document, StaticExportFormat::Obj).expect("obj export");
+        let text = String::from_utf8(obj.bytes.clone()).expect("obj text");
+        assert!(text.starts_with("# Open3D native OBJ export\nmtllib scene.mtl\n"), "{text}");
+        assert!(text.contains("\nvt "), "{text}");
+        assert!(text.contains("\nvn 0 0 1"), "{text}");
+        assert!(text.contains("usemtl paint"), "{text}");
+        assert!(text.contains("\nf 1/1/1 2/2/1 3/3/1 4/4/1\n"), "{text}");
+        assert_eq!(obj.resources.len(), 2, "{:?}", obj.resources.keys().collect::<Vec<_>>());
+        let mtl = String::from_utf8(obj.resources["scene.mtl"].clone()).expect("mtl text");
+        assert!(mtl.contains("newmtl paint"), "{mtl}");
+        assert!(mtl.contains("Kd 0.2 0.4 0.8"), "{mtl}");
+        assert!(mtl.contains("d 0.75"), "{mtl}");
+        assert!(mtl.contains("illum 2"), "{mtl}");
+        assert!(mtl.contains("map_Kd textures/panel.png"), "{mtl}");
+        assert!(obj.resources.contains_key("textures/panel.png"));
+        let codes: Vec<&str> = obj.losses.iter().map(|loss| loss.code.as_str()).collect();
+        assert!(codes.contains(&"material-shading-reduced"), "{codes:?}");
+        assert!(codes.contains(&"alpha-mode-simplified"), "{codes:?}");
+        let imported = import_asset_with_resources(AssetFormat::Obj, &obj.bytes, &obj.resources).expect("obj roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("obj json");
+        let (min, max) = vertex_bounds(&doc, &first_definition_name(&doc));
+        assert_bounds_close(&min, &max, expected_min, expected_max);
+        assert_eq!(imported.report.faces, 1, "OBJ keeps its quad");
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 4);
+        assert_eq!(imported.report.materials, 2);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let slots = doc["materials"].as_array().expect("obj materials");
+        let paint = slots.iter().find(|slot| slot["name"] == "paint").expect("paint material");
+        assert_eq!(paint["alphaMode"], "BLEND");
+        assert_eq!(paint["doubleSided"], true);
+        assert_eq!(paint["texture"], 0);
+        let factor = paint["baseColorFactor"].as_array().expect("obj factor");
+        for (actual, expected) in factor.iter().zip([0.2, 0.4, 0.8, 0.75]) {
+            assert!((actual.as_f64().expect("number") - expected).abs() < 1e-4, "{factor:?}");
+        }
+
+        let dae = export_static_document(&document, StaticExportFormat::Dae).expect("dae export");
+        let text = String::from_utf8(dae.bytes.clone()).expect("dae text");
+        assert!(text.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<COLLADA "), "{text}");
+        assert!(text.contains("<unit name=\"millimeter\" meter=\"0.001\"/>"), "{text}");
+        assert!(text.contains("<up_axis>Y_UP</up_axis>"), "{text}");
+        assert!(text.contains("<geometry id=\"geom_1\" name=\"panel-a\">"), "{text}");
+        assert!(text.contains("<polylist material=\"sym_1\" count=\"1\">"), "{text}");
+        assert!(text.contains("<input semantic=\"NORMAL\""), "{text}");
+        assert!(text.contains("<input semantic=\"TEXCOORD\""), "{text}");
+        assert!(text.contains("<double_sided>1</double_sided>"), "{text}");
+        assert!(text.contains("<init_from>textures/panel.png</init_from>"), "{text}");
+        assert_eq!(dae.resources.len(), 1);
+        assert!(dae.resources.contains_key("textures/panel.png"));
+        let codes: Vec<&str> = dae.losses.iter().map(|loss| loss.code.as_str()).collect();
+        assert!(codes.contains(&"material-shading-reduced"), "{codes:?}");
+        assert!(codes.contains(&"alpha-mode-simplified"), "{codes:?}");
+        let imported = import_asset_with_resources(AssetFormat::Collada, &dae.bytes, &dae.resources).expect("dae roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("dae json");
+        let (min, max) = vertex_bounds(&doc, &first_definition_name(&doc));
+        assert_bounds_close(&min, &max, expected_min, expected_max);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.faces, 2, "COLLADA quads triangulate on import");
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert_eq!(imported.report.materials, 2);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let slots = doc["materials"].as_array().expect("dae materials");
+        let paint = slots.iter().find(|slot| slot["name"] == "paint").expect("paint material");
+        assert_eq!(paint["alphaMode"], "BLEND");
+        assert_eq!(paint["doubleSided"], true);
+        assert_eq!(paint["texture"], 0);
+        let factor = paint["baseColorFactor"].as_array().expect("dae factor");
+        for (actual, expected) in factor.iter().zip([0.2, 0.4, 0.8, 0.75]) {
+            assert!((actual.as_f64().expect("number") - expected).abs() < 2e-3, "{factor:?}");
+        }
+        let roughness = paint["roughnessFactor"].as_f64().expect("dae roughness");
+        assert!((roughness - 0.6).abs() < 1e-3, "{roughness}");
+    }
+
+    #[test]
     fn static_export_rejects_empty_scenes_and_unknown_formats() {
         let empty = new_document().expect("new");
         let error = export_static_typed(&empty, StaticExportFormat::Usda).expect_err("empty scene is refused");
@@ -5160,5 +5283,7 @@ def Xform "World"
         let error = StaticExportFormat::parse("fbx").expect_err("unknown format");
         assert!(error.message.contains("fbx"), "{}", error.message);
         assert_eq!(StaticExportFormat::parse("usdz").expect("usdz").name(), "usdz");
+        assert_eq!(StaticExportFormat::parse("obj").expect("obj").name(), "obj");
+        assert_eq!(StaticExportFormat::parse("dae").expect("dae").name(), "dae");
     }
 }
