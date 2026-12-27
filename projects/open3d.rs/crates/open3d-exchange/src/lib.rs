@@ -9,6 +9,7 @@
 mod common;
 mod ac3d;
 mod amf;
+mod ase;
 mod blend;
 mod bvh;
 mod collada;
@@ -18,18 +19,22 @@ mod dxf;
 mod fbx;
 mod fbx_motion;
 mod fbx_skin;
+mod irrlicht;
 mod lwo;
 mod max;
 mod maya;
 mod maya_anim;
 mod maya_skin;
 mod md2;
+mod md3;
 mod ms3d;
 mod off;
+mod ogre;
 mod pmd;
 mod ply;
 mod pmx;
 mod scene;
+mod smd;
 mod static_util;
 mod three_ds;
 mod threemf;
@@ -165,6 +170,16 @@ pub enum AssetFormat {
     Lwo,
     /// Quake II MD2 binary static mesh and first frame.
     Md2,
+    /// Autodesk 3ds Max ASCII Scene Export `.ase` static meshes.
+    Ase,
+    /// Valve StudioModel Data `.smd` reference mesh.
+    Smd,
+    /// Ogre `.mesh.xml` static mesh and materials.
+    Ogre,
+    /// Irrlicht `.irrmesh` static mesh and materials.
+    Irrlicht,
+    /// Quake III Arena MD3 binary model first frame.
+    Md3,
 }
 
 impl AssetFormat {
@@ -204,8 +219,13 @@ impl AssetFormat {
             "x" => Ok(Self::DirectX),
             "lwo" => Ok(Self::Lwo),
             "md2" => Ok(Self::Md2),
+            "ase" => Ok(Self::Ase),
+            "smd" => Ok(Self::Smd),
+            "ogre" => Ok(Self::Ogre),
+            "irrmesh" => Ok(Self::Irrlicht),
+            "md3" => Ok(Self::Md3),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf`, `vox`, `x`, `lwo` or `md2`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf`, `vox`, `x`, `lwo`, `md2`, `ase`, `smd`, `ogre`, `irrmesh` or `md3`"
             ))),
         }
     }
@@ -414,6 +434,26 @@ pub fn import_asset_with_entry(
         }
         AssetFormat::Md2 => {
             let (document, report) = md2::import_md2_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Ase => {
+            let (document, report) = ase::import_ase_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Smd => {
+            let (document, report) = smd::import_smd_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Ogre => {
+            let (document, report) = ogre::import_ogre_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Irrlicht => {
+            let (document, report) = irrlicht::import_irrlicht_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Md3 => {
+            let (document, report) = md3::import_md3_asset(bytes, resources, strict, resource_root)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
@@ -3754,5 +3794,214 @@ Frame QuadPlace {\n\
         assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
         assert!(import_asset_with_strictness(AssetFormat::Md2, &bytes, &BTreeMap::new(), true, None).is_err());
         assert!(import_asset(AssetFormat::Md2, b"IDP3").is_err());
+    }
+
+    #[test]
+    fn ase_reads_geometry_material_and_texture_coordinates() {
+        let text = b"*3DSMAX_ASCIIEXPORT 200\n\
+*MATERIAL_LIST {\n\
+ *MATERIAL_COUNT 1\n\
+ *MATERIAL 0 {\n\
+  *MATERIAL_NAME \"Paint\"\n\
+  *MATERIAL_DIFFUSE 0.8 0.2 0.1\n\
+  *MAP_DIFFUSE {\n\
+   *BITMAP \"tex.png\"\n\
+  }\n\
+ }\n\
+}\n\
+*GEOMOBJECT {\n\
+ *NODE_NAME \"Tri\"\n\
+ *NODE_TM {\n\
+  *TM_ROW0 1 0 0\n\
+  *TM_ROW1 0 1 0\n\
+  *TM_ROW2 0 0 1\n\
+  *TM_ROW3 0 0 0\n\
+ }\n\
+ *MESH {\n\
+  *MESH_NUMVERTEX 3\n\
+  *MESH_NUMFACES 1\n\
+  *MESH_VERTEX 0 0 0 0\n\
+  *MESH_VERTEX 1 10 0 0\n\
+  *MESH_VERTEX 2 0 0 10\n\
+  *MESH_FACE 0: A: 0 B: 1 C: 2 *MESH_MTLID 0\n\
+  *MESH_NUMTVERTEX 3\n\
+  *MESH_TVERT 0 0 0 0\n\
+  *MESH_TVERT 1 1 0 0\n\
+  *MESH_TVERT 2 0 1 0\n\
+  *MESH_NUMTVFACES 1\n\
+  *MESH_TVFACE 0: 0 1 2\n\
+ }\n\
+}\n";
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Ase, text, &resources, false, None).expect("ase imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("ase doc json");
+        let (min, max) = vertex_bounds(&doc, "Tri");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Ase, text, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Ase, b"*3DSMAX_ASCIIEXPORT 200\n").is_err());
+    }
+
+    #[test]
+    fn smd_reads_reference_triangles_normals_and_top_left_uvs() {
+        let text = b"version 1\n\
+nodes\n\
+0 \"root\" -1\n\
+end\n\
+triangles\n\
+tex.png\n\
+0 0 0 0 0 -1 0 0 1\n\
+0 0 0 10 0 -1 0 0 0\n\
+0 10 0 0 0 -1 0 1 1\n\
+end\n";
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Smd, text, &resources, false, None).expect("smd imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("smd doc json");
+        let (min, max) = vertex_bounds(&doc, "smd_ref");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Smd, text, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Smd, b"triangles\nend\n").is_err());
+    }
+
+    #[test]
+    fn ogre_reads_submesh_geometry_materials_and_top_left_uvs() {
+        let text = b"<mesh>\n\
+ <submeshes>\n\
+  <submesh material=\"Paint\" usesharedvertices=\"false\" operationtype=\"triangle_list\">\n\
+   <geometry vertexcount=\"3\">\n\
+    <vertexbuffer>\n\
+     <vertex><position x=\"0\" y=\"0\" z=\"0\"/><texcoord u=\"0\" v=\"1\"/></vertex>\n\
+     <vertex><position x=\"10\" y=\"0\" z=\"0\"/><texcoord u=\"1\" v=\"1\"/></vertex>\n\
+     <vertex><position x=\"0\" y=\"10\" z=\"0\"/><texcoord u=\"0\" v=\"0\"/></vertex>\n\
+    </vertexbuffer>\n\
+   </geometry>\n\
+   <faces count=\"1\"><face v1=\"0\" v2=\"1\" v3=\"2\"/></faces>\n\
+  </submesh>\n\
+ </submeshes>\n\
+ <materials>\n\
+  <material name=\"Paint\"><colour_diffuse value=\"0.8 0.2 0.1 1.0\"/><texture filename=\"tex.png\"/></material>\n\
+ </materials>\n\
+</mesh>\n";
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Ogre, text, &resources, false, None).expect("ogre imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("ogre doc json");
+        let (min, max) = vertex_bounds(&doc, "Paint");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Ogre, text, &BTreeMap::new(), true, None).is_err());
+        let utf16: Vec<u8> = std::iter::once(0xFFu8).chain(std::iter::once(0xFE)).chain(text.iter().flat_map(|byte| [*byte, 0])).collect();
+        let decoded = import_asset_with_resources(AssetFormat::Ogre, &utf16, &resources).expect("utf16 ogre");
+        assert_eq!(decoded.report.faces, 1);
+    }
+
+    #[test]
+    fn irrlicht_reads_buffers_materials_and_mirrors_z() {
+        let text = b"<mesh>\n\
+ <buffers>\n\
+  <buffer>\n\
+   <vertices>\n\
+    <vertex position=\"0 0 0\" tcoords=\"0 1\"/>\n\
+    <vertex position=\"10 0 0\" tcoords=\"1 1\"/>\n\
+    <vertex position=\"0 10 0\" tcoords=\"0 0\"/>\n\
+   </vertices>\n\
+   <indices><index>0</index><index>1</index><index>2</index></indices>\n\
+  </buffer>\n\
+ </buffers>\n\
+ <materials>\n\
+  <material name=\"Paint\"><diffuse value=\"0.8 0.2 0.1 1.0\"/><texture filename=\"tex.png\"/></material>\n\
+ </materials>\n\
+</mesh>\n";
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Irrlicht, text, &resources, false, None).expect("irrlicht imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("irrlicht doc json");
+        let (min, max) = vertex_bounds(&doc, "Paint");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Irrlicht, text, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Irrlicht, b"<mesh/>").is_err());
+    }
+
+    #[test]
+    fn md3_reads_quantized_first_frame_shader_and_st_coordinates() {
+        let put_i32 = |bytes: &mut [u8], offset: usize, value: i32| bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        let mut surface = vec![0u8; 236];
+        surface[0..4].copy_from_slice(b"IDP3");
+        surface[4..7].copy_from_slice(b"Tri");
+        for (offset, value) in [(72, 1), (76, 1), (80, 3), (84, 1), (88, 108), (92, 120), (96, 188), (100, 212), (104, 236)] {
+            put_i32(&mut surface, offset, value);
+        }
+        for (index, value) in [0i32, 2, 1].iter().enumerate() {
+            put_i32(&mut surface, 108 + index * 4, *value);
+        }
+        surface[120..123].copy_from_slice(b"tex");
+        for (index, (s, t)) in [(0.0f32, 1.0f32), (1.0, 1.0), (0.0, 0.0)].iter().enumerate() {
+            surface[188 + index * 8..188 + index * 8 + 4].copy_from_slice(&s.to_le_bytes());
+            surface[192 + index * 8..192 + index * 8 + 4].copy_from_slice(&t.to_le_bytes());
+        }
+        for (index, xyz) in [[0i16, 0, 0], [640, 0, 0], [0, 0, 640]].iter().enumerate() {
+            for (axis, value) in xyz.iter().enumerate() {
+                surface[212 + index * 8 + axis * 2..212 + index * 8 + axis * 2 + 2].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        let mut header = vec![0u8; 108];
+        header[0..4].copy_from_slice(b"IDP3");
+        put_i32(&mut header, 4, 15);
+        header[8..11].copy_from_slice(b"Tri");
+        for (offset, value) in [(76, 1), (84, 1), (92, 108), (100, 164), (104, 400)] {
+            put_i32(&mut header, offset, value);
+        }
+        let mut bytes = header;
+        bytes.extend_from_slice(&vec![0u8; 56]);
+        bytes.extend_from_slice(&surface);
+        assert_eq!(bytes.len(), 400);
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Md3, &bytes, &resources, false, None).expect("md3 imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("md3 doc json");
+        let (min, max) = vertex_bounds(&doc, "Tri");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Md3, &bytes, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Md3, b"IDP3").is_err());
     }
 }

@@ -649,6 +649,201 @@ test('native DirectX, LWO2 and MD2 assets import through the public API', async 
     await assert.rejects(() => importAsset({ format: 'md2', source: new Uint8Array(Buffer.from('IDP3', 'ascii')) }), /IDP2|68-byte header/);
 });
 
+test('native ASE, SMD, Ogre, Irrlicht and MD3 assets import through the public API', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+    const encoder = new TextEncoder();
+
+    const ase = [
+        '*3DSMAX_ASCIIEXPORT 200',
+        '*MATERIAL_LIST {',
+        ' *MATERIAL_COUNT 1',
+        ' *MATERIAL 0 {',
+        '  *MATERIAL_NAME "Paint"',
+        '  *MATERIAL_DIFFUSE 0.8 0.2 0.1',
+        '  *MAP_DIFFUSE {',
+        '   *BITMAP "tex.png"',
+        '  }',
+        ' }',
+        '}',
+        '*GEOMOBJECT {',
+        ' *NODE_NAME "Tri"',
+        ' *NODE_TM {',
+        '  *TM_ROW0 1 0 0',
+        '  *TM_ROW1 0 1 0',
+        '  *TM_ROW2 0 0 1',
+        '  *TM_ROW3 0 0 0',
+        ' }',
+        ' *MESH {',
+        '  *MESH_NUMVERTEX 3',
+        '  *MESH_NUMFACES 1',
+        '  *MESH_VERTEX 0 0 0 0',
+        '  *MESH_VERTEX 1 10 0 0',
+        '  *MESH_VERTEX 2 0 0 10',
+        '  *MESH_FACE 0: A: 0 B: 1 C: 2 *MESH_MTLID 0',
+        '  *MESH_NUMTVERTEX 3',
+        '  *MESH_TVERT 0 0 0 0',
+        '  *MESH_TVERT 1 1 0 0',
+        '  *MESH_TVERT 2 0 1 0',
+        '  *MESH_NUMTVFACES 1',
+        '  *MESH_TVFACE 0: 0 1 2',
+        ' }',
+        '}',
+    ].join('\n');
+    const aseSource = encoder.encode(ase);
+    const fromAse = await importAsset({ format: 'ase', source: aseSource, resources: { 'tex.png': png } });
+    assert.equal(fromAse.report.definitions, 1);
+    assert.equal(fromAse.report.objects, 1);
+    assert.equal(fromAse.report.vertices, 3);
+    assert.equal(fromAse.report.faces, 1);
+    assert.equal(fromAse.report.materials, 2);
+    assert.equal(fromAse.report.textures, 1);
+    assert.equal(fromAse.report.uvCorners, 3);
+    assert.deepEqual(fromAse.report.warnings, []);
+    const aseBounds = Project.open(fromAse.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(aseBounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(aseBounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'ase', source: aseSource, strict: true }), /tex\.png/);
+
+    const smd = [
+        'version 1',
+        'nodes',
+        '0 "root" -1',
+        'end',
+        'triangles',
+        'tex.png',
+        '0 0 0 0 0 -1 0 0 1',
+        '0 0 0 10 0 -1 0 0 0',
+        '0 10 0 0 0 -1 0 1 1',
+        'end',
+    ].join('\n');
+    const smdSource = encoder.encode(smd);
+    const fromSmd = await importAsset({ format: 'smd', source: smdSource, resources: { 'tex.png': png } });
+    assert.equal(fromSmd.report.definitions, 1);
+    assert.equal(fromSmd.report.objects, 1);
+    assert.equal(fromSmd.report.vertices, 3);
+    assert.equal(fromSmd.report.faces, 1);
+    assert.equal(fromSmd.report.materials, 2);
+    assert.equal(fromSmd.report.textures, 1);
+    assert.equal(fromSmd.report.uvCorners, 3);
+    assert.deepEqual(fromSmd.report.warnings, []);
+    const smdBounds = Project.open(fromSmd.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(smdBounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(smdBounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'smd', source: smdSource, strict: true }), /tex\.png/);
+
+    const ogre = [
+        '<mesh>',
+        ' <submeshes>',
+        '  <submesh material="Paint" usesharedvertices="false" operationtype="triangle_list">',
+        '   <geometry vertexcount="3">',
+        '    <vertexbuffer>',
+        '     <vertex><position x="0" y="0" z="0"/><texcoord u="0" v="1"/></vertex>',
+        '     <vertex><position x="10" y="0" z="0"/><texcoord u="1" v="1"/></vertex>',
+        '     <vertex><position x="0" y="10" z="0"/><texcoord u="0" v="0"/></vertex>',
+        '    </vertexbuffer>',
+        '   </geometry>',
+        '   <faces count="1"><face v1="0" v2="1" v3="2"/></faces>',
+        '  </submesh>',
+        ' </submeshes>',
+        ' <materials>',
+        '  <material name="Paint"><colour_diffuse value="0.8 0.2 0.1 1.0"/><texture filename="tex.png"/></material>',
+        ' </materials>',
+        '</mesh>',
+    ].join('\n');
+    const ogreSource = encoder.encode(ogre);
+    const fromOgre = await importAsset({ format: 'ogre', source: ogreSource, resources: { 'tex.png': png } });
+    assert.equal(fromOgre.report.definitions, 1);
+    assert.equal(fromOgre.report.objects, 1);
+    assert.equal(fromOgre.report.vertices, 3);
+    assert.equal(fromOgre.report.faces, 1);
+    assert.equal(fromOgre.report.materials, 2);
+    assert.equal(fromOgre.report.textures, 1);
+    assert.equal(fromOgre.report.uvCorners, 3);
+    assert.deepEqual(fromOgre.report.warnings, []);
+    const ogreBounds = Project.open(fromOgre.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(ogreBounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(ogreBounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'ogre', source: ogreSource, strict: true }), /tex\.png/);
+
+    const irr = [
+        '<mesh>',
+        ' <buffers>',
+        '  <buffer>',
+        '   <vertices>',
+        '    <vertex position="0 0 0" tcoords="0 1"/>',
+        '    <vertex position="10 0 0" tcoords="1 1"/>',
+        '    <vertex position="0 10 0" tcoords="0 0"/>',
+        '   </vertices>',
+        '   <indices><index>0</index><index>1</index><index>2</index></indices>',
+        '  </buffer>',
+        ' </buffers>',
+        ' <materials>',
+        '  <material name="Paint"><diffuse value="0.8 0.2 0.1 1.0"/><texture filename="tex.png"/></material>',
+        ' </materials>',
+        '</mesh>',
+    ].join('\n');
+    const irrSource = encoder.encode(irr);
+    const fromIrr = await importAsset({ format: 'irrmesh', source: irrSource, resources: { 'tex.png': png } });
+    assert.equal(fromIrr.report.definitions, 1);
+    assert.equal(fromIrr.report.objects, 1);
+    assert.equal(fromIrr.report.vertices, 3);
+    assert.equal(fromIrr.report.faces, 1);
+    assert.equal(fromIrr.report.materials, 2);
+    assert.equal(fromIrr.report.textures, 1);
+    assert.equal(fromIrr.report.uvCorners, 3);
+    assert.deepEqual(fromIrr.report.warnings, []);
+    const irrBounds = Project.open(fromIrr.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(irrBounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(irrBounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'irrmesh', source: irrSource, strict: true }), /tex\.png/);
+
+    const md3Surface = Buffer.alloc(236);
+    md3Surface.write('IDP3', 0, 'ascii');
+    md3Surface.write('Tri', 4, 'ascii');
+    md3Surface.writeInt32LE(1, 72);
+    md3Surface.writeInt32LE(1, 76);
+    md3Surface.writeInt32LE(3, 80);
+    md3Surface.writeInt32LE(1, 84);
+    md3Surface.writeInt32LE(108, 88);
+    md3Surface.writeInt32LE(120, 92);
+    md3Surface.writeInt32LE(188, 96);
+    md3Surface.writeInt32LE(212, 100);
+    md3Surface.writeInt32LE(236, 104);
+    [0, 2, 1].forEach((value, i) => md3Surface.writeInt32LE(value, 108 + i * 4));
+    md3Surface.write('tex', 120, 'ascii');
+    [[0, 1], [1, 1], [0, 0]].forEach(([s, t], i) => {
+        md3Surface.writeFloatLE(s, 188 + i * 8);
+        md3Surface.writeFloatLE(t, 192 + i * 8);
+    });
+    [[0, 0, 0], [640, 0, 0], [0, 0, 640]].forEach((xyz, i) => {
+        xyz.forEach((value, axis) => md3Surface.writeInt16LE(value, 212 + i * 8 + axis * 2));
+    });
+    const md3Header = Buffer.alloc(108);
+    md3Header.write('IDP3', 0, 'ascii');
+    md3Header.writeInt32LE(15, 4);
+    md3Header.write('Tri', 8, 'ascii');
+    md3Header.writeInt32LE(1, 76);
+    md3Header.writeInt32LE(1, 84);
+    md3Header.writeInt32LE(108, 92);
+    md3Header.writeInt32LE(164, 100);
+    md3Header.writeInt32LE(400, 104);
+    const md3Source = new Uint8Array(Buffer.concat([md3Header, Buffer.alloc(56), md3Surface]));
+    const fromMd3 = await importAsset({ format: 'md3', source: md3Source, resources: { 'tex.png': png } });
+    assert.equal(fromMd3.report.definitions, 1);
+    assert.equal(fromMd3.report.objects, 1);
+    assert.equal(fromMd3.report.vertices, 3);
+    assert.equal(fromMd3.report.faces, 1);
+    assert.equal(fromMd3.report.materials, 2);
+    assert.equal(fromMd3.report.textures, 1);
+    assert.equal(fromMd3.report.uvCorners, 3);
+    assert.deepEqual(fromMd3.report.warnings, []);
+    const md3Bounds = Project.open(fromMd3.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(md3Bounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(md3Bounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'md3', source: md3Source, strict: true }), /tex/);
+    await assert.rejects(() => importAsset({ format: 'md3', source: new Uint8Array(Buffer.from('IDP3', 'ascii')) }), /108|header/i);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'usd', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();
