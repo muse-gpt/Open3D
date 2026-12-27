@@ -518,6 +518,137 @@ test('native USDA, DXF and VOX assets import through the public API', async () =
     await assert.rejects(() => importAsset({ format: 'vox', source: new Uint8Array(voxFile({ noPalette: true })) }), /palette|RGBA/i);
 });
 
+test('native DirectX, LWO2 and MD2 assets import through the public API', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+
+    const xText = [
+        'xof 0302txt 0064',
+        'Header { 1; 0; 1; }',
+        'Frame QuadPlace {',
+        ' FrameTransformMatrix { 1,0,0,0, 0,1,0,0, 0,0,1,0, 10,20,30,1;; }',
+        ' Mesh Quad {',
+        '  4;',
+        '  -1;-1;0;, 1;-1;0;, 1;1;0;, -1;1;0;,',
+        '  1;',
+        '  4; 0,1,2,3;,',
+        '  MeshMaterialList { 1; 1; 0;',
+        '   Material Paint { 0.8;0.2;0.1;1;; 10;; 0;0;0;; 0;0;0;; TextureFilename { "tex.png"; } }',
+        '  }',
+        '  MeshTextureCoords { 4; 0;1;, 1;1;, 1;0;, 0;0;, }',
+        ' }',
+        '}',
+    ].join('\n');
+    const xSource = new TextEncoder().encode(xText);
+    const fromX = await importAsset({ format: 'x', source: xSource, resources: { 'tex.png': png } });
+    assert.equal(fromX.report.definitions, 1);
+    assert.equal(fromX.report.objects, 1);
+    assert.equal(fromX.report.vertices, 4);
+    assert.equal(fromX.report.faces, 2);
+    assert.equal(fromX.report.materials, 2);
+    assert.equal(fromX.report.textures, 1);
+    assert.equal(fromX.report.uvCorners, 6);
+    assert.deepEqual(fromX.report.warnings, []);
+    const xBounds = Project.open(fromX.project.current().text).current().summary().worldBounds;
+    [9, 19, -30].forEach((value, index) => assert.ok(Math.abs(xBounds.min[index] - value) < 1e-3, `x min ${index}: ${xBounds.min}`));
+    [11, 21, -30].forEach((value, index) => assert.ok(Math.abs(xBounds.max[index] - value) < 1e-3, `x max ${index}: ${xBounds.max}`));
+    await assert.rejects(() => importAsset({ format: 'x', source: xSource, strict: true }), /tex\.png/);
+    await assert.rejects(() => importAsset({ format: 'x', source: new TextEncoder().encode('xof 0302bin 0064') }), /binary/i);
+
+    const lwoS0 = (text) => {
+        const raw = Buffer.concat([Buffer.from(text, 'utf8'), Buffer.from([0])]);
+        return raw.length % 2 === 1 ? Buffer.concat([raw, Buffer.from([0])]) : raw;
+    };
+    const lwoSub = (tag, body) => {
+        const head = Buffer.alloc(6); head.write(tag, 0, 'ascii'); head.writeUInt16BE(body.length, 4);
+        return Buffer.concat([head, body, body.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0)]);
+    };
+    const lwoChunk = (tag, body) => {
+        const head = Buffer.alloc(8); head.write(tag, 0, 'ascii'); head.writeUInt32BE(body.length, 4);
+        return Buffer.concat([head, body, body.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0)]);
+    };
+    const lwoF = (values) => { const b = Buffer.alloc(values.length * 4); values.forEach((v, i) => b.writeFloatBE(v, i * 4)); return b; };
+    const lwoPoints = Buffer.concat([[-10, 0, 0], [10, 0, 0], [10, 20, 0], [-10, 20, 0]].map(lwoF));
+    const lwoLayer = lwoChunk('LAYR', Buffer.concat([Buffer.alloc(16), lwoS0('Quad')]));
+    const lwoPols = lwoChunk('POLS', Buffer.concat([Buffer.from('FACE', 'ascii'), Buffer.from([0, 4, 0, 0, 0, 1, 0, 2, 0, 3])]));
+    const lwoPtag = lwoChunk('PTAG', Buffer.concat([Buffer.from('SURF', 'ascii'), Buffer.from([0, 0, 0, 0])]));
+    const lwoUvs = [0, 0, 1, 0, 1, 1, 0, 1];
+    const lwoVmapBody = [Buffer.from('TXUV', 'ascii'), Buffer.from([0, 2]), lwoS0('UVMap')];
+    for (let vi = 0; vi < 4; vi += 1) {
+        const entry = Buffer.alloc(10);
+        entry.writeUInt16BE(vi, 0);
+        entry.writeFloatBE(lwoUvs[vi * 2], 2);
+        entry.writeFloatBE(lwoUvs[vi * 2 + 1], 6);
+        lwoVmapBody.push(entry);
+    }
+    const lwoVmap = lwoChunk('VMAP', Buffer.concat(lwoVmapBody));
+    const lwoClip = lwoChunk('CLIP', Buffer.concat([
+        Buffer.from([0, 0, 0, 1]), lwoSub('STIL', lwoS0('tex.png')),
+    ]));
+    const lwoTmap = lwoSub('TMAP', lwoSub('CNTR', Buffer.concat([lwoF([0, 0, 0]), Buffer.from([0, 0])])));
+    const lwoBlok = lwoSub('BLOK', Buffer.concat([
+        lwoSub('IMAP', Buffer.concat([lwoS0('\x80'), lwoSub('CHAN', Buffer.from('COLR', 'ascii')), lwoSub('ENAB', Buffer.from([0, 1]))])),
+        lwoTmap,
+        lwoSub('IMAG', Buffer.from([0, 1])),
+        lwoSub('VMAP', lwoS0('UVMap')),
+    ]));
+    const lwoSurf = lwoChunk('SURF', Buffer.concat([
+        lwoS0('Paint'), lwoS0(''), lwoSub('COLR', Buffer.concat([lwoF([0.8, 0.2, 0.1]), Buffer.from([0, 0])])),
+        lwoSub('DIFF', Buffer.concat([lwoF([1]), Buffer.from([0, 0])])),
+        lwoBlok,
+    ]));
+    const lwoBody = Buffer.concat([Buffer.from('LWO2', 'ascii'),
+        lwoChunk('TAGS', lwoS0('Paint')), lwoClip, lwoLayer,
+        lwoChunk('PNTS', lwoPoints), lwoPols, lwoPtag, lwoVmap, lwoSurf]);
+    const lwoHead = Buffer.alloc(8); lwoHead.write('FORM', 0, 'ascii'); lwoHead.writeUInt32BE(lwoBody.length, 4);
+    const lwoSource = new Uint8Array(Buffer.concat([lwoHead, lwoBody]));
+    const fromLwo = await importAsset({ format: 'lwo', source: lwoSource, resources: { 'tex.png': png } });
+    assert.equal(fromLwo.report.definitions, 1);
+    assert.equal(fromLwo.report.objects, 1);
+    assert.equal(fromLwo.report.vertices, 4);
+    assert.equal(fromLwo.report.faces, 2);
+    assert.equal(fromLwo.report.materials, 2);
+    assert.equal(fromLwo.report.textures, 1);
+    assert.equal(fromLwo.report.uvCorners, 6);
+    assert.deepEqual(fromLwo.report.warnings, []);
+    const lwoBounds = Project.open(fromLwo.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(lwoBounds.min.map((value) => Math.round(value)), [-10, 0, 0]);
+    assert.deepEqual(lwoBounds.max.map((value) => Math.round(value)), [10, 20, 0]);
+    await assert.rejects(() => importAsset({ format: 'lwo', source: lwoSource, strict: true }), /tex\.png/);
+    await assert.rejects(() => importAsset({ format: 'lwo', source: new TextEncoder().encode('FORM\u0000\u0000\u0000\u0004LWOB') }), /LWOB|LWO2/);
+
+    const md2Header = Buffer.alloc(68);
+    md2Header.write('IDP2', 0, 'ascii');
+    const md2i = (offset, value) => md2Header.writeInt32LE(value, offset);
+    md2i(4, 8); md2i(8, 16); md2i(12, 16); md2i(16, 52); md2i(20, 1); md2i(24, 3); md2i(28, 3);
+    md2i(32, 1); md2i(36, 0); md2i(40, 1); md2i(44, 68); md2i(48, 132); md2i(52, 144); md2i(56, 156); md2i(60, 0); md2i(64, 208);
+    const md2Skin = Buffer.alloc(64); md2Skin.write('tex.png', 0, 'ascii');
+    const md2St = Buffer.alloc(12);
+    [[0, 0], [16, 0], [0, 16]].forEach(([s, t], i) => { md2St.writeUInt16LE(s, i * 4); md2St.writeUInt16LE(t, i * 4 + 2); });
+    const md2Tri = Buffer.alloc(12);
+    [0, 2, 1].forEach((v, i) => md2Tri.writeUInt16LE(v, i * 2));
+    [0, 1, 2].forEach((s, i) => md2Tri.writeUInt16LE(s, 6 + i * 2));
+    const md2Frame = Buffer.alloc(52);
+    [1, 1, 1].forEach((v, i) => md2Frame.writeFloatLE(v, i * 4));
+    [0, 0, 0].forEach((v, i) => md2Frame.writeFloatLE(v, 12 + i * 4));
+    md2Frame.write('frame0', 24, 'ascii');
+    [0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 10, 0].forEach((v, i) => { md2Frame[40 + i] = v; });
+    const md2Source = new Uint8Array(Buffer.concat([md2Header, md2Skin, md2St, md2Tri, md2Frame]));
+    const fromMd2 = await importAsset({ format: 'md2', source: md2Source, resources: { 'tex.png': png } });
+    assert.equal(fromMd2.report.definitions, 1);
+    assert.equal(fromMd2.report.objects, 1);
+    assert.equal(fromMd2.report.vertices, 3);
+    assert.equal(fromMd2.report.faces, 1);
+    assert.equal(fromMd2.report.materials, 2);
+    assert.equal(fromMd2.report.textures, 1);
+    assert.equal(fromMd2.report.uvCorners, 3);
+    assert.deepEqual(fromMd2.report.warnings, []);
+    const md2Bounds = Project.open(fromMd2.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(md2Bounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(md2Bounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'md2', source: md2Source, strict: true }), /tex\.png/);
+    await assert.rejects(() => importAsset({ format: 'md2', source: new Uint8Array(Buffer.from('IDP3', 'ascii')) }), /IDP2|68-byte header/);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'usd', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();

@@ -13,14 +13,17 @@ mod blend;
 mod bvh;
 mod collada;
 mod companion;
+mod directx;
 mod dxf;
 mod fbx;
 mod fbx_motion;
 mod fbx_skin;
+mod lwo;
 mod max;
 mod maya;
 mod maya_anim;
 mod maya_skin;
+mod md2;
 mod ms3d;
 mod off;
 mod pmd;
@@ -156,6 +159,12 @@ pub enum AssetFormat {
     Dxf,
     /// MagicaVoxel `.vox` single-model voxel container.
     Vox,
+    /// DirectX ASCII `.x` scene with Frame hierarchy, meshes and materials.
+    DirectX,
+    /// LightWave 3D LWO2 binary model with layers, polygons and surfaces.
+    Lwo,
+    /// Quake II MD2 binary static mesh and first frame.
+    Md2,
 }
 
 impl AssetFormat {
@@ -192,8 +201,11 @@ impl AssetFormat {
             "usda" => Ok(Self::Usda),
             "dxf" => Ok(Self::Dxf),
             "vox" => Ok(Self::Vox),
+            "x" => Ok(Self::DirectX),
+            "lwo" => Ok(Self::Lwo),
+            "md2" => Ok(Self::Md2),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf` or `vox`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf`, `vox`, `x`, `lwo` or `md2`"
             ))),
         }
     }
@@ -390,6 +402,18 @@ pub fn import_asset_with_entry(
         }
         AssetFormat::Vox => {
             let (document, report) = vox::import_vox_asset(bytes, strict)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::DirectX => {
+            let (document, report) = directx::import_directx_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Lwo => {
+            let (document, report) = lwo::import_lwo_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Md2 => {
+            let (document, report) = md2::import_md2_asset(bytes, resources, strict, resource_root)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
@@ -3537,5 +3561,198 @@ EOF
         no_palette[rgba_offset..rgba_offset + 4].copy_from_slice(b"JUNK");
         assert!(import_asset(AssetFormat::Vox, &no_palette).is_err());
         assert!(import_asset(AssetFormat::Vox, b"VOX ").is_err());
+    }
+
+    #[test]
+    fn directx_reads_frame_translation_materials_and_texture_coordinates() {
+        let text = b"xof 0302txt 0064\n\
+Frame QuadPlace {\n\
+ FrameTransformMatrix { 1,0,0,0, 0,1,0,0, 0,0,1,0, 10,20,30,1;; }\n\
+ Mesh Quad {\n\
+  4;\n\
+  -1;-1;0;, 1;-1;0;, 1;1;0;, -1;1;0;,\n\
+  1;\n\
+  4; 0,1,2,3;,\n\
+  MeshMaterialList { 1; 1; 0;\n\
+   Material Paint { 0.8;0.2;0.1;1;; 10;; 0;0;0;; 0;0;0;; TextureFilename { \"tex.png\"; } }\n\
+  }\n\
+  MeshTextureCoords { 4; 0;1;, 1;1;, 1;0;, 0;0;, }\n\
+ }\n\
+}\n";
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::DirectX, text, &resources, false, None).expect("x imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 4);
+        assert_eq!(imported.report.faces, 2);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("x doc json");
+        let (min, max) = vertex_bounds(&doc, "Quad");
+        for (actual, expected) in min.iter().zip([9.0, 19.0, -30.0]) {
+            assert!((actual - expected).abs() < 1e-4, "{min:?}");
+        }
+        for (actual, expected) in max.iter().zip([11.0, 21.0, -30.0]) {
+            assert!((actual - expected).abs() < 1e-4, "{max:?}");
+        }
+        assert!(import_asset_with_strictness(AssetFormat::DirectX, text, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::DirectX, b"xof 0302bin 0064").is_err());
+    }
+
+    fn lwo_sub(tag: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        out.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+
+    fn lwo_chunk(tag: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        out.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+
+    fn lwo_s0(text: &str) -> Vec<u8> {
+        let mut raw = text.as_bytes().to_vec();
+        raw.push(0);
+        if raw.len() % 2 == 1 {
+            raw.push(0);
+        }
+        raw
+    }
+
+    fn lwo_f32(values: &[f32]) -> Vec<u8> {
+        values.iter().flat_map(|value| value.to_be_bytes()).collect()
+    }
+
+    #[test]
+    fn lwo2_reads_layers_surfaces_clips_and_uv_maps() {
+        let mut pnts = Vec::new();
+        for point in [[-10.0f32, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 20.0, 0.0], [-10.0, 20.0, 0.0]] {
+            pnts.extend_from_slice(&lwo_f32(&point));
+        }
+        let mut pols = b"FACE".to_vec();
+        pols.extend_from_slice(&4u16.to_be_bytes());
+        for vertex in 0..4u16 {
+            pols.extend_from_slice(&vertex.to_be_bytes());
+        }
+        let mut ptag = b"SURF".to_vec();
+        ptag.extend_from_slice(&0u16.to_be_bytes());
+        ptag.extend_from_slice(&0u16.to_be_bytes());
+        let mut vmap = b"TXUV".to_vec();
+        vmap.extend_from_slice(&2u16.to_be_bytes());
+        vmap.extend_from_slice(&lwo_s0("UVMap"));
+        for (vertex, uv) in [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].iter().enumerate() {
+            vmap.extend_from_slice(&(vertex as u16).to_be_bytes());
+            vmap.extend_from_slice(&lwo_f32(uv));
+        }
+        let mut clip_body = 1u32.to_be_bytes().to_vec();
+        clip_body.extend_from_slice(&lwo_sub(b"STIL", &lwo_s0("tex.png")));
+        let mut colr = lwo_f32(&[0.8, 0.2, 0.1]);
+        colr.extend_from_slice(&0u16.to_be_bytes());
+        let mut diff = lwo_f32(&[1.0]);
+        diff.extend_from_slice(&0u16.to_be_bytes());
+        let mut cntr = lwo_f32(&[0.0, 0.0, 0.0]);
+        cntr.extend_from_slice(&0u16.to_be_bytes());
+        let mut imap = lwo_s0("\u{80}");
+        imap.extend_from_slice(&lwo_sub(b"CHAN", b"COLR"));
+        imap.extend_from_slice(&lwo_sub(b"ENAB", &1u16.to_be_bytes()));
+        let mut blok = lwo_sub(b"IMAP", &imap);
+        blok.extend_from_slice(&lwo_sub(b"TMAP", &lwo_sub(b"CNTR", &cntr)));
+        blok.extend_from_slice(&lwo_sub(b"IMAG", &1u16.to_be_bytes()));
+        blok.extend_from_slice(&lwo_sub(b"VMAP", &lwo_s0("UVMap")));
+        let mut surf = lwo_s0("Paint");
+        surf.extend_from_slice(&lwo_s0(""));
+        surf.extend_from_slice(&lwo_sub(b"COLR", &colr));
+        surf.extend_from_slice(&lwo_sub(b"DIFF", &diff));
+        surf.extend_from_slice(&lwo_sub(b"BLOK", &blok));
+        let mut layr = vec![0u8; 16];
+        layr.extend_from_slice(&lwo_s0("Quad"));
+        let mut body = b"LWO2".to_vec();
+        body.extend_from_slice(&lwo_chunk(b"TAGS", &lwo_s0("Paint")));
+        body.extend_from_slice(&lwo_chunk(b"CLIP", &clip_body));
+        body.extend_from_slice(&lwo_chunk(b"LAYR", &layr));
+        body.extend_from_slice(&lwo_chunk(b"PNTS", &pnts));
+        body.extend_from_slice(&lwo_chunk(b"POLS", &pols));
+        body.extend_from_slice(&lwo_chunk(b"PTAG", &ptag));
+        body.extend_from_slice(&lwo_chunk(b"VMAP", &vmap));
+        body.extend_from_slice(&lwo_chunk(b"SURF", &surf));
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"FORM");
+        bytes.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&body);
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Lwo, &bytes, &resources, false, None).expect("lwo imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 4);
+        assert_eq!(imported.report.faces, 2);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("lwo doc json");
+        let (min, max) = vertex_bounds(&doc, "Quad");
+        assert!(min.iter().zip([-10.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 20.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Lwo, &bytes, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Lwo, b"FORM\0\0\0\x04LWOB").is_err());
+    }
+
+    #[test]
+    fn md2_reads_quantized_first_frame_skin_and_st_coordinates() {
+        let mut bytes = vec![0u8; 68];
+        bytes[0..4].copy_from_slice(b"IDP2");
+        let put_i32 = |bytes: &mut Vec<u8>, offset: usize, value: i32| bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        for (offset, value) in [
+            (4, 8), (8, 16), (12, 16), (16, 52), (20, 1), (24, 3), (28, 3), (32, 1),
+            (36, 0), (40, 1), (44, 68), (48, 132), (52, 144), (56, 156), (60, 0), (64, 208),
+        ] {
+            put_i32(&mut bytes, offset, value);
+        }
+        let mut skin = vec![0u8; 64];
+        skin[..7].copy_from_slice(b"tex.png");
+        bytes.extend_from_slice(&skin);
+        for (s, t) in [(0u16, 0u16), (16, 0), (0, 16)] {
+            bytes.extend_from_slice(&s.to_le_bytes());
+            bytes.extend_from_slice(&t.to_le_bytes());
+        }
+        for value in [0u16, 2, 1, 0, 1, 2] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut frame = vec![0u8; 52];
+        for (index, value) in [1.0f32, 1.0, 1.0, 0.0, 0.0, 0.0].iter().enumerate() {
+            frame[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        frame[24..29].copy_from_slice(b"frame");
+        frame[40..52].copy_from_slice(&[0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 10, 0]);
+        bytes.extend_from_slice(&frame);
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Md2, &bytes, &resources, false, None).expect("md2 imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("md2 doc json");
+        let (min, max) = vertex_bounds(&doc, "md2_model");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Md2, &bytes, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Md2, b"IDP3").is_err());
     }
 }
