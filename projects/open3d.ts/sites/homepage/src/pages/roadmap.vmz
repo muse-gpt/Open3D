@@ -5,8 +5,8 @@
                 <p class="kicker">Roadmap</p>
                 <h1>What is finished, what is next, and what stays out.</h1>
                 <p class="lead">
-                    Open3D is in development and has no public release. This page records
-                    capability status against the public source tree; it is not a
+                    Open3D is in development with an early 0.0.1 npm release. This page
+                    records capability status against the public source tree; it is not a
                     date-based release promise.
                 </p>
             </div>
@@ -55,9 +55,15 @@
                                 Mesh, motion and pose import; OBJ and GLB export.
                             </li>
                             <li>
-                                Node-API addon for win32-x64, the WebAssembly runtime
-                                package, Rust acceptance tests and TypeScript CI on Ubuntu
-                                and Windows.
+                                Node-API addons for Windows x64, macOS x64 and arm64, Linux
+                                x64 and arm64, the WebAssembly runtime package, Rust
+                                acceptance tests and TypeScript CI on Ubuntu and Windows.
+                            </li>
+                            <li>
+                                <b>npm release.</b>{{ ' ' }}<code>@wae/open-3d</code>{{ ' ' }}0.0.1,
+                                five native platform packages and
+                                <code>@wae/open-3d-unknown-wasm32</code>{{ ' ' }}are published with
+                                npm Trusted Publishing and provenance.
                             </li>
                         </ul>
                     </article>
@@ -70,21 +76,14 @@
                         <h3>Prepared or declared</h3>
                         <ul>
                             <li>
-                                <b>npm publication.</b>{{ ' ' }}The publishing workflow
-                                <code>publish-npm.yml</code>, the package manifest
-                                <code>nifty.config.ts</code>{{ ' ' }}and three packages at version
-                                <code>0.0.0</code>{{ ' ' }}are in the repository; the registry holds only
-                                placeholder stubs, with no release version published yet.
-                            </li>
-                            <li>
                                 <b>USDZ export.</b>{{ ' ' }}The only format named as planned by
                                 <code>contract().formats.planned</code>; no encoder exists
                                 in the repository.
                             </li>
                             <li>
-                                <b>Release artifacts.</b>{{ ' ' }}Tags, changelogs and binaries
-                                follow the first npm publication; the Releases page is
-                                empty today.
+                                <b>GitHub Releases.</b>{{ ' ' }}Release tags trigger the trusted
+                                npm workflow; the Releases page and changelogs are not
+                                published yet.
                             </li>
                         </ul>
                     </article>
@@ -305,8 +304,13 @@ export default class RoadmapPage {
             },
             {
                 gate: "npm registry publication",
-                state: "not published",
-                evidence: "publish-npm.yml, nifty.config.ts and version 0.0.0 are in the repository; the registry holds placeholder stubs only, not a release.",
+                state: "available",
+                evidence: "@wae/open-3d 0.0.1, five native platform packages and @wae/open-3d-unknown-wasm32 are published through npm Trusted Publishing.",
+            },
+            {
+                gate: "Cross-platform native builds",
+                state: "available",
+                evidence: "publish-npm.yml builds win32-x64, darwin-x64, darwin-arm64, linux-x64 and linux-arm64, with the arm64 macOS addon cross-compiled on the Intel runner.",
             },
             {
                 gate: "USDZ export",
