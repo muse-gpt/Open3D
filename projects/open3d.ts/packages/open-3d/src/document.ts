@@ -1838,7 +1838,7 @@ export interface GlbExportResult {
 }
 
 /** Static exchange formats written by `exportStatic`. */
-export type StaticExportFormat = 'stl' | 'ply' | 'off' | 'obj' | 'dae' | 'gltf' | 'usda' | 'usdz';
+export type StaticExportFormat = 'stl' | 'ply' | 'off' | 'obj' | 'dae' | 'gltf' | '3mf' | 'usda' | 'usdz';
 
 /** One explicit bake, drop or omission of a static export. */
 export interface StaticExportLoss {
@@ -2199,8 +2199,9 @@ export class ModelDocument {
      * carry geometry and base colour only; OBJ returns an MTL library and
      * textures as sidecar resources, COLLADA carries objects, materials, UVs,
      * normals and textures in one XML file, glTF JSON returns an external
-     * `scene.bin` plus textures, and USDA/USDZ carry materials, UVs and diffuse
-     * textures (USDZ stores everything in one ZIP package).
+     * `scene.bin` plus textures, 3MF stores objects, per-face colours, diffuse
+     * textures and UVs in one OPC ZIP package, and USDA/USDZ carry materials,
+     * UVs and diffuse textures (USDZ stores everything in one ZIP package).
      */
     exportStatic(format: StaticExportFormat): Uint8Array {
         return this.exportStaticReport(format).data;

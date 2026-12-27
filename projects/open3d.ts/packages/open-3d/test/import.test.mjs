@@ -2104,6 +2104,19 @@ test('static exports roundtrip through public import and report losses', async (
         min: [30, 10, 5], max: [50, 30, 5],
     });
 
+    const threemf = textured.current().exportStaticReport('3mf');
+    assert.equal(threemf.format, '3mf');
+    assert.equal(Buffer.from(threemf.data).toString('hex').slice(0, 8), '504b0304');
+    assert.deepEqual(Object.keys(threemf.resources), [], '3MF embeds textures in its package');
+    const fromThreeMf = await importAsset({ format: '3mf', source: threemf.data, strict: true });
+    assert.equal(fromThreeMf.report.textures, 1);
+    assert.equal(fromThreeMf.report.uvCorners, 6);
+    assert.equal(fromThreeMf.report.faces, 2);
+    assert.equal(fromThreeMf.report.warnings.length, 0);
+    assert.deepEqual(Project.open(fromThreeMf.project.current().text).current().summary().worldBounds, {
+        min: [30, 10, 5], max: [50, 30, 5],
+    });
+
     const usda = textured.current().exportStaticReport('usda');
     assert.ok(Buffer.from(usda.data).toString('utf8').startsWith('#usda 1.0'));
     assert.ok(Object.keys(usda.resources).some((path) => path.endsWith('.png')), 'USDA returns sidecar textures');

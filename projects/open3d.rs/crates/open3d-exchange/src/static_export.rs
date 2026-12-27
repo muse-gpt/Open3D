@@ -32,6 +32,8 @@ pub enum StaticExportFormat {
     Dae,
     /// glTF 2.0 JSON scene with external binary buffer and diffuse textures.
     Gltf,
+    /// 3D Manufacturing Format OPC package with colours, textures and UVs.
+    ThreeMf,
     /// ASCII Universal Scene Description layer plus sidecar resources.
     Usda,
     /// Universal Scene Description ZIP package with the layer and textures.
@@ -48,10 +50,11 @@ impl StaticExportFormat {
             "obj" => Ok(Self::Obj),
             "dae" => Ok(Self::Dae),
             "gltf" => Ok(Self::Gltf),
+            "3mf" => Ok(Self::ThreeMf),
             "usda" => Ok(Self::Usda),
             "usdz" => Ok(Self::Usdz),
             other => Err(Error::invalid_input(format!(
-                "static export format `{other}` is not `stl`, `ply`, `off`, `obj`, `dae`, `gltf`, `usda` or `usdz`"
+                "static export format `{other}` is not `stl`, `ply`, `off`, `obj`, `dae`, `gltf`, `3mf`, `usda` or `usdz`"
             ))),
         }
     }
@@ -65,6 +68,7 @@ impl StaticExportFormat {
             Self::Obj => "obj",
             Self::Dae => "dae",
             Self::Gltf => "gltf",
+            Self::ThreeMf => "3mf",
             Self::Usda => "usda",
             Self::Usdz => "usdz",
         }
@@ -489,6 +493,79 @@ fn gather_losses(
                     "polygons-triangulated",
                     "geometry",
                     format!("{} polygon(s) with more than three corners fan-triangulated for glTF primitives", scene.triangulated_polygons),
+                );
+            }
+            if unused > 0 {
+                push(
+                    "unused-materials-omitted",
+                    "materials",
+                    format!("{unused} material slot(s) not referenced by any visible face were omitted"),
+                );
+            }
+        }
+        StaticExportFormat::ThreeMf => {
+            let mut texture_omitted = any_non_diffuse_texture;
+            let mut uvs_omitted = false;
+            let mut tint_reduced = false;
+            for material_index in &scene.used_materials {
+                let slot = &materials[*material_index as usize];
+                let parts: Vec<&ScenePart> = scene.parts.iter().filter(|part| part.material == *material_index).collect();
+                let has_any_uv = parts
+                    .iter()
+                    .any(|part| part.polygons.iter().any(|polygon| polygon.uvs.iter().any(Option::is_some)));
+                let all_uvs = parts
+                    .iter()
+                    .all(|part| part.polygons.iter().all(|polygon| polygon.uvs.iter().all(Option::is_some)));
+                let textured = slot.texture.is_some() && all_uvs;
+                if slot.texture.is_some() && !all_uvs {
+                    texture_omitted = true;
+                }
+                if textured {
+                    let base = slot.linear_base_color();
+                    if base[0] < 0.999 || base[1] < 0.999 || base[2] < 0.999 || base[3] < 1.0 {
+                        tint_reduced = true;
+                    }
+                } else if has_any_uv {
+                    uvs_omitted = true;
+                }
+            }
+            if any_obj_dae_reduced || tint_reduced {
+                push(
+                    "material-shading-reduced",
+                    "materials",
+                    "3MF carries base sRGB colour, alpha, diffuse textures and UVs only; PBR factors, normal and metallic-roughness maps, emission, toon layers and base-colour tints over textures are omitted"
+                        .to_owned(),
+                );
+            }
+            if texture_omitted {
+                push(
+                    "textures-omitted",
+                    "textures",
+                    "only referenced base-colour textures with complete corner UVs are embedded; normal, metallic-roughness, emission and toon textures are omitted"
+                        .to_owned(),
+                );
+            }
+            if any_uv_transform {
+                push("uv-transform-baked", "uvs", "material UV scale and offset were baked into exported texture coordinates".to_owned());
+            }
+            if any_alpha_mode || any_base_alpha {
+                push(
+                    "alpha-mode-simplified",
+                    "materials",
+                    "alpha mode and cutoff are omitted; opacity is written as 3MF displaycolor alpha".to_owned(),
+                );
+            }
+            if uvs_omitted {
+                push("uvs-omitted", "uvs", "UVs on materials without an exported diffuse texture are omitted by 3MF".to_owned());
+            }
+            if scene.has_normals {
+                push("normals-omitted", "normals", "3MF has no authored normal channel; face normals are recomputed on import".to_owned());
+            }
+            if scene.triangulated_polygons > 0 {
+                push(
+                    "polygons-triangulated",
+                    "geometry",
+                    format!("{} polygon(s) with more than three corners fan-triangulated for 3MF triangles", scene.triangulated_polygons),
                 );
             }
             if unused > 0 {
@@ -1419,6 +1496,259 @@ fn write_gltf(scene: &ExportScene, document: &MeshDocument) -> Result<(Vec<u8>, 
     Ok((bytes, resources))
 }
 
+// ---------- 3MF ----------
+
+fn xml_escape_attr(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for character in raw.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            control if control.is_control() => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+struct ThreeMfTexture {
+    texture_id: String,
+    group_id: String,
+    coords_map: BTreeMap<[u32; 2], usize>,
+    coords: Vec<[f32; 2]>,
+}
+
+fn write_threemf(scene: &ExportScene, document: &MeshDocument) -> Result<Vec<u8>, Error> {
+    use std::fmt::Write as _;
+    let materials = document.materials();
+    let mut texture_slots: BTreeMap<u16, bool> = BTreeMap::new();
+    for material_index in &scene.used_materials {
+        let slot = &materials[*material_index as usize];
+        let all_uvs = scene
+            .parts
+            .iter()
+            .filter(|part| part.material == *material_index)
+            .all(|part| part.polygons.iter().all(|polygon| polygon.uvs.iter().all(Option::is_some)));
+        texture_slots.insert(*material_index, slot.texture.is_some() && all_uvs);
+    }
+
+    let mut next_id = 1u32;
+    let mut allocate_id = || {
+        let id = next_id;
+        next_id += 1;
+        id.to_string()
+    };
+    let color_slots: Vec<u16> = scene
+        .used_materials
+        .iter()
+        .copied()
+        .filter(|material_index| !texture_slots.get(material_index).copied().unwrap_or(false))
+        .collect();
+    let basematerials_id = if color_slots.is_empty() { None } else { Some(allocate_id()) };
+    let color_indices: BTreeMap<u16, usize> = color_slots.iter().enumerate().map(|(index, slot)| (*slot, index)).collect();
+
+    let mut texture_groups: BTreeMap<u16, ThreeMfTexture> = BTreeMap::new();
+    let mut texture_members: BTreeMap<u16, String> = BTreeMap::new();
+    let mut package_resources: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut used_files = BTreeSet::new();
+    for material_index in &scene.used_materials {
+        if !texture_slots.get(material_index).copied().unwrap_or(false) {
+            continue;
+        }
+        let slot = &materials[*material_index as usize];
+        let texture_index = slot
+            .texture
+            .ok_or_else(|| Error::invalid_input(format!("3mf: material `{}` lost its texture binding", slot.name)))?;
+        let texture = document
+            .textures()
+            .get(texture_index as usize)
+            .ok_or_else(|| Error::invalid_input(format!("3mf: material `{}` references missing texture {texture_index}", slot.name)))?;
+        let file = sanitize_file_name(&texture.name, &mut used_files);
+        let member = format!("3D/Textures/{file}");
+        package_resources.insert(member.clone(), texture.bytes.clone());
+        let texture_id = allocate_id();
+        let group_id = allocate_id();
+        let mut coords_map = BTreeMap::new();
+        let mut coords = Vec::new();
+        for part in scene.parts.iter().filter(|part| part.material == *material_index) {
+            for polygon in &part.polygons {
+                for uv in &polygon.uvs {
+                    let uv = uv.ok_or_else(|| Error::invalid_input("3mf: texture corner is missing its UV coordinate"))?;
+                    let key = [uv[0].to_bits(), (1.0f32 - uv[1]).to_bits()];
+                    if !coords_map.contains_key(&key) {
+                        coords_map.insert(key, coords.len());
+                        coords.push([uv[0], 1.0f32 - uv[1]]);
+                    }
+                }
+            }
+        }
+        texture_groups.insert(*material_index, ThreeMfTexture { texture_id, group_id, coords_map, coords });
+        texture_members.insert(*material_index, member);
+    }
+
+    let mut object_groups: Vec<(String, Vec<&ScenePart>)> = Vec::new();
+    for part in &scene.parts {
+        if let Some((_, parts)) = object_groups.iter_mut().find(|(name, _)| *name == part.object_name) {
+            parts.push(part);
+        } else {
+            object_groups.push((part.object_name.clone(), vec![part]));
+        }
+    }
+    let object_id_start = next_id;
+
+    let mut model = String::new();
+    writeln!(model, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>").ok();
+    writeln!(
+        model,
+        "<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\" xmlns:m=\"http://schemas.microsoft.com/3dmanufacturing/material/2015/02\">"
+    )
+    .ok();
+    writeln!(model, "  <metadata name=\"Title\">Open3D</metadata>").ok();
+    writeln!(model, "  <resources>").ok();
+    if let Some(group_id) = &basematerials_id {
+        writeln!(model, "    <basematerials id=\"{group_id}\">").ok();
+        for material_index in &color_slots {
+            let slot = &materials[*material_index as usize];
+            let color = material_srgb(slot);
+            writeln!(
+                model,
+                "      <base name=\"{}\" displaycolor=\"#{:02X}{:02X}{:02X}{:02X}\"/>",
+                xml_escape_attr(&slot.name),
+                color[0],
+                color[1],
+                color[2],
+                color[3]
+            )
+            .ok();
+        }
+        writeln!(model, "    </basematerials>").ok();
+    }
+    for material_index in &scene.used_materials {
+        let Some(texture) = texture_groups.get(material_index) else { continue };
+        let member = texture_members.get(material_index).map(String::as_str).unwrap_or("");
+        writeln!(model, "    <m:texture2d id=\"{}\" path=\"/{member}\"/>", texture.texture_id).ok();
+        writeln!(model, "    <m:texture2dgroup id=\"{}\" texid=\"{}\">", texture.group_id, texture.texture_id).ok();
+        for uv in &texture.coords {
+            writeln!(model, "      <m:tex2coord u=\"{}\" v=\"{}\"/>", usd_float(uv[0]), usd_float(uv[1])).ok();
+        }
+        writeln!(model, "    </m:texture2dgroup>").ok();
+    }
+    for (object_index, (object_name, parts)) in object_groups.iter().enumerate() {
+        let object_id = object_id_start as usize + object_index;
+        writeln!(
+            model,
+            "    <object id=\"{object_id}\" name=\"{}\" type=\"model\">",
+            xml_escape_attr(object_name)
+        )
+        .ok();
+        writeln!(model, "      <mesh>").ok();
+        writeln!(model, "        <vertices>").ok();
+        for part in parts {
+            for position in &part.positions {
+                writeln!(
+                    model,
+                    "          <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>",
+                    usd_float(position[0]),
+                    usd_float(position[1]),
+                    usd_float(position[2])
+                )
+                .ok();
+            }
+        }
+        writeln!(model, "        </vertices>").ok();
+        writeln!(model, "        <triangles>").ok();
+        let mut vertex_base = 0usize;
+        for part in parts {
+            let texture = if texture_slots.get(&part.material).copied().unwrap_or(false) {
+                texture_groups.get(&part.material)
+            } else {
+                None
+            };
+            for polygon in &part.polygons {
+                if polygon.indices.len() < 3 {
+                    continue;
+                }
+                for tip in 1..polygon.indices.len() - 1 {
+                    let corners = [0usize, tip, tip + 1];
+                    let v1 = vertex_base + polygon.indices[corners[0]] as usize;
+                    let v2 = vertex_base + polygon.indices[corners[1]] as usize;
+                    let v3 = vertex_base + polygon.indices[corners[2]] as usize;
+                    if let Some(texture) = texture {
+                        let mut property = [0usize; 3];
+                        for (position, corner) in corners.iter().enumerate() {
+                            let uv = polygon.uvs[*corner]
+                                .ok_or_else(|| Error::invalid_input("3mf: textured triangle corner is missing its UV coordinate"))?;
+                            let key = [uv[0].to_bits(), (1.0f32 - uv[1]).to_bits()];
+                            property[position] = *texture
+                                .coords_map
+                                .get(&key)
+                                .ok_or_else(|| Error::invalid_input("3mf: textured triangle corner is missing its UV coordinate"))?;
+                        }
+                        writeln!(
+                            model,
+                            "          <triangle v1=\"{v1}\" v2=\"{v2}\" v3=\"{v3}\" pid=\"{}\" p1=\"{}\" p2=\"{}\" p3=\"{}\"/>",
+                            texture.group_id, property[0], property[1], property[2]
+                        )
+                        .ok();
+                    } else {
+                        let group_id = basematerials_id
+                            .as_ref()
+                            .ok_or_else(|| Error::invalid_input("3mf: untextured triangle has no basematerials group"))?;
+                        let property = *color_indices
+                            .get(&part.material)
+                            .ok_or_else(|| Error::invalid_input("3mf: triangle material has no basematerials entry"))?;
+                        writeln!(
+                            model,
+                            "          <triangle v1=\"{v1}\" v2=\"{v2}\" v3=\"{v3}\" pid=\"{group_id}\" p1=\"{property}\" p2=\"{property}\" p3=\"{property}\"/>"
+                        )
+                        .ok();
+                    }
+                }
+            }
+            vertex_base += part.positions.len();
+        }
+        writeln!(model, "        </triangles>").ok();
+        writeln!(model, "      </mesh>").ok();
+        writeln!(model, "    </object>").ok();
+    }
+    writeln!(model, "  </resources>").ok();
+    writeln!(model, "  <build>").ok();
+    for object_index in 0..object_groups.len() {
+        let object_id = object_id_start as usize + object_index;
+        writeln!(model, "    <item objectid=\"{object_id}\"/>").ok();
+    }
+    writeln!(model, "  </build>").ok();
+    writeln!(model, "</model>").ok();
+
+    let content_types = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n",
+        "  <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n",
+        "  <Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/>\n",
+        "  <Default Extension=\"png\" ContentType=\"image/png\"/>\n",
+        "  <Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>\n",
+        "  <Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/>\n",
+        "</Types>\n"
+    );
+    let relationships = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n",
+        "  <Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/>\n",
+        "</Relationships>\n"
+    );
+    let mut writer = data_binary_zip::ZipWriter::new();
+    writer.push(data_binary_zip::ZipEntry::stored("[Content_Types].xml", content_types.as_bytes().to_vec()));
+    writer.push(data_binary_zip::ZipEntry::stored("_rels/.rels", relationships.as_bytes().to_vec()));
+    writer.push(data_binary_zip::ZipEntry::stored("3D/3dmodel.model", model.into_bytes()));
+    for (path, data) in package_resources {
+        writer.push(data_binary_zip::ZipEntry::stored(path, data));
+    }
+    writer.into_bytes().map_err(|error| Error::invalid_input(format!("3mf: {error}")))
+}
+
 // ---------- USDA / USDZ ----------
 
 fn usd_float(value: f32) -> String {
@@ -1655,6 +1985,7 @@ pub fn export_static_document(document: &MeshDocument, format: StaticExportForma
         StaticExportFormat::Obj => write_obj(&scene, document)?,
         StaticExportFormat::Dae => write_dae(&scene, document)?,
         StaticExportFormat::Gltf => write_gltf(&scene, document)?,
+        StaticExportFormat::ThreeMf => (write_threemf(&scene, document)?, BTreeMap::new()),
         StaticExportFormat::Usda => write_usda(&scene, document)?,
         StaticExportFormat::Usdz => {
             let (usda, resources) = write_usda(&scene, document)?;

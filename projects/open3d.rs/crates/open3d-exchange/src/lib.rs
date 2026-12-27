@@ -5320,6 +5320,71 @@ def Xform "World"
     }
 
     #[test]
+    fn threemf_export_roundtrips_colours_textures_and_uvs() {
+        use media_mesh::{Mesh, MeshDocument};
+        let mut document = MeshDocument::new();
+        let texture = document.add_texture("panel", "image/png", pmx_png_stub()).expect("texture");
+        let paint = document.add_material("paint", "#ffffff").expect("material");
+        document.assign_texture(paint, Some(texture)).expect("bind texture");
+        let solid = document.add_material("solid", "#cc3344").expect("solid material");
+        let mut mesh = Mesh::new();
+        let textured: Vec<_> = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 20.0, 0.0], [0.0, 20.0, 0.0]]
+            .iter()
+            .map(|point| mesh.add_vertex(*point))
+            .collect();
+        let face = mesh.add_face(&textured).expect("textured face");
+        for (corner, uv) in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].into_iter().enumerate() {
+            mesh.set_corner_uv(face, corner, uv).expect("uv");
+            mesh.set_corner_normal(face, corner, [0.0, 0.0, 1.0]).expect("normal");
+        }
+        mesh.set_material(face, paint).expect("face material");
+        let plain: Vec<_> = [[40.0, 0.0, 0.0], [60.0, 0.0, 0.0], [60.0, 20.0, 0.0], [40.0, 20.0, 0.0]]
+            .iter()
+            .map(|point| mesh.add_vertex(*point))
+            .collect();
+        let second = mesh.add_face(&plain).expect("solid face");
+        mesh.set_material(second, solid).expect("solid material");
+        let definition = document.add_definition("panel", mesh).expect("definition");
+        document
+            .add_object("panel-a", definition, geometry::Affine3::translate([30.0, 10.0, 5.0]))
+            .expect("placement");
+        let expected_min = [30.0, 10.0, 5.0];
+        let expected_max = [90.0, 30.0, 5.0];
+
+        let package = export_static_document(&document, StaticExportFormat::ThreeMf).expect("3mf export");
+        assert_eq!(package.format.name(), "3mf");
+        assert!(package.resources.is_empty(), "3MF resources are stored inside the package");
+        assert!(package.bytes.starts_with(b"PK\x03\x04"));
+        let codes: Vec<&str> = package.losses.iter().map(|loss| loss.code.as_str()).collect();
+        assert!(!codes.contains(&"material-shading-reduced"), "{codes:?}");
+        assert!(codes.contains(&"normals-omitted"), "{codes:?}");
+        assert!(codes.contains(&"polygons-triangulated"), "{codes:?}");
+        assert!(codes.contains(&"unused-materials-omitted"), "{codes:?}");
+        let imported = import_asset_with_strictness(AssetFormat::ThreeMf, &package.bytes, &BTreeMap::new(), true, None)
+            .expect("3mf roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("3mf json");
+        let (min, max) = vertex_bounds(&doc, &first_definition_name(&doc));
+        assert_bounds_close(&min, &max, expected_min, expected_max);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.faces, 4, "3MF triangle meshes triangulate the two quads");
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert_eq!(imported.report.materials, 4, "default, fallback, base colour and texture materials");
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let slots = doc["materials"].as_array().expect("3mf materials");
+        let textured_slot = slots.iter().find(|slot| slot["texture"] == 0).expect("textured material");
+        assert_eq!(textured_slot["doubleSided"], true);
+        let colour_slot = slots
+            .iter()
+            .find(|slot| slot["name"].as_str().is_some_and(|name| name.starts_with("3mf_rgba_")))
+            .expect("colour material");
+        let factor = colour_slot["baseColorFactor"].as_array().expect("3mf colour factor");
+        for (actual, expected) in factor.iter().zip([0.6038274f64, 0.033104762, 0.057805434, 1.0]) {
+            assert!((actual.as_f64().expect("number") - expected).abs() < 1e-4, "{factor:?}");
+        }
+    }
+
+    #[test]
     fn static_export_rejects_empty_scenes_and_unknown_formats() {
         let empty = new_document().expect("new");
         let error = export_static_typed(&empty, StaticExportFormat::Usda).expect_err("empty scene is refused");
@@ -5330,5 +5395,6 @@ def Xform "World"
         assert_eq!(StaticExportFormat::parse("obj").expect("obj").name(), "obj");
         assert_eq!(StaticExportFormat::parse("dae").expect("dae").name(), "dae");
         assert_eq!(StaticExportFormat::parse("gltf").expect("gltf").name(), "gltf");
+        assert_eq!(StaticExportFormat::parse("3mf").expect("3mf").name(), "3mf");
     }
 }
