@@ -2089,6 +2089,21 @@ test('static exports roundtrip through public import and report losses', async (
         min: [30, 10, 5], max: [50, 30, 5],
     });
 
+    const gltf = textured.current().exportStaticReport('gltf');
+    const gltfJson = JSON.parse(Buffer.from(gltf.data).toString('utf8'));
+    assert.equal(gltfJson.asset.version, '2.0');
+    assert.equal(gltfJson.buffers[0].uri, 'scene.bin');
+    assert.ok(gltfJson.buffers[0].byteLength > 0);
+    assert.ok(Object.keys(gltf.resources).includes('scene.bin'), 'glTF returns an external buffer');
+    assert.ok(Object.keys(gltf.resources).some((path) => path.endsWith('.png')), 'glTF returns sidecar textures');
+    const fromGltf = await importAsset({ format: 'gltf', source: gltf.data, resources: gltf.resources, strict: true });
+    assert.equal(fromGltf.report.textures, 1);
+    assert.equal(fromGltf.report.uvCorners, 6);
+    assert.equal(fromGltf.report.faces, 2);
+    assert.deepEqual(Project.open(fromGltf.project.current().text).current().summary().worldBounds, {
+        min: [30, 10, 5], max: [50, 30, 5],
+    });
+
     const usda = textured.current().exportStaticReport('usda');
     assert.ok(Buffer.from(usda.data).toString('utf8').startsWith('#usda 1.0'));
     assert.ok(Object.keys(usda.resources).some((path) => path.endsWith('.png')), 'USDA returns sidecar textures');

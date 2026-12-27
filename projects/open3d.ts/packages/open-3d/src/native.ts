@@ -908,7 +908,7 @@ export interface NativeBinding {
         losses: Array<{ code: string; disposition: string; target: string; detail: string }>;
     };
     /** Writes the visible scene as one static exchange format with resources and losses. */
-    docExportStatic(document: string, format: 'stl' | 'ply' | 'off' | 'obj' | 'dae' | 'usda' | 'usdz'): {
+    docExportStatic(document: string, format: 'stl' | 'ply' | 'off' | 'obj' | 'dae' | 'gltf' | 'usda' | 'usdz'): {
         format: string;
         bytes: number;
         data: Uint8Array;

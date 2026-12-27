@@ -1,12 +1,12 @@
-//! Native static 3D export writers: STL, PLY, OFF, OBJ, COLLADA, USDA and
-//! USDZ.
+//! Native static 3D export writers: STL, PLY, OFF, OBJ, COLLADA, glTF JSON,
+//! USDA and USDZ.
 //!
 //! Every writer exports the resolved scene of visible placements with object
-//! transforms baked into world millimetres. STL, PLY and OFF carry geometry
-//! (and per-face base colours for PLY/OFF); OBJ/MTL and COLLADA carry objects,
-//! materials, UVs, normals and diffuse texture resources; USDA/USDZ keep
-//! materials, UVs and the diffuse texture set as external resources or stored
-//! ZIP members.
+//! transforms baked into world millimetres (glTF uses world metres). STL, PLY
+//! and OFF carry geometry (and per-face base colours for PLY/OFF); OBJ/MTL,
+//! COLLADA and glTF JSON carry objects, materials, UVs, normals and diffuse
+//! texture resources; USDA/USDZ keep materials, UVs and the diffuse texture set
+//! as external resources or stored ZIP members.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -15,6 +15,7 @@ use geometry::Mat3;
 use media_mesh::{EmissionMode, Face, MaterialAlphaMode, MeshDocument};
 use media_types::Error;
 use open3d_document::decode_document;
+use serde_json::{Map, Value};
 
 /// Static exchange formats this writer produces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +30,8 @@ pub enum StaticExportFormat {
     Obj,
     /// COLLADA 1.4.1 XML scene with materials, UVs, normals and textures.
     Dae,
+    /// glTF 2.0 JSON scene with external binary buffer and diffuse textures.
+    Gltf,
     /// ASCII Universal Scene Description layer plus sidecar resources.
     Usda,
     /// Universal Scene Description ZIP package with the layer and textures.
@@ -44,10 +47,11 @@ impl StaticExportFormat {
             "off" => Ok(Self::Off),
             "obj" => Ok(Self::Obj),
             "dae" => Ok(Self::Dae),
+            "gltf" => Ok(Self::Gltf),
             "usda" => Ok(Self::Usda),
             "usdz" => Ok(Self::Usdz),
             other => Err(Error::invalid_input(format!(
-                "static export format `{other}` is not `stl`, `ply`, `off`, `obj`, `dae`, `usda` or `usdz`"
+                "static export format `{other}` is not `stl`, `ply`, `off`, `obj`, `dae`, `gltf`, `usda` or `usdz`"
             ))),
         }
     }
@@ -60,6 +64,7 @@ impl StaticExportFormat {
             Self::Off => "off",
             Self::Obj => "obj",
             Self::Dae => "dae",
+            Self::Gltf => "gltf",
             Self::Usda => "usda",
             Self::Usdz => "usdz",
         }
@@ -329,6 +334,37 @@ fn gather_losses(
             || slot.toon_layers.is_some()
             || slot.mtoon.is_some()
     });
+    let any_gltf_reduced = materials.iter().any(|slot| {
+        slot.normal_texture.is_some()
+            || slot.metallic_roughness_texture.is_some()
+            || slot.normal_scale.is_some()
+            || slot.emission.is_some_and(|emission| {
+                emission.texture.is_some()
+                    || emission.mask.is_some()
+                    || !matches!(emission.mode, EmissionMode::Add | EmissionMode::GltfAdd)
+                    || emission.color.iter().any(|channel| channel * emission.strength > 1.0)
+            })
+            || slot.toon_layers.is_some()
+            || slot.mtoon.is_some()
+    });
+    let any_partial_normals = scene.parts.iter().any(|part| {
+        let total: usize = part.polygons.iter().map(|polygon| polygon.indices.len()).sum();
+        let present: usize = part
+            .polygons
+            .iter()
+            .map(|polygon| polygon.normals.iter().filter(|normal| normal.is_some()).count())
+            .sum();
+        present > 0 && present < total
+    });
+    let any_partial_uvs = scene.parts.iter().any(|part| {
+        let total: usize = part.polygons.iter().map(|polygon| polygon.indices.len()).sum();
+        let present: usize = part
+            .polygons
+            .iter()
+            .map(|polygon| polygon.uvs.iter().filter(|uv| uv.is_some()).count())
+            .sum();
+        present > 0 && present < total
+    });
     let any_usd_reduced = materials.iter().any(|slot| {
         slot.normal_texture.is_some()
             || slot.metallic_roughness_texture.is_some()
@@ -412,6 +448,47 @@ fn gather_losses(
                     } else {
                         "alpha mode and cutoff are omitted; opacity is written as COLLADA transparency".to_owned()
                     },
+                );
+            }
+            if unused > 0 {
+                push(
+                    "unused-materials-omitted",
+                    "materials",
+                    format!("{unused} material slot(s) not referenced by any visible face were omitted"),
+                );
+            }
+        }
+        StaticExportFormat::Gltf => {
+            if any_gltf_reduced {
+                push(
+                    "material-shading-reduced",
+                    "materials",
+                    "glTF PBR carries base colour, opacity, double-sidedness, alpha mode, scalar roughness, metallic and scalar emission only; normal, metallic-roughness, emissive and toon textures and toon layers are omitted"
+                        .to_owned(),
+                );
+            }
+            if any_non_diffuse_texture {
+                push(
+                    "textures-omitted",
+                    "textures",
+                    "normal, metallic-roughness, emission and toon textures are omitted; only base-colour diffuse maps are written"
+                        .to_owned(),
+                );
+            }
+            if any_uv_transform {
+                push("uv-transform-baked", "uvs", "material UV scale and offset were baked into exported texture coordinates".to_owned());
+            }
+            if any_partial_normals {
+                push("normals-omitted", "normals", "primitives mixing mapped and unmapped corner normals omit normals for that primitive".to_owned());
+            }
+            if any_partial_uvs {
+                push("uvs-omitted", "uvs", "primitives mixing mapped and unmapped corner UVs omit UVs for that primitive".to_owned());
+            }
+            if scene.triangulated_polygons > 0 {
+                push(
+                    "polygons-triangulated",
+                    "geometry",
+                    format!("{} polygon(s) with more than three corners fan-triangulated for glTF primitives", scene.triangulated_polygons),
                 );
             }
             if unused > 0 {
@@ -1070,6 +1147,278 @@ fn write_dae(scene: &ExportScene, document: &MeshDocument) -> Result<(Vec<u8>, B
     Ok((out.into_bytes(), resources))
 }
 
+// ---------- glTF 2.0 JSON ----------
+
+fn gltf_align4(bin: &mut Vec<u8>) {
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+}
+
+fn gltf_buffer_view(bin: &mut Vec<u8>, views: &mut Vec<Value>, bytes: &[u8], target: u32) -> usize {
+    gltf_align4(bin);
+    let offset = bin.len();
+    bin.extend_from_slice(bytes);
+    views.push(serde_json::json!({
+        "buffer": 0,
+        "byteOffset": offset,
+        "byteLength": bytes.len(),
+        "target": target
+    }));
+    views.len() - 1
+}
+
+fn gltf_f32_bytes(values: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(values.len() * 4);
+    for value in values {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn gltf_u32_bytes(values: &[u32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(values.len() * 4);
+    for value in values {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn write_gltf(scene: &ExportScene, document: &MeshDocument) -> Result<(Vec<u8>, BTreeMap<String, Vec<u8>>), Error> {
+    let mut resources = BTreeMap::new();
+    let mut images: Vec<Value> = Vec::new();
+    let mut textures_json: Vec<Value> = Vec::new();
+    let mut texture_index_map: BTreeMap<u16, usize> = BTreeMap::new();
+    let mut used_files = BTreeSet::new();
+    let mut material_index_map: BTreeMap<u16, usize> = BTreeMap::new();
+    let mut materials_json: Vec<Value> = Vec::new();
+    for material_index in &scene.used_materials {
+        let slot = &document.materials()[*material_index as usize];
+        let base = slot.linear_base_color();
+        let mut pbr = Map::new();
+        pbr.insert("baseColorFactor".to_owned(), serde_json::json!(base));
+        pbr.insert("metallicFactor".to_owned(), serde_json::json!(slot.metallic_factor.unwrap_or(1.0)));
+        pbr.insert("roughnessFactor".to_owned(), serde_json::json!(slot.roughness_factor.unwrap_or(1.0)));
+        if let Some(texture_index) = slot.texture {
+            let gltf_texture = if let Some(existing) = texture_index_map.get(&texture_index) {
+                *existing
+            } else {
+                let texture = document
+                    .textures()
+                    .get(texture_index as usize)
+                    .ok_or_else(|| Error::invalid_input(format!("gltf: material `{}` references missing texture {texture_index}", slot.name)))?;
+                let file = sanitize_file_name(&texture.name, &mut used_files);
+                let path = format!("textures/{file}");
+                resources.insert(path.clone(), texture.bytes.clone());
+                let image_index = images.len();
+                images.push(serde_json::json!({ "uri": path, "name": texture.name }));
+                let gltf_texture = textures_json.len();
+                textures_json.push(serde_json::json!({ "sampler": 0, "source": image_index }));
+                texture_index_map.insert(texture_index, gltf_texture);
+                gltf_texture
+            };
+            pbr.insert("baseColorTexture".to_owned(), serde_json::json!({ "index": gltf_texture }));
+        }
+        let mut material = Map::new();
+        material.insert("name".to_owned(), serde_json::json!(slot.name));
+        material.insert("pbrMetallicRoughness".to_owned(), Value::Object(pbr));
+        material.insert("doubleSided".to_owned(), serde_json::json!(slot.double_sided));
+        match slot.alpha_mode {
+            MaterialAlphaMode::Opaque => {}
+            MaterialAlphaMode::Mask => {
+                material.insert("alphaMode".to_owned(), serde_json::json!("MASK"));
+                material.insert("alphaCutoff".to_owned(), serde_json::json!(slot.alpha_cutoff.clamp(0.0, 1.0)));
+            }
+            MaterialAlphaMode::Blend => {
+                material.insert("alphaMode".to_owned(), serde_json::json!("BLEND"));
+            }
+        }
+        if let Some(emission) = slot.emission
+            && emission.texture.is_none()
+            && emission.mask.is_none()
+            && matches!(emission.mode, EmissionMode::Add | EmissionMode::GltfAdd)
+        {
+            let strength = emission.strength.max(0.0);
+            material.insert(
+                "emissiveFactor".to_owned(),
+                serde_json::json!([
+                    (emission.color[0] * strength).clamp(0.0, 1.0),
+                    (emission.color[1] * strength).clamp(0.0, 1.0),
+                    (emission.color[2] * strength).clamp(0.0, 1.0)
+                ]),
+            );
+        }
+        material_index_map.insert(*material_index, materials_json.len());
+        materials_json.push(Value::Object(material));
+    }
+
+    let mut groups: Vec<(String, Vec<&ScenePart>)> = Vec::new();
+    for part in &scene.parts {
+        if let Some((_, parts)) = groups.iter_mut().find(|(name, _)| *name == part.object_name) {
+            parts.push(part);
+        } else {
+            groups.push((part.object_name.clone(), vec![part]));
+        }
+    }
+
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views: Vec<Value> = Vec::new();
+    let mut accessors: Vec<Value> = Vec::new();
+    let mut meshes: Vec<Value> = Vec::new();
+    let mut nodes: Vec<Value> = Vec::new();
+    for (object_name, parts) in &groups {
+        let mut primitives: Vec<Value> = Vec::new();
+        for part in parts {
+            let all_have_normals = !part.polygons.is_empty()
+                && part
+                    .polygons
+                    .iter()
+                    .all(|polygon| polygon.normals.len() == polygon.indices.len() && polygon.normals.iter().all(Option::is_some));
+            let all_have_uvs = !part.polygons.is_empty()
+                && part
+                    .polygons
+                    .iter()
+                    .all(|polygon| polygon.uvs.len() == polygon.indices.len() && polygon.uvs.iter().all(Option::is_some));
+            let mut lookup: BTreeMap<(usize, Option<[u32; 3]>, Option<[u32; 2]>), u32> = BTreeMap::new();
+            let mut positions: Vec<f32> = Vec::new();
+            let mut normals: Vec<f32> = Vec::new();
+            let mut uvs: Vec<f32> = Vec::new();
+            let mut indices: Vec<u32> = Vec::new();
+            for polygon in &part.polygons {
+                let mut corners: Vec<u32> = Vec::with_capacity(polygon.indices.len());
+                for (corner, position_index) in polygon.indices.iter().enumerate() {
+                    let position_index = *position_index as usize;
+                    let point = *part
+                        .positions
+                        .get(position_index)
+                        .ok_or_else(|| Error::invalid_input("gltf: polygon references a missing vertex"))?;
+                    let normal = if all_have_normals {
+                        polygon.normals.get(corner).and_then(|normal| *normal)
+                    } else {
+                        None
+                    };
+                    let uv = if all_have_uvs {
+                        polygon.uvs.get(corner).and_then(|uv| *uv)
+                    } else {
+                        None
+                    };
+                    let normal_key = normal.map(|normal| [normal[0].to_bits(), normal[1].to_bits(), normal[2].to_bits()]);
+                    let uv_key = uv.map(|uv| [uv[0].to_bits(), uv[1].to_bits()]);
+                    let key = (position_index, normal_key, uv_key);
+                    let vertex = if let Some(existing) = lookup.get(&key) {
+                        *existing
+                    } else {
+                        let vertex = (positions.len() / 3) as u32;
+                        positions.extend_from_slice(&[point[0] / 1000.0, point[1] / 1000.0, point[2] / 1000.0]);
+                        if let Some(normal) = normal {
+                            normals.extend_from_slice(&normal);
+                        }
+                        if let Some(uv) = uv {
+                            uvs.extend_from_slice(&[uv[0], 1.0 - uv[1]]);
+                        }
+                        lookup.insert(key, vertex);
+                        vertex
+                    };
+                    corners.push(vertex);
+                }
+                for tip in 1..corners.len().saturating_sub(1) {
+                    indices.extend_from_slice(&[corners[0], corners[tip], corners[tip + 1]]);
+                }
+            }
+            let vertex_count = positions.len() / 3;
+            let mut min = [f32::INFINITY; 3];
+            let mut max = [f32::NEG_INFINITY; 3];
+            for chunk in positions.chunks_exact(3) {
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(chunk[axis]);
+                    max[axis] = max[axis].max(chunk[axis]);
+                }
+            }
+            let position_view = gltf_buffer_view(&mut bin, &mut views, &gltf_f32_bytes(&positions), 34962);
+            let position_accessor = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": position_view,
+                "componentType": 5126,
+                "count": vertex_count,
+                "type": "VEC3",
+                "min": min,
+                "max": max
+            }));
+            let mut attributes = Map::new();
+            attributes.insert("POSITION".to_owned(), serde_json::json!(position_accessor));
+            if all_have_normals {
+                let normal_view = gltf_buffer_view(&mut bin, &mut views, &gltf_f32_bytes(&normals), 34962);
+                let normal_accessor = accessors.len();
+                accessors.push(serde_json::json!({
+                    "bufferView": normal_view,
+                    "componentType": 5126,
+                    "count": vertex_count,
+                    "type": "VEC3"
+                }));
+                attributes.insert("NORMAL".to_owned(), serde_json::json!(normal_accessor));
+            }
+            if all_have_uvs {
+                let uv_view = gltf_buffer_view(&mut bin, &mut views, &gltf_f32_bytes(&uvs), 34962);
+                let uv_accessor = accessors.len();
+                accessors.push(serde_json::json!({
+                    "bufferView": uv_view,
+                    "componentType": 5126,
+                    "count": vertex_count,
+                    "type": "VEC2"
+                }));
+                attributes.insert("TEXCOORD_0".to_owned(), serde_json::json!(uv_accessor));
+            }
+            let index_view = gltf_buffer_view(&mut bin, &mut views, &gltf_u32_bytes(&indices), 34963);
+            let index_accessor = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": index_view,
+                "componentType": 5125,
+                "count": indices.len(),
+                "type": "SCALAR"
+            }));
+            let mut primitive = Map::new();
+            primitive.insert("attributes".to_owned(), Value::Object(attributes));
+            primitive.insert("indices".to_owned(), serde_json::json!(index_accessor));
+            if let Some(material) = material_index_map.get(&part.material) {
+                primitive.insert("material".to_owned(), serde_json::json!(material));
+            }
+            primitives.push(Value::Object(primitive));
+        }
+        let mesh_index = meshes.len();
+        meshes.push(serde_json::json!({ "name": object_name, "primitives": primitives }));
+        nodes.push(serde_json::json!({ "name": object_name, "mesh": mesh_index }));
+    }
+    gltf_align4(&mut bin);
+    let byte_length = bin.len();
+    resources.insert("scene.bin".to_owned(), bin);
+
+    let roots: Vec<usize> = (0..nodes.len()).collect();
+    let mut root = Map::new();
+    root.insert(
+        "asset".to_owned(),
+        serde_json::json!({ "version": "2.0", "generator": "Open3D native glTF exporter" }),
+    );
+    root.insert("scene".to_owned(), serde_json::json!(0));
+    root.insert("scenes".to_owned(), serde_json::json!([{ "nodes": roots }]));
+    root.insert("nodes".to_owned(), Value::Array(nodes));
+    root.insert("meshes".to_owned(), Value::Array(meshes));
+    root.insert("materials".to_owned(), Value::Array(materials_json));
+    root.insert("accessors".to_owned(), Value::Array(accessors));
+    root.insert("bufferViews".to_owned(), Value::Array(views));
+    root.insert("buffers".to_owned(), serde_json::json!([{ "uri": "scene.bin", "byteLength": byte_length }]));
+    if !images.is_empty() {
+        root.insert("images".to_owned(), Value::Array(images));
+        root.insert(
+            "samplers".to_owned(),
+            serde_json::json!([{ "magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497 }]),
+        );
+        root.insert("textures".to_owned(), Value::Array(textures_json));
+    }
+    let bytes = serde_json::to_vec_pretty(&Value::Object(root))
+        .map_err(|error| Error::invalid_input(format!("gltf: cannot serialize document: {error}")))?;
+    Ok((bytes, resources))
+}
+
 // ---------- USDA / USDZ ----------
 
 fn usd_float(value: f32) -> String {
@@ -1305,6 +1654,7 @@ pub fn export_static_document(document: &MeshDocument, format: StaticExportForma
         StaticExportFormat::Off => (write_off(&scene, document)?, BTreeMap::new()),
         StaticExportFormat::Obj => write_obj(&scene, document)?,
         StaticExportFormat::Dae => write_dae(&scene, document)?,
+        StaticExportFormat::Gltf => write_gltf(&scene, document)?,
         StaticExportFormat::Usda => write_usda(&scene, document)?,
         StaticExportFormat::Usdz => {
             let (usda, resources) = write_usda(&scene, document)?;

@@ -5273,6 +5273,50 @@ def Xform "World"
         }
         let roughness = paint["roughnessFactor"].as_f64().expect("dae roughness");
         assert!((roughness - 0.6).abs() < 1e-3, "{roughness}");
+
+        let gltf = export_static_document(&document, StaticExportFormat::Gltf).expect("gltf export");
+        let json: serde_json::Value = serde_json::from_slice(&gltf.bytes).expect("gltf json");
+        assert_eq!(json["asset"]["version"], "2.0");
+        assert_eq!(json["buffers"][0]["uri"], "scene.bin");
+        assert_eq!(json["nodes"][0]["name"], "panel-a");
+        assert_eq!(json["materials"][0]["name"], "paint");
+        assert_eq!(json["materials"][0]["alphaMode"], "BLEND");
+        assert_eq!(json["materials"][0]["doubleSided"], true);
+        let json_metallic = json["materials"][0]["pbrMetallicRoughness"]["metallicFactor"].as_f64().expect("json metallic");
+        assert!((json_metallic - 0.25).abs() < 1e-5, "{json_metallic}");
+        let json_roughness = json["materials"][0]["pbrMetallicRoughness"]["roughnessFactor"].as_f64().expect("json roughness");
+        assert!((json_roughness - 0.6).abs() < 1e-5, "{json_roughness}");
+        assert!(json["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"].is_u64());
+        let attributes = &json["meshes"][0]["primitives"][0]["attributes"];
+        assert!(attributes["POSITION"].is_u64(), "{json}");
+        assert!(attributes["NORMAL"].is_u64(), "{json}");
+        assert!(attributes["TEXCOORD_0"].is_u64(), "{json}");
+        assert_eq!(gltf.resources.len(), 2, "{:?}", gltf.resources.keys().collect::<Vec<_>>());
+        assert!(gltf.resources.contains_key("scene.bin"));
+        assert!(gltf.resources.contains_key("textures/panel.png"));
+        let codes: Vec<&str> = gltf.losses.iter().map(|loss| loss.code.as_str()).collect();
+        assert!(!codes.contains(&"material-shading-reduced"), "{codes:?}");
+        assert!(codes.contains(&"polygons-triangulated"), "{codes:?}");
+        assert!(codes.contains(&"unused-materials-omitted"), "{codes:?}");
+        let imported = import_asset_with_resources(AssetFormat::Gltf, &gltf.bytes, &gltf.resources).expect("gltf roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("gltf json document");
+        let (min, max) = vertex_bounds(&doc, &first_definition_name(&doc));
+        assert_bounds_close(&min, &max, expected_min, expected_max);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.faces, 2, "glTF primitives triangulate on import");
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert_eq!(imported.report.materials, 2);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let slots = doc["materials"].as_array().expect("gltf materials");
+        let paint = slots.iter().find(|slot| slot["name"] == "paint").expect("gltf paint material");
+        assert_eq!(paint["alphaMode"], "BLEND");
+        assert_eq!(paint["doubleSided"], true);
+        assert_eq!(paint["texture"], 0);
+        let roughness = paint["roughnessFactor"].as_f64().expect("gltf roughness");
+        assert!((roughness - 0.6).abs() < 1e-4, "{roughness}");
+        let metallic = paint["metallicFactor"].as_f64().expect("gltf metallic");
+        assert!((metallic - 0.25).abs() < 1e-4, "{metallic}");
     }
 
     #[test]
@@ -5285,5 +5329,6 @@ def Xform "World"
         assert_eq!(StaticExportFormat::parse("usdz").expect("usdz").name(), "usdz");
         assert_eq!(StaticExportFormat::parse("obj").expect("obj").name(), "obj");
         assert_eq!(StaticExportFormat::parse("dae").expect("dae").name(), "dae");
+        assert_eq!(StaticExportFormat::parse("gltf").expect("gltf").name(), "gltf");
     }
 }
