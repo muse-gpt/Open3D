@@ -126,6 +126,8 @@ jobs:
           install -m 755 /tmp/wasm-pack "$HOME/.local/bin/wasm-pack"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/wasm-pack" --version
+      - name: Install wasm-bindgen-cli for no-install wasm-pack build
+        run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Build WebAssembly package
