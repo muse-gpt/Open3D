@@ -271,6 +271,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-binary-zip"
+version = "0.1.0"
+source = "git+https://github.com/oovm/boost.rs.git?rev=4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1#4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1"
+dependencies = [
+ "boost-source",
+ "data-binary-core",
+ "data-checksum",
+ "data-compression",
+]
+
+[[package]]
 name = "data-checksum"
 version = "0.1.0"
 source = "git+https://github.com/oovm/boost.rs.git?rev=4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1#4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1"
@@ -785,9 +796,11 @@ dependencies = [
 name = "open3d-exchange"
 version = "0.0.1"
 dependencies = [
+ "boost-source",
  "data-binary-asset",
  "data-binary-blend",
  "data-binary-c4d",
+ "data-binary-core",
  "data-binary-fbx",
  "data-binary-glb",
  "data-binary-max",
@@ -798,9 +811,11 @@ dependencies = [
  "data-binary-unitypackage",
  "data-binary-vmd",
  "data-binary-vpd",
+ "data-binary-zip",
  "data-text-bvh",
  "data-text-collada",
  "data-text-vrm",
+ "data-text-xml",
  "geometry",
  "media-image",
  "media-mesh",

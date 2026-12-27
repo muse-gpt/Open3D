@@ -65,6 +65,10 @@ data-binary-c4d = { git = "https://github.com/oovm/boost.rs.git", rev = "4ebaba1
 data-binary-asset = { git = "https://github.com/oovm/boost.rs.git", rev = "4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1" }
 data-text-bvh = { git = "https://github.com/oovm/boost.rs.git", rev = "4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1" }
 data-text-collada = { git = "https://github.com/oovm/boost.rs.git", rev = "4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1" }
+data-text-xml = { git = "https://github.com/oovm/boost.rs.git", rev = "4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1" }
+data-binary-zip = { git = "https://github.com/oovm/boost.rs.git", rev = "4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1" }
+data-binary-core = { git = "https://github.com/oovm/boost.rs.git", rev = "4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1" }
+boost-source = { git = "https://github.com/oovm/boost.rs.git", rev = "4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1" }
 media-semantics = { git = "https://github.com/oovm/boost.rs.git", rev = "4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1" }
 data-checksum = { git = "https://github.com/oovm/boost.rs.git", rev = "4ebaba1087b2f58331a97b8ab2035e6d4dcde0f1" }
 

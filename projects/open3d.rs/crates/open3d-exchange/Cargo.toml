@@ -15,6 +15,10 @@ open3d-modeling = { path = "../open3d-modeling" }
 open3d-animation = { path = "../open3d-animation" }
 data-text-bvh = { workspace = true }
 data-text-collada = { workspace = true }
+data-text-xml = { workspace = true }
+data-binary-zip = { workspace = true }
+data-binary-core = { workspace = true }
+boost-source = { workspace = true }
 geometry = { workspace = true }
 media-mesh = { workspace = true }
 media-skeletal-animation = { workspace = true }

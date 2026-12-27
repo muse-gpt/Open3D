@@ -19,8 +19,12 @@ mod maya;
 mod maya_anim;
 mod maya_skin;
 mod pmd;
+mod ply;
 mod pmx;
 mod scene;
+mod static_util;
+mod three_ds;
+mod threemf;
 mod unity;
 
 use std::collections::BTreeMap;
@@ -120,6 +124,12 @@ pub enum AssetFormat {
     C4d,
     /// COLLADA `.dae` XML scene, static, linear-blend skin and morph import.
     Collada,
+    /// Stanford PLY polygon mesh, ASCII or binary little/big endian.
+    Ply,
+    /// Autodesk 3DS binary scene, static meshes and basic materials.
+    ThreeDs,
+    /// 3MF manufacturing package, XML core model with ZIP-part textures.
+    ThreeMf,
 }
 
 impl AssetFormat {
@@ -144,8 +154,11 @@ impl AssetFormat {
             "max" => Ok(Self::Max),
             "c4d" => Ok(Self::C4d),
             "dae" | "collada" => Ok(Self::Collada),
+            "ply" => Ok(Self::Ply),
+            "3ds" => Ok(Self::ThreeDs),
+            "3mf" => Ok(Self::ThreeMf),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d` or `dae`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds` or `3mf`"
             ))),
         }
     }
@@ -291,6 +304,19 @@ pub fn import_asset_with_entry(
         }
         AssetFormat::Collada => {
             let (document, report) = collada::import_collada_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Ply => {
+            let (document, report) = ply::import_ply_asset(bytes, strict)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::ThreeDs => {
+            let map = on_disk(resources)?;
+            let (document, report) = three_ds::import_three_ds_asset(bytes, &map, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::ThreeMf => {
+            let (document, report) = threemf::import_threemf_asset(bytes, strict)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
@@ -2357,5 +2383,245 @@ connectAttr "faceFile.oc" "facePhong.c";
             let error = decode_texture(uri, &[]).expect_err("empty texture rejected");
             assert!(error.message.contains("texture_uri") || error.code() == "media", "{}", error.message);
         }
+    }
+
+    // ---------- PLY / 3DS / 3MF native static formats ----------
+
+    #[test]
+    fn ply_ascii_reads_vertices_colors_normals_uvs_and_triangles() {
+        let text = "ply\nformat ascii 1.0\ncomment sample\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nproperty float nx\nproperty float ny\nproperty float nz\nproperty float s\nproperty float t\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0 255 0 0 0 0 1 0 0\n1 0 0 255 0 0 0 0 1 1 0\n0 1 0 255 0 0 0 0 1 0 1\n3 0 1 2\n";
+        let imported = import_asset(AssetFormat::Ply, text.as_bytes()).expect("ascii ply imports");
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert_eq!(imported.report.materials, 3, "{}", imported.document); // document default + fallback + red slot
+        assert!(imported.document.contains("ply_rgb_ffff0000") || imported.document.contains("ply_rgb_ff0000ff"), "material emitted");
+        let strict = import_asset_with_strictness(AssetFormat::Ply, text.as_bytes(), &BTreeMap::new(), true, None).expect("strict accepts valid ply");
+        assert_eq!(strict.report.faces, 1);
+    }
+
+    #[test]
+    fn ply_binary_little_and_big_endian_agree() {
+        fn build(little: bool) -> Vec<u8> {
+            let mut bytes = format!("ply\nformat {} 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n", if little { "binary_little_endian" } else { "binary_big_endian" }).into_bytes();
+            let positions: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+            for (index, position) in positions.iter().enumerate() {
+                for axis in 0..3 {
+                    let raw = if little { position[axis].to_le_bytes() } else { position[axis].to_be_bytes() };
+                    bytes.extend_from_slice(&raw);
+                }
+                bytes.extend_from_slice(&[10, 20 + index as u8 * 20, 30]);
+            }
+            bytes.push(3);
+            for index in [0i32, 1, 2] {
+                let raw = if little { index.to_le_bytes() } else { index.to_be_bytes() };
+                bytes.extend_from_slice(&raw);
+            }
+            bytes
+        }
+        for little in [true, false] {
+            let imported = import_asset(AssetFormat::Ply, &build(little)).expect("binary ply imports");
+            assert_eq!((imported.report.vertices, imported.report.faces), (3, 1));
+            // Each vertex has a different colour, so per-face uniform-colour mapping falls back.
+            assert!(imported.report.warnings.iter().any(|warning| warning.contains("vertex colour")), "{:?}", imported.report.warnings);
+        }
+    }
+
+    #[test]
+    fn ply_strict_rejects_out_of_range_face_and_preview_reports_it() {
+        let text = "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 2\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n3 0 1 9\n";
+        let error = import_asset_with_strictness(AssetFormat::Ply, text.as_bytes(), &BTreeMap::new(), true, None).expect_err("strict rejects bad index");
+        assert!(error.message.contains("vertex 9"), "{}", error.message);
+        let preview = import_asset_with_strictness(AssetFormat::Ply, text.as_bytes(), &BTreeMap::new(), false, None).expect_err("preview also rejects a structurally broken face index");
+        assert!(preview.message.contains("vertex 9"), "{}", preview.message);
+    }
+
+    fn chunk3ds(id: u16, data: Vec<u8>) -> Vec<u8> {
+        let mut out = Vec::with_capacity(6 + data.len());
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&(6u32 + data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
+    fn cstring(text: &str) -> Vec<u8> {
+        let mut out = text.as_bytes().to_vec();
+        out.push(0);
+        out
+    }
+
+    fn three_ds_fixture() -> Vec<u8> {
+        // Build editor chunks.
+        let mut red = Vec::new();
+        red.extend(chunk3ds(0xA000, cstring("RedMat")));
+        let mut color = Vec::new();
+        for value in [1.0f32, 0.2, 0.2] {
+            color.extend_from_slice(&value.to_le_bytes());
+        }
+        red.extend(chunk3ds(0xA020, chunk3ds(0x0010, color)));
+        let red_chunk = chunk3ds(0xAFFF, red);
+
+        let mut tex = Vec::new();
+        tex.extend(chunk3ds(0xA000, cstring("TexMat")));
+        let mut texcolor = Vec::new();
+        for value in [1.0f32, 1.0, 1.0] {
+            texcolor.extend_from_slice(&value.to_le_bytes());
+        }
+        tex.extend(chunk3ds(0xA020, chunk3ds(0x0010, texcolor)));
+        let mut texname = cstring("tex.png");
+        let mut texmap = Vec::new();
+        texmap.append(&mut texname);
+        tex.extend(chunk3ds(0xA200, chunk3ds(0xA300, texmap)));
+        let tex_chunk = chunk3ds(0xAFFF, tex);
+
+        let mut vertices = Vec::new();
+        vertices.extend_from_slice(&4u16.to_le_bytes());
+        for value in [-1.0f32, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0] {
+            vertices.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut faces = Vec::new();
+        faces.extend_from_slice(&2u16.to_le_bytes());
+        for tri in [[0u16, 1, 2], [0, 2, 3]] {
+            for index in tri {
+                faces.extend_from_slice(&index.to_le_bytes());
+            }
+            faces.extend_from_slice(&0u16.to_le_bytes());
+        }
+        let mut mapping = Vec::new();
+        mapping.extend_from_slice(&4u16.to_le_bytes());
+        for uv in [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
+            mapping.extend_from_slice(&uv[0].to_le_bytes());
+            mapping.extend_from_slice(&uv[1].to_le_bytes());
+        }
+        let mut matrix = Vec::new();
+        for value in [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0] {
+            matrix.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut trimesh = Vec::new();
+        trimesh.extend(chunk3ds(0x4110, vertices));
+        trimesh.extend(chunk3ds(0x4120, faces));
+        trimesh.extend(chunk3ds(0x4130, {
+            let mut data = cstring("RedMat");
+            data.extend_from_slice(&1u16.to_le_bytes());
+            data.extend_from_slice(&0u16.to_le_bytes());
+            data
+        }));
+        trimesh.extend(chunk3ds(0x4130, {
+            let mut data = cstring("TexMat");
+            data.extend_from_slice(&1u16.to_le_bytes());
+            data.extend_from_slice(&1u16.to_le_bytes());
+            data
+        }));
+        trimesh.extend(chunk3ds(0x4140, mapping));
+        trimesh.extend(chunk3ds(0x4160, matrix));
+        let mut object = cstring("Panel");
+        object.extend(chunk3ds(0x4100, trimesh));
+        let object_chunk = chunk3ds(0x4000, object);
+
+        let mut editor = Vec::new();
+        editor.extend(red_chunk);
+        editor.extend(tex_chunk);
+        editor.extend(object_chunk);
+        let mut root = Vec::new();
+        root.extend(chunk3ds(0x0002, 3u32.to_le_bytes().to_vec()));
+        root.extend(chunk3ds(0x3D3D, editor));
+        chunk3ds(0x4D4D, root)
+    }
+
+    #[test]
+    fn three_ds_reads_mesh_material_texture_uv_and_transform() {
+        let png = data_binary_png::encode_png(1, 1, &[255, 128, 0, 255]).unwrap();
+        let mut resources = BTreeMap::new();
+        resources.insert("tex.png".to_string(), png);
+        let imported = import_asset_with_resources(AssetFormat::ThreeDs, &three_ds_fixture(), &resources).expect("3ds imports");
+        assert_eq!(imported.report.vertices, 4);
+        assert_eq!(imported.report.faces, 2);
+        assert_eq!(imported.report.materials, 4); // document default + fallback + two source materials
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        // 3DS mapping coordinates are already bottom-left based; the parser must not flip V.
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("3ds document json");
+        let uv = &doc["definitions"][0]["mesh"]["corner_uvs"];
+        // Face 0 flips [0,1,2] to [0,2,1]; source mapping for vertex 0 is (0,0), vertex 2 is (1,1), vertex 1 is (1,0).
+        let pair = |corner: usize| (uv[corner]["uv"][0].as_f64().unwrap(), uv[corner]["uv"][1].as_f64().unwrap());
+        assert_eq!(pair(0), (0.0, 0.0));
+        assert_eq!(pair(1), (1.0, 1.0));
+        assert_eq!(pair(2), (1.0, 0.0));
+        let strict = import_asset_with_strictness(AssetFormat::ThreeDs, &three_ds_fixture(), &resources, true, None).expect("strict 3ds");
+        assert_eq!(strict.report.faces, 2);
+        assert!(import_asset(AssetFormat::ThreeDs, b"not a 3ds file").is_err());
+    }
+
+    fn three_mf_fixture() -> Vec<u8> {
+        let model = r##"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="centimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+ <resources>
+  <texture2d id="1" path="/3D/Textures/checker.png"/>
+  <texture2dgroup id="2" texid="1">
+   <tex2coord u="0" v="0"/><tex2coord u="1" v="0"/><tex2coord u="1" v="1"/><tex2coord u="0" v="1"/>
+  </texture2dgroup>
+  <basematerials id="3">
+   <base name="Red" displaycolor="#FF0000"/>
+   <base name="Blue" displaycolor="#0000FF80"/>
+  </basematerials>
+  <object id="10" type="model" name="Quad" pid="3" pindex="0">
+   <mesh>
+    <vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="10" y="10" z="0"/><vertex x="0" y="10" z="0"/></vertices>
+    <triangles><triangle v1="0" v2="1" v3="2" pid="3" p1="0"/><triangle v1="0" v2="2" v3="3" pid="3" p1="1"/></triangles>
+   </mesh>
+  </object>
+  <object id="11" type="model" name="Textured">
+   <mesh>
+    <vertices><vertex x="-1" y="-1" z="1"/><vertex x="0" y="0" z="1"/><vertex x="4" y="0" z="1"/><vertex x="4" y="4" z="1"/></vertices>
+    <triangles><triangle v1="1" v2="2" v3="3" pid="2" p1="0" p2="1" p3="2"/></triangles>
+   </mesh>
+  </object>
+  <object id="12" type="model" name="Group">
+   <components>
+    <component objectid="10" transform="1 0 0 0 1 0 0 0 1 10 0 0"/>
+    <component objectid="11" transform="0 1 0 -1 0 0 0 0 1 0 20 0"/>
+   </components>
+  </object>
+ </resources>
+ <build><item objectid="12" transform="1 0 0 0 1 0 0 0 1 5 0 0"/></build>
+</model>"##;
+        let png = data_binary_png::encode_png(2, 2, &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]).unwrap();
+        let mut writer = data_binary_zip::ZipWriter::default();
+        writer.push(data_binary_zip::ZipEntry::stored("3D/3dmodel.model", model.as_bytes().to_vec()));
+        writer.push(data_binary_zip::ZipEntry::deflated("3D/Textures/checker.png", png));
+        writer.into_bytes().expect("zip fixture")
+    }
+
+    #[test]
+    fn threemf_reads_units_components_materials_and_package_texture() {
+        let imported = import_asset(AssetFormat::ThreeMf, &three_mf_fixture()).expect("3mf imports");
+        assert_eq!(imported.report.definitions, 2);
+        assert_eq!(imported.report.objects, 2);
+        assert_eq!(imported.report.vertices, 8);
+        assert_eq!(imported.report.faces, 3);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.materials, 5); // document default + fallback + two colours + texture
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        // Textured triangle uses vertices 1..3, so UV ordering must follow face corners rather than vertex IDs.
+        // 3MF UVs start at the upper-left; document corner UVs are V-up.
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("3mf document json");
+        let uv = &doc["definitions"][1]["mesh"]["corner_uvs"];
+        assert_eq!(uv.as_array().map(|items| items.len()), Some(3));
+        let pair = |corner: usize| (uv[corner]["uv"][0].as_f64().unwrap(), uv[corner]["uv"][1].as_f64().unwrap());
+        assert_eq!(pair(0), (0.0, 1.0));
+        assert_eq!(pair(1), (1.0, 1.0));
+        assert_eq!(pair(2), (1.0, 0.0));
+        let strict = import_asset_with_strictness(AssetFormat::ThreeMf, &three_mf_fixture(), &BTreeMap::new(), true, None).expect("strict 3mf");
+        assert_eq!(strict.report.faces, 3);
+        assert!(import_asset(AssetFormat::ThreeMf, b"not a zip").is_err());
+    }
+
+    #[test]
+    fn format_parse_accepts_the_new_asset_formats() {
+        assert_eq!(AssetFormat::parse("ply").unwrap(), AssetFormat::Ply);
+        assert_eq!(AssetFormat::parse("3DS").unwrap(), AssetFormat::ThreeDs);
+        assert_eq!(AssetFormat::parse("3mf").unwrap(), AssetFormat::ThreeMf);
     }
 }

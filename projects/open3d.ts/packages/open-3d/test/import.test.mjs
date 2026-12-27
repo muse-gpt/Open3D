@@ -212,6 +212,37 @@ test('an external GLB image resolves by URI and a missing resource names its pat
     assert.equal(project.current().summary().counts.textures, 1);
 });
 
+test('native PLY, 3DS and 3MF assets import through the public API', async () => {
+    const ply = new TextEncoder().encode('ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n2 0 0\n0 2 0\n3 0 1 2\n');
+    const fromPly = await importAsset({ format: 'ply', source: ply });
+    assert.equal(fromPly.report.vertices, 3);
+    assert.equal(fromPly.report.faces, 1);
+
+    const chunk = (id, data) => {
+        const head = Buffer.alloc(6);
+        head.writeUInt16LE(id, 0);
+        head.writeUInt32LE(6 + data.length, 2);
+        return Buffer.concat([head, data]);
+    };
+    const vertices = Buffer.alloc(2 + 9 * 4);
+    vertices.writeUInt16LE(3, 0);
+    [0, 0, 0, 2, 0, 0, 0, 2, 0].forEach((value, index) => vertices.writeFloatLE(value, 2 + index * 4));
+    const faces = Buffer.alloc(2 + 8);
+    faces.writeUInt16LE(1, 0);
+    [0, 1, 2, 0].forEach((value, index) => faces.writeUInt16LE(value, 2 + index * 2));
+    const mesh = chunk(0x4100, Buffer.concat([chunk(0x4110, vertices), chunk(0x4120, faces)]));
+    const object = chunk(0x4000, Buffer.concat([Buffer.from('Tri\0', 'ascii'), mesh]));
+    const root = chunk(0x4d4d, chunk(0x3d3d, object));
+    const from3ds = await importAsset({ format: '3ds', source: root });
+    assert.equal(from3ds.report.vertices, 3);
+    assert.equal(from3ds.report.faces, 1);
+
+    const threeMf = Buffer.from('UEsDBBQAAAAIALyTm11hocJ4nAAAAMoAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbC2OTQ6CMBCFr9J0a2hRExemwEK9gReYlAGJ7bRpB4K3t4jL95PvPdOt3okFU54CNfKoatm15vmJmEVJKDfyxRyvWmf7Qg9ZhYhUkiEkD1xkGnUE+4YR9amuL9oGYiSueGPI1txxgNmxeKzF3ld86NFJcdub21gjIUY3WeBS0Av1yufqj1Xn3gPNA1ie00RjVfQGOJQXUrdG/962X1BLAwQUAAAACAC8k5td/ELM9aMAAADxAAAACwAAAF9yZWxzLy5yZWxzZY9NCsIwEIWvEuYAmdSCC2najRu30gsMaZoGmx+SVPT2RkGwuBl4b+Z9j+mGh1vZXadsg5fQcAFD3131SqUaebExs3rhs4SllHhCzGrRjjIPUfu6mUNyVKpMBiOpGxmNByGOmH4ZsGeykZLRRQK2Z2wnFya98s8Edpkk1KwANj6j/qt1VqWQw1y4Cu6dJb/NpMqWrDe1uWlRNF8mYN/h7pn+BVBLAwQUAAAACAC8k5tdTsWjfAYBAADEAQAAEAAAADNELzNkbW9kZWwubW9kZWx1UEFugzAQvPOK1d6DgahSFRlyyweaPICYTXGF7cheEOnraxu1yaWX1a5nZnfG8riaCRbyQTvbYl1WCGSVG7T9bPFyPu3e8dgV0riBJpit5hYVWdaGmDxCVB+mPnHJ7i4f+cGGFkfm+0GIoEYyfSiNVt4Fd+NSOSP2g+ntfOsVzz7eEcp5Ek1Vv4mqwa4A6Sm42SsKcQDprl+kGPQQ/SHw404tZj8ItjdxOHuNnTQUxsQHGeOwTurc0QprizHXI9fvVMUr1PwPbarmCYm/3fkSex3DT+nUbwtLnXVLk+0u+6RPyic3hRLZrhRbuBRavKaW11lPQyc1k4GNs+VPmzasiDvSL3Q/UEsBAhQAFAAAAAgAvJObXWGhwnicAAAAygAAABMAAAAAAAAAAAAAAIABAAAAAFtDb250ZW50X1R5cGVzXS54bWxQSwECFAAUAAAACAC8k5td/ELM9aMAAADxAAAACwAAAAAAAAAAAAAAgAHNAAAAX3JlbHMvLnJlbHNQSwECFAAUAAAACAC8k5tdTsWjfAYBAADEAQAAEAAAAAAAAAAAAAAAgAGZAQAAM0QvM2Rtb2RlbC5tb2RlbFBLBQYAAAAAAwADALgAAADNAgAAAAA=', 'base64');
+    const from3mf = await importAsset({ format: '3mf', source: new Uint8Array(threeMf) });
+    assert.equal(from3mf.report.vertices, 3);
+    assert.equal(from3mf.report.faces, 1);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'x3d', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();
