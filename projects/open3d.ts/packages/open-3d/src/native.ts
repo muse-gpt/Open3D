@@ -907,6 +907,14 @@ export interface NativeBinding {
         glb: Uint8Array;
         losses: Array<{ code: string; disposition: string; target: string; detail: string }>;
     };
+    /** Writes the visible scene as one static exchange format with resources and losses. */
+    docExportStatic(document: string, format: 'stl' | 'ply' | 'off' | 'usda' | 'usdz'): {
+        format: string;
+        bytes: number;
+        data: Uint8Array;
+        resources: Array<{ path: string; data: Uint8Array }>;
+        losses: Array<{ code: string; target: string; detail: string }>;
+    };
     /** Picks the frontmost surface at one pixel; answers typed x, y, size and hit. */
     docPick(document: string, request: unknown): NativePickAnswer;
     /** Poses a declared skeleton; answers typed posed joints and clamped names. */

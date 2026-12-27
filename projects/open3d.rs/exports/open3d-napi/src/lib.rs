@@ -3380,6 +3380,28 @@ fn doc_export_glb(document: String, request: Option<GlbOptionsDto>) -> Result<Gl
     })
 }
 
+/// Writes the visible scene as one static format and answers bytes, resources and losses.
+#[function(js_name = "docExportStatic")]
+fn doc_export_static(document: String, format: String) -> Result<StaticExportDto> {
+    let format = doc::StaticExportFormat::parse(&format).map_err(native_error)?;
+    let result = doc::export_static_typed(&document, format).map_err(native_error)?;
+    Ok(StaticExportDto {
+        format: result.format.name().to_owned(),
+        bytes: result.bytes.len(),
+        data: Bytes(result.bytes),
+        resources: result
+            .resources
+            .into_iter()
+            .map(|(path, data)| StaticExportResourceDto { path, data: Bytes(data) })
+            .collect(),
+        losses: result
+            .losses
+            .into_iter()
+            .map(|loss| StaticExportLossDto { code: loss.code, target: loss.target, detail: loss.detail })
+            .collect(),
+    })
+}
+
 /// Counts and warnings of one imported asset.
 #[object]
 struct ImportReportDto {
@@ -5542,6 +5564,31 @@ struct GlbExportDto {
     losses: Vec<GlbLossDto>,
 }
 
+/// One external resource of a static export.
+#[object(deny_unknown_fields)]
+struct StaticExportResourceDto {
+    path: String,
+    data: Bytes,
+}
+
+/// One explicit static-export loss entry.
+#[object(deny_unknown_fields)]
+struct StaticExportLossDto {
+    code: String,
+    target: String,
+    detail: String,
+}
+
+/// One static export result with bytes, external resources and losses.
+#[object(deny_unknown_fields)]
+struct StaticExportDto {
+    format: String,
+    bytes: usize,
+    data: Bytes,
+    resources: Vec<StaticExportResourceDto>,
+    losses: Vec<StaticExportLossDto>,
+}
+
 #[object(deny_unknown_fields)]
 struct RigidFrameDto {
     translation: Option<[f32; 3]>,
@@ -6296,6 +6343,7 @@ register_module![
     skeletal_animation_inverse_kinematics,
     skeletal_animation_sample,
     doc_export_glb,
+    doc_export_static,
     doc_import_asset,
     doc_prepare_vpd_clip,
     doc_prepare_vmd_clip,

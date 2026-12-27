@@ -1,0 +1,779 @@
+//! Native static 3D export writers: STL, PLY, OFF, USDA and USDZ.
+//!
+//! Every writer exports the resolved scene of visible placements with object
+//! transforms baked into world millimetres. STL, PLY and OFF carry geometry
+//! (and per-face base colours for PLY/OFF); USDA/USDZ keep materials, UVs and
+//! the diffuse texture set as external resources or stored ZIP members.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use geometry::Mat3;
+use media_mesh::{Face, MaterialAlphaMode, MeshDocument};
+use media_types::Error;
+use open3d_document::decode_document;
+
+/// Static exchange formats this writer produces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaticExportFormat {
+    /// Binary STL triangle soup.
+    Stl,
+    /// Binary little-endian PLY with per-face RGBA colours.
+    Ply,
+    /// ASCII COFF with per-vertex and per-face RGBA colours.
+    Off,
+    /// ASCII Universal Scene Description layer plus sidecar resources.
+    Usda,
+    /// Universal Scene Description ZIP package with the layer and textures.
+    Usdz,
+}
+
+impl StaticExportFormat {
+    /// Parses a lowercase format token.
+    pub fn parse(format: &str) -> Result<Self, Error> {
+        match format {
+            "stl" => Ok(Self::Stl),
+            "ply" => Ok(Self::Ply),
+            "off" => Ok(Self::Off),
+            "usda" => Ok(Self::Usda),
+            "usdz" => Ok(Self::Usdz),
+            other => Err(Error::invalid_input(format!(
+                "static export format `{other}` is not `stl`, `ply`, `off`, `usda` or `usdz`"
+            ))),
+        }
+    }
+
+    /// Canonical lowercase token.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Stl => "stl",
+            Self::Ply => "ply",
+            Self::Off => "off",
+            Self::Usda => "usda",
+            Self::Usdz => "usdz",
+        }
+    }
+}
+
+/// One explicit static-export bake, drop or omission entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaticExportLoss {
+    /// Stable machine code such as `animations-omitted`.
+    pub code: String,
+    /// Affected document, definition, material or placement.
+    pub target: String,
+    /// Human-readable explanation.
+    pub detail: String,
+}
+
+/// One static export result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaticExport {
+    /// Format that produced these bytes.
+    pub format: StaticExportFormat,
+    /// File bytes; USDA is UTF-8 text.
+    pub bytes: Vec<u8>,
+    /// External resources keyed by the exact URI the file references.
+    pub resources: BTreeMap<String, Vec<u8>>,
+    /// Explicit bake, drop and omission entries for this export.
+    pub losses: Vec<StaticExportLoss>,
+}
+
+struct ExportScene {
+    parts: Vec<ScenePart>,
+    object_count: usize,
+    polygon_count: usize,
+    triangulated_polygons: usize,
+    multi_material_objects: usize,
+    hidden_objects: usize,
+    has_normals: bool,
+    has_uvs: bool,
+    used_materials: BTreeSet<u16>,
+}
+
+struct ScenePart {
+    object_name: String,
+    material: u16,
+    positions: Vec<[f32; 3]>,
+    polygons: Vec<ExportPolygon>,
+}
+
+struct ExportPolygon {
+    indices: Vec<u32>,
+    uvs: Vec<Option<[f32; 2]>>,
+    normals: Vec<Option<[f32; 3]>>,
+}
+
+fn transform_normal(linear: &Mat3, normal: [f32; 3]) -> [f32; 3] {
+    let transformed = match linear.normal_matrix() {
+        Some(matrix) => matrix.apply(normal),
+        None => linear.apply(normal),
+    };
+    let length = (transformed[0] * transformed[0] + transformed[1] * transformed[1] + transformed[2] * transformed[2]).sqrt();
+    if length < 1.0e-12 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [transformed[0] / length, transformed[1] / length, transformed[2] / length]
+    }
+}
+
+fn build_scene(document: &MeshDocument) -> Result<ExportScene, Error> {
+    let document = open3d_modeling::model::resolve_models(document)?;
+    let mut scene = ExportScene {
+        parts: Vec::new(),
+        object_count: 0,
+        polygon_count: 0,
+        triangulated_polygons: 0,
+        multi_material_objects: 0,
+        hidden_objects: 0,
+        has_normals: false,
+        has_uvs: false,
+        used_materials: BTreeSet::new(),
+    };
+    for object in document.objects() {
+        if !object.visible {
+            scene.hidden_objects += 1;
+            continue;
+        }
+        let mesh = document
+            .evaluated_mesh(object.definition)?
+            .ok_or_else(|| Error::invalid_input(format!("static export: no definition {}", object.definition.0)))?;
+        let mut groups: BTreeMap<u16, Vec<&Face>> = BTreeMap::new();
+        for face in mesh.faces() {
+            let slot = object.material_overrides.get(&face.material).copied().unwrap_or(face.material);
+            if slot as usize >= document.materials().len() {
+                return Err(Error::invalid_input(format!(
+                    "static export: object `{}` face {} points at missing material slot {slot}",
+                    object.name, face.id.0
+                )));
+            }
+            groups.entry(slot).or_default().push(face);
+        }
+        if groups.len() > 1 {
+            scene.multi_material_objects += 1;
+        }
+        let flip = object.transform.m.determinant() < 0.0;
+        for (slot, faces) in groups {
+            let material = &document.materials()[slot as usize];
+            let mut part = ScenePart {
+                object_name: object.name.clone(),
+                material: slot,
+                positions: Vec::new(),
+                polygons: Vec::new(),
+            };
+            let mut vertex_map: BTreeMap<u32, u32> = BTreeMap::new();
+            for face in faces {
+                let mut polygon = ExportPolygon {
+                    indices: Vec::with_capacity(face.vertices.len()),
+                    uvs: Vec::with_capacity(face.vertices.len()),
+                    normals: Vec::with_capacity(face.vertices.len()),
+                };
+                for (corner, vertex_id) in face.vertices.iter().enumerate() {
+                    let local = mesh
+                        .position(*vertex_id)
+                        .ok_or_else(|| Error::invalid_input(format!("static export: face {} names a missing vertex", face.id.0)))?;
+                    let world = object.transform.apply_point(local);
+                    if !world.iter().all(|value| value.is_finite()) {
+                        return Err(Error::invalid_input(format!(
+                            "static export: object `{}` produced a non-finite vertex",
+                            object.name
+                        )));
+                    }
+                    let index = if let Some(index) = vertex_map.get(&vertex_id.0) {
+                        *index
+                    } else {
+                        let index = part.positions.len() as u32;
+                        part.positions.push(world);
+                        vertex_map.insert(vertex_id.0, index);
+                        index
+                    };
+                    polygon.indices.push(index);
+                    let uv = mesh.corner_uv(face.id, corner).map(|uv| match material.uv_transform {
+                        Some(transform) => transform.apply(uv),
+                        None => uv,
+                    });
+                    let normal = mesh
+                        .corner_normal(face.id, corner)
+                        .map(|normal| transform_normal(&object.transform.m, normal));
+                    polygon.uvs.push(uv);
+                    polygon.normals.push(normal);
+                }
+                if flip {
+                    polygon.indices.reverse();
+                    polygon.uvs.reverse();
+                    polygon.normals.reverse();
+                }
+                if polygon.indices.len() > 3 {
+                    scene.triangulated_polygons += 1;
+                }
+                scene.polygon_count += 1;
+                if polygon.uvs.iter().all(Option::is_some) {
+                    scene.has_uvs = true;
+                }
+                if polygon.normals.iter().all(Option::is_some) {
+                    scene.has_normals = true;
+                }
+                part.polygons.push(polygon);
+            }
+            scene.used_materials.insert(slot);
+            scene.object_count += 1;
+            scene.parts.push(part);
+        }
+    }
+    if scene.parts.is_empty() {
+        return Err(Error::invalid_input("static export: the document has no visible placement"));
+    }
+    Ok(scene)
+}
+
+fn linear_to_srgb(channel: f32) -> f32 {
+    let value = channel.clamp(0.0, 1.0);
+    if value <= 0.003_130_8 {
+        12.92 * value
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn material_srgb(slot: &media_mesh::MaterialSlot) -> [u8; 4] {
+    let linear = slot.linear_base_color();
+    [
+        (linear_to_srgb(linear[0]) * 255.0).round() as u8,
+        (linear_to_srgb(linear[1]) * 255.0).round() as u8,
+        (linear_to_srgb(linear[2]) * 255.0).round() as u8,
+        (linear[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+fn gather_losses(
+    document: &MeshDocument,
+    format: StaticExportFormat,
+    scene: &ExportScene,
+    referenced_texture_used: bool,
+) -> Vec<StaticExportLoss> {
+    let mut losses = Vec::new();
+    let mut push = |code: &str, target: &str, detail: String| {
+        losses.push(StaticExportLoss { code: code.to_owned(), target: target.to_owned(), detail });
+    };
+    if scene.hidden_objects > 0 {
+        push("hidden-objects-omitted", "objects", format!("{} hidden placement(s) omitted", scene.hidden_objects));
+    }
+    if !document.clips().is_empty() {
+        push(
+            "animations-omitted",
+            "clips",
+            format!("{} clip(s) not exported; static evaluated pose only", document.clips().len()),
+        );
+    }
+    if document.skeleton().is_some() {
+        push("skeleton-omitted", "skeleton", "skin weights and skeleton are not exported; geometry is baked at rest".to_owned());
+    }
+    if !document.models().is_empty() {
+        push(
+            "model-instances-baked",
+            "models",
+            format!("{} model instance record(s) resolved into geometry", document.models().len()),
+        );
+    }
+    let materials = document.materials();
+    let used = &scene.used_materials;
+    let unused = materials.len().saturating_sub(used.len());
+    let any_texture = materials.iter().any(|slot| {
+        slot.texture.is_some()
+            || slot.normal_texture.is_some()
+            || slot.metallic_roughness_texture.is_some()
+            || slot.emission.is_some_and(|emission| emission.texture.is_some())
+            || slot.toon_layers.is_some_and(|layers| layers.ramp.is_some() || layers.sphere.is_some())
+            || slot.mtoon.is_some_and(|mtoon| mtoon.shade_texture.is_some() || mtoon.shift_texture.is_some())
+    });
+    let any_surface = materials.iter().any(|slot| {
+        slot.metallic_factor.is_some()
+            || slot.roughness_factor.is_some()
+            || slot.normal_texture.is_some()
+            || slot.metallic_roughness_texture.is_some()
+            || slot.normal_scale.is_some()
+            || slot.alpha_mode != MaterialAlphaMode::Opaque
+            || slot.double_sided
+            || slot.emission.is_some()
+            || slot.toon_layers.is_some()
+            || slot.mtoon.is_some()
+    });
+    let any_uv_transform = materials.iter().any(|slot| slot.uv_transform.is_some());
+    let any_base_alpha = materials.iter().any(|slot| slot.linear_base_color()[3] < 1.0);
+    match format {
+        StaticExportFormat::Stl => {
+            push("materials-omitted", "materials", format!("{} material slot(s) reduced to geometry-only STL", materials.len()));
+            if any_texture || referenced_texture_used {
+                push("textures-omitted", "textures", format!("{} embedded texture(s) not exported", document.textures().len()));
+            }
+            if scene.has_uvs || any_uv_transform {
+                push("uvs-omitted", "uvs", "UV coordinates are not carried by STL".to_owned());
+            }
+            if scene.has_normals {
+                push("normals-recomputed", "normals", "authored corner normals are not carried by STL".to_owned());
+            }
+            if scene.triangulated_polygons > 0 {
+                push(
+                    "polygons-triangulated",
+                    "geometry",
+                    format!("{} polygon(s) with more than three corners fan-triangulated", scene.triangulated_polygons),
+                );
+            }
+        }
+        StaticExportFormat::Ply | StaticExportFormat::Off => {
+            if any_texture || referenced_texture_used {
+                push("textures-omitted", "textures", format!("{} embedded texture(s) not exported", document.textures().len()));
+            }
+            if any_surface {
+                push(
+                    "material-shading-reduced",
+                    "materials",
+                    "only base sRGB colour and alpha are baked; PBR factors, normal maps, double-sidedness and toon layers are omitted"
+                        .to_owned(),
+                );
+            }
+            if scene.has_uvs || any_uv_transform {
+                push("uvs-omitted", "uvs", "UV coordinates are omitted by coloured face export".to_owned());
+            }
+            if scene.has_normals {
+                push("normals-omitted", "normals", "authored corner normals are omitted by coloured face export".to_owned());
+            }
+        }
+        StaticExportFormat::Usda | StaticExportFormat::Usdz => {
+            if any_surface {
+                push(
+                    "material-shading-reduced",
+                    "materials",
+                    "UsdPreviewSurface carries diffuse colour, opacity, roughness and metallic only; normal, metallic-roughness, emission and toon layers are omitted"
+                        .to_owned(),
+                );
+            }
+            if any_uv_transform {
+                push("uv-transform-baked", "uvs", "material UV scale and offset were baked into exported texture coordinates".to_owned());
+            }
+            if any_base_alpha {
+                push("alpha-mode-simplified", "materials", "material alpha is written as UsdPreviewSurface opacity".to_owned());
+            }
+            if scene.multi_material_objects > 0 {
+                push(
+                    "object-split-by-material",
+                    "objects",
+                    format!("{} placement(s) with more than one material were split into one mesh per material", scene.multi_material_objects),
+                );
+            }
+            if unused > 0 {
+                push(
+                    "unused-materials-omitted",
+                    "materials",
+                    format!("{unused} material slot(s) not referenced by any visible face were omitted"),
+                );
+            }
+            if scene.triangulated_polygons > 0 {
+                push(
+                    "polygons-preserved",
+                    "geometry",
+                    format!("{} n-gon polygon(s) written as UsdMesh polygons without triangulation", scene.triangulated_polygons),
+                );
+            }
+        }
+    }
+    losses
+}
+
+// ---------- STL ----------
+
+fn write_stl(scene: &ExportScene) -> Result<Vec<u8>, Error> {
+    let triangle_count: usize = scene
+        .parts
+        .iter()
+        .flat_map(|part| part.polygons.iter())
+        .map(|polygon| polygon.indices.len().saturating_sub(2))
+        .sum();
+    let count = u32::try_from(triangle_count).map_err(|_| Error::invalid_input("stl: too many triangles"))?;
+    let mut bytes = Vec::with_capacity(84 + triangle_count * 50);
+    let mut header = [0u8; 80];
+    let label = b"Open3D native binary STL export";
+    header[..label.len()].copy_from_slice(label);
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(&count.to_le_bytes());
+    for part in &scene.parts {
+        for polygon in &part.polygons {
+            if polygon.indices.len() < 3 {
+                continue;
+            }
+            let first = part.positions[polygon.indices[0] as usize];
+            for tip in 1..polygon.indices.len() - 1 {
+                let second = part.positions[polygon.indices[tip] as usize];
+                let third = part.positions[polygon.indices[tip + 1] as usize];
+                let normal = triangle_normal(first, second, third);
+                for value in normal {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                for point in [first, second, third] {
+                    for value in point {
+                        bytes.extend_from_slice(&value.to_le_bytes());
+                    }
+                }
+                bytes.extend_from_slice(&0u16.to_le_bytes());
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+fn triangle_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let cross = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let length = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
+    if length > 1.0e-12 {
+        [cross[0] / length, cross[1] / length, cross[2] / length]
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
+// ---------- PLY ----------
+
+fn write_ply(scene: &ExportScene, document: &MeshDocument) -> Result<Vec<u8>, Error> {
+    let vertex_count: usize = scene.parts.iter().map(|part| part.positions.len()).sum();
+    let face_count: usize = scene.parts.iter().map(|part| part.polygons.len()).sum();
+    let mut out = String::new();
+    writeln!(out, "ply").ok();
+    writeln!(out, "format binary_little_endian 1.0").ok();
+    writeln!(out, "element vertex {vertex_count}").ok();
+    writeln!(out, "property float x").ok();
+    writeln!(out, "property float y").ok();
+    writeln!(out, "property float z").ok();
+    writeln!(out, "element face {face_count}").ok();
+    writeln!(out, "property list uchar int vertex_indices").ok();
+    writeln!(out, "property uchar red").ok();
+    writeln!(out, "property uchar green").ok();
+    writeln!(out, "property uchar blue").ok();
+    writeln!(out, "property uchar alpha").ok();
+    writeln!(out, "end_header").ok();
+    let mut bytes = out.into_bytes();
+    for part in &scene.parts {
+        for position in &part.positions {
+            for value in position {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+    let mut offset = 0i32;
+    for part in &scene.parts {
+        let color = material_srgb(&document.materials()[part.material as usize]);
+        for polygon in &part.polygons {
+            let count = u8::try_from(polygon.indices.len())
+                .map_err(|_| Error::invalid_input("ply: polygon with more than 255 corners is not supported"))?;
+            bytes.push(count);
+            for index in &polygon.indices {
+                bytes.extend_from_slice(&(offset + *index as i32).to_le_bytes());
+            }
+            bytes.extend_from_slice(&color);
+        }
+        offset += part.positions.len() as i32;
+    }
+    Ok(bytes)
+}
+
+// ---------- OFF ----------
+
+fn off_float(value: f32) -> String {
+    let mut text = format!("{value:.6}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    if text == "-0" || text.is_empty() {
+        text = "0".to_owned();
+    }
+    text
+}
+
+fn write_off(scene: &ExportScene, document: &MeshDocument) -> Result<Vec<u8>, Error> {
+    let vertex_count: usize = scene.parts.iter().map(|part| part.positions.len()).sum();
+    let face_count: usize = scene.parts.iter().map(|part| part.polygons.len()).sum();
+    let mut out = String::new();
+    writeln!(out, "COFF").ok();
+    writeln!(out, "{vertex_count} {face_count} 0").ok();
+    for part in &scene.parts {
+        let color = material_srgb(&document.materials()[part.material as usize]);
+        for position in &part.positions {
+            writeln!(
+                out,
+                "{} {} {} {} {} {} {}",
+                off_float(position[0]),
+                off_float(position[1]),
+                off_float(position[2]),
+                off_float(color[0] as f32 / 255.0),
+                off_float(color[1] as f32 / 255.0),
+                off_float(color[2] as f32 / 255.0),
+                off_float(color[3] as f32 / 255.0),
+            )
+            .ok();
+        }
+    }
+    let mut offset = 0usize;
+    for part in &scene.parts {
+        let color = material_srgb(&document.materials()[part.material as usize]);
+        for polygon in &part.polygons {
+            write!(out, "{}", polygon.indices.len()).ok();
+            for index in &polygon.indices {
+                write!(out, " {}", offset + *index as usize).ok();
+            }
+            writeln!(
+                out,
+                " {} {} {} {}",
+                off_float(color[0] as f32 / 255.0),
+                off_float(color[1] as f32 / 255.0),
+                off_float(color[2] as f32 / 255.0),
+                off_float(color[3] as f32 / 255.0),
+            )
+            .ok();
+        }
+        offset += part.positions.len();
+    }
+    Ok(out.into_bytes())
+}
+
+// ---------- USDA / USDZ ----------
+
+fn usd_float(value: f32) -> String {
+    off_float(value)
+}
+
+fn sanitize_ident(raw: &str, fallback: &str, used: &mut BTreeSet<String>) -> String {
+    let mut text: String = raw
+        .trim()
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() || character == '_' { character } else { '_' })
+        .collect();
+    if text.is_empty() || !text.as_bytes()[0].is_ascii_alphabetic() && text.as_bytes()[0] != b'_' {
+        text = format!("{fallback}_{text}");
+    }
+    if text.is_empty() {
+        text = fallback.to_owned();
+    }
+    if !used.insert(text.clone()) {
+        let base = text.clone();
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{base}_{suffix}");
+            if used.insert(candidate.clone()) {
+                text = candidate;
+                break;
+            }
+            suffix += 1;
+        }
+    }
+    text
+}
+
+fn sanitize_file_name(raw: &str, used: &mut BTreeSet<String>) -> String {
+    let mut stem: String = raw
+        .trim()
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') { character } else { '_' })
+        .collect();
+    if stem.is_empty() {
+        stem = "texture".to_owned();
+    }
+    let lower = stem.to_ascii_lowercase();
+    let base = if lower.ends_with(".png") { stem[..stem.len() - 4].to_owned() } else { stem };
+    let base = if base.is_empty() { "texture".to_owned() } else { base };
+    let mut name = format!("{base}.png");
+    if !used.insert(name.clone()) {
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{base}_{suffix}.png");
+            if used.insert(candidate.clone()) {
+                name = candidate;
+                break;
+            }
+            suffix += 1;
+        }
+    }
+    name
+}
+
+fn write_usda(
+    scene: &ExportScene,
+    document: &MeshDocument,
+) -> Result<(Vec<u8>, BTreeMap<String, Vec<u8>>), Error> {
+    let mut resources = BTreeMap::new();
+    let mut texture_paths: BTreeMap<u16, String> = BTreeMap::new();
+    let mut used_files = BTreeSet::new();
+    for material_index in &scene.used_materials {
+        let slot = &document.materials()[*material_index as usize];
+        if let Some(texture_index) = slot.texture {
+            let texture = document
+                .textures()
+                .get(texture_index as usize)
+                .ok_or_else(|| Error::invalid_input(format!("usda: material `{}` references missing texture {texture_index}", slot.name)))?;
+            let file = sanitize_file_name(&texture.name, &mut used_files);
+            let path = format!("textures/{file}");
+            resources.insert(path.clone(), texture.bytes.clone());
+            texture_paths.insert(texture_index, path);
+        }
+    }
+    let mut used_mesh_names = BTreeSet::new();
+    let mut used_material_names = BTreeSet::new();
+    let mut material_names: BTreeMap<u16, String> = BTreeMap::new();
+    for material_index in &scene.used_materials {
+        let slot = &document.materials()[*material_index as usize];
+        let name = sanitize_ident(&slot.name, "Material", &mut used_material_names);
+        material_names.insert(*material_index, name);
+    }
+    let mut out = String::new();
+    writeln!(out, "#usda 1.0").ok();
+    writeln!(out, "(").ok();
+    writeln!(out, "    defaultPrim = \"World\"").ok();
+    writeln!(out, "    metersPerUnit = 0.001").ok();
+    writeln!(out, "    upAxis = \"Y\"").ok();
+    writeln!(out, ")").ok();
+    writeln!(out).ok();
+    writeln!(out, "def Xform \"World\"").ok();
+    writeln!(out, "{{").ok();
+    for part in &scene.parts {
+        let mesh_name = sanitize_ident(&part.object_name, "Mesh", &mut used_mesh_names);
+        let material_name = &material_names[&part.material];
+        writeln!(out, "    def Mesh \"{mesh_name}\"").ok();
+        writeln!(out, "    {{").ok();
+        write!(out, "        int[] faceVertexCounts = [").ok();
+        for (index, polygon) in part.polygons.iter().enumerate() {
+            if index > 0 {
+                write!(out, ", ").ok();
+            }
+            write!(out, "{}", polygon.indices.len()).ok();
+        }
+        writeln!(out, "]").ok();
+        write!(out, "        int[] faceVertexIndices = [").ok();
+        let mut first = true;
+        for polygon in &part.polygons {
+            for index in &polygon.indices {
+                if !first {
+                    write!(out, ", ").ok();
+                }
+                first = false;
+                write!(out, "{index}").ok();
+            }
+        }
+        writeln!(out, "]").ok();
+        write!(out, "        point3f[] points = [").ok();
+        for (index, point) in part.positions.iter().enumerate() {
+            if index > 0 {
+                write!(out, ", ").ok();
+            }
+            write!(out, "({}, {}, {})", usd_float(point[0]), usd_float(point[1]), usd_float(point[2])).ok();
+        }
+        writeln!(out, "]").ok();
+        if part.polygons.iter().all(|polygon| polygon.uvs.iter().all(Option::is_some)) {
+            write!(out, "        texCoord2f[] primvars:st = [").ok();
+            let mut first_uv = true;
+            for polygon in &part.polygons {
+                for uv in polygon.uvs.iter().flatten() {
+                    if !first_uv {
+                        write!(out, ", ").ok();
+                    }
+                    first_uv = false;
+                    write!(out, "({}, {})", usd_float(uv[0]), usd_float(uv[1])).ok();
+                }
+            }
+            writeln!(out, "] (").ok();
+            writeln!(out, "            interpolation = \"faceVarying\"").ok();
+            writeln!(out, "        )").ok();
+        }
+        if part.polygons.iter().all(|polygon| polygon.normals.iter().all(Option::is_some)) {
+            write!(out, "        normal3f[] normals = [").ok();
+            let mut first_normal = true;
+            for polygon in &part.polygons {
+                for normal in polygon.normals.iter().flatten() {
+                    if !first_normal {
+                        write!(out, ", ").ok();
+                    }
+                    first_normal = false;
+                    write!(out, "({}, {}, {})", usd_float(normal[0]), usd_float(normal[1]), usd_float(normal[2])).ok();
+                }
+            }
+            writeln!(out, "] (").ok();
+            writeln!(out, "            interpolation = \"faceVarying\"").ok();
+            writeln!(out, "        )").ok();
+        }
+        writeln!(out, "        uniform token subdivisionScheme = \"none\"").ok();
+        writeln!(out, "        rel material:binding = </World/Looks/{material_name}>").ok();
+        writeln!(out, "    }}").ok();
+    }
+    writeln!(out, "    def Scope \"Looks\"").ok();
+    writeln!(out, "    {{").ok();
+    for material_index in &scene.used_materials {
+        let slot = &document.materials()[*material_index as usize];
+        let name = &material_names[material_index];
+        let base = slot.linear_base_color();
+        let roughness = slot.roughness_factor.unwrap_or(0.5).clamp(0.04, 1.0);
+        let metallic = slot.metallic_factor.unwrap_or(0.0).clamp(0.0, 1.0);
+        let opacity = base[3].clamp(0.0, 1.0);
+        writeln!(out, "        def Material \"{name}\"").ok();
+        writeln!(out, "        {{").ok();
+        writeln!(out, "            token outputs:surface.connect = </World/Looks/{name}/PreviewSurface.outputs:surface>").ok();
+        writeln!(out, "            def Shader \"PreviewSurface\"").ok();
+        writeln!(out, "            {{").ok();
+        writeln!(out, "                uniform token info:id = \"UsdPreviewSurface\"").ok();
+        writeln!(
+            out,
+            "                color3f inputs:diffuseColor = ({}, {}, {})",
+            usd_float(base[0].clamp(0.0, 1.0)),
+            usd_float(base[1].clamp(0.0, 1.0)),
+            usd_float(base[2].clamp(0.0, 1.0))
+        )
+        .ok();
+        writeln!(out, "                float inputs:roughness = {}", usd_float(roughness)).ok();
+        writeln!(out, "                float inputs:metallic = {}", usd_float(metallic)).ok();
+        writeln!(out, "                float inputs:opacity = {}", usd_float(opacity)).ok();
+        if let Some(texture_index) = slot.texture
+            && let Some(path) = texture_paths.get(&texture_index)
+        {
+            writeln!(out, "                asset inputs:file = @{path}@").ok();
+        }
+        writeln!(out, "                token outputs:surface").ok();
+        writeln!(out, "            }}").ok();
+        writeln!(out, "        }}").ok();
+    }
+    writeln!(out, "    }}").ok();
+    writeln!(out, "}}").ok();
+    Ok((out.into_bytes(), resources))
+}
+
+/// Exports the visible scene of a resident document in one static format.
+pub fn export_static_document(document: &MeshDocument, format: StaticExportFormat) -> Result<StaticExport, Error> {
+    let scene = build_scene(document)?;
+    let referenced_texture_used = scene.parts.iter().any(|part| document.materials()[part.material as usize].texture.is_some());
+    let losses = gather_losses(document, format, &scene, referenced_texture_used);
+    let (bytes, resources) = match format {
+        StaticExportFormat::Stl => (write_stl(&scene)?, BTreeMap::new()),
+        StaticExportFormat::Ply => (write_ply(&scene, document)?, BTreeMap::new()),
+        StaticExportFormat::Off => (write_off(&scene, document)?, BTreeMap::new()),
+        StaticExportFormat::Usda => write_usda(&scene, document)?,
+        StaticExportFormat::Usdz => {
+            let (usda, resources) = write_usda(&scene, document)?;
+            let mut writer = data_binary_zip::ZipWriter::new();
+            writer.push(data_binary_zip::ZipEntry::stored("model.usda", usda));
+            for (path, data) in resources {
+                writer.push(data_binary_zip::ZipEntry::stored(path, data));
+            }
+            let bytes = writer
+                .into_bytes()
+                .map_err(|error| Error::invalid_input(format!("usdz: {error}")))?;
+            (bytes, BTreeMap::new())
+        }
+    };
+    Ok(StaticExport { format, bytes, resources, losses })
+}
+
+/// Exports the visible scene as one static format; text decodes at the boundary.
+pub fn export_static_typed(text: &str, format: StaticExportFormat) -> Result<StaticExport, Error> {
+    let document = decode_document(text)?;
+    export_static_document(&document, format)
+}

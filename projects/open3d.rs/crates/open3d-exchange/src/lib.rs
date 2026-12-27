@@ -48,6 +48,7 @@ mod ply;
 mod pmx;
 mod scene;
 mod smd;
+mod static_export;
 mod static_util;
 mod three_ds;
 mod threemf;
@@ -72,6 +73,7 @@ pub use companion::{
     import_vmd_bound, import_vpd, import_vpd_bound, import_vrm_sidecar, VMD_DEFAULT_FRAMES_PER_SECOND,
 };
 pub use scene::{SceneFormat, SceneReport};
+pub use static_export::{StaticExport, StaticExportFormat, StaticExportLoss, export_static_document, export_static_typed};
 pub use companion::{prepare_vmd_clip, prepare_vpd_clip};
 pub use fbx_motion::prepare_fbx_clip;
 pub use bvh::{PreparedBvhMotion, prepare_bvh_clip_json, prepare_bvh_motion};
@@ -5025,5 +5027,138 @@ def Xform "World"
         assert!(import_asset_with_strictness(AssetFormat::Usdz, b"NOTZ", &BTreeMap::new(), true, None).is_err());
         let binary_layer = zip_store(&[("model.usdc", b"PXR-USDC")]);
         assert!(import_asset_with_strictness(AssetFormat::Usdz, &binary_layer, &BTreeMap::new(), true, None).is_err());
+    }
+
+    fn static_test_document() -> media_mesh::MeshDocument {
+        use media_mesh::{Mesh, MeshDocument};
+        let mut document = MeshDocument::new();
+        let mut mesh = Mesh::boxy([20.0, 20.0, 20.0]);
+        let slot = document.add_material("paint", "#e62828").expect("paint material");
+        for face in mesh.faces().map(|face| face.id).collect::<Vec<_>>() {
+            mesh.set_material(face, slot).expect("assign face material");
+        }
+        let definition = document.add_definition("crate", mesh).expect("definition");
+        document
+            .add_object("crate-a", definition, geometry::Affine3::translate([80.0, 35.0, 0.0]))
+            .expect("placement");
+        document
+    }
+
+    fn assert_bounds_close(min: &[f64; 3], max: &[f64; 3], expected_min: [f64; 3], expected_max: [f64; 3]) {
+        assert!(min.iter().zip(expected_min).all(|(a, b)| (a - b).abs() < 1e-3), "min {min:?}");
+        assert!(max.iter().zip(expected_max).all(|(a, b)| (a - b).abs() < 1e-3), "max {max:?}");
+    }
+
+    fn first_definition_name(document: &serde_json::Value) -> String {
+        document["definitions"][0]["name"].as_str().expect("definition name").to_owned()
+    }
+
+    #[test]
+    fn static_stl_ply_and_off_exports_roundtrip_geometry_colour_and_transform() {
+        let document = static_test_document();
+        let expected_min = [70.0, 25.0, -10.0];
+        let expected_max = [90.0, 45.0, 10.0];
+
+        let stl = export_static_document(&document, StaticExportFormat::Stl).expect("stl export");
+        assert_eq!(stl.format, StaticExportFormat::Stl);
+        assert!(stl.resources.is_empty());
+        assert!(stl.losses.iter().any(|loss| loss.code == "materials-omitted"));
+        assert_eq!(&stl.bytes[..5], b"Open3");
+        let triangles = u32::from_le_bytes([stl.bytes[80], stl.bytes[81], stl.bytes[82], stl.bytes[83]]);
+        assert_eq!(triangles, 12);
+        let imported = import_asset(AssetFormat::Stl, &stl.bytes).expect("stl roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("stl json");
+        let (min, max) = vertex_bounds(&doc, &first_definition_name(&doc));
+        assert_bounds_close(&min, &max, expected_min, expected_max);
+        assert_eq!(imported.report.faces, 12);
+
+        let ply = export_static_document(&document, StaticExportFormat::Ply).expect("ply export");
+        assert!(ply.bytes.starts_with(b"ply\nformat binary_little_endian 1.0"));
+        assert!(ply.losses.iter().all(|loss| loss.code != "materials-omitted"));
+        let imported = import_asset(AssetFormat::Ply, &ply.bytes).expect("ply roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("ply json");
+        let (min, max) = vertex_bounds(&doc, &first_definition_name(&doc));
+        assert_bounds_close(&min, &max, expected_min, expected_max);
+        assert_eq!(imported.report.faces, 12, "PLY polygons fan-triangulate on import");
+        assert_eq!(imported.report.materials, 3, "default, neutral fallback and baked face colour");
+
+        let off = export_static_document(&document, StaticExportFormat::Off).expect("off export");
+        assert!(off.bytes.starts_with(b"COFF\n"));
+        let imported = import_asset(AssetFormat::Off, &off.bytes).expect("off roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("off json");
+        let (min, max) = vertex_bounds(&doc, &first_definition_name(&doc));
+        assert_bounds_close(&min, &max, expected_min, expected_max);
+        assert_eq!(imported.report.faces, 12, "OFF fan-triangulates polygons on import");
+        assert_eq!(imported.report.materials, 3, "default, neutral fallback and baked face colour");
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+    }
+
+    #[test]
+    fn usda_and_usdz_exports_roundtrip_materials_uvs_and_textures() {
+        use media_mesh::{Mesh, MeshDocument};
+        let mut document = MeshDocument::new();
+        let texture = document.add_texture("panel", "image/png", pmx_png_stub()).expect("texture");
+        let material = document.add_material("paint", "#ffffff").expect("material");
+        document.assign_texture(material, Some(texture)).expect("bind texture");
+        document.set_material_pbr_factors(material, Some(0.25), Some(0.6), None).expect("pbr");
+        let mut mesh = Mesh::new();
+        let ids: Vec<_> = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 20.0, 0.0], [0.0, 20.0, 0.0]]
+            .iter()
+            .map(|point| mesh.add_vertex(*point))
+            .collect();
+        let face = mesh.add_face(&ids).expect("face");
+        for (corner, uv) in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].into_iter().enumerate() {
+            mesh.set_corner_uv(face, corner, uv).expect("uv");
+        }
+        mesh.set_material(face, material).expect("face material");
+        let definition = document.add_definition("panel", mesh).expect("definition");
+        document
+            .add_object("panel-a", definition, geometry::Affine3::translate([30.0, 10.0, 5.0]))
+            .expect("placement");
+        let expected_min = [30.0, 10.0, 5.0];
+        let expected_max = [50.0, 30.0, 5.0];
+
+        let usda = export_static_document(&document, StaticExportFormat::Usda).expect("usda export");
+        let text = String::from_utf8(usda.bytes.clone()).expect("usda text");
+        assert!(text.starts_with("#usda 1.0"));
+        assert!(text.contains("def Mesh \"panel_a\""), "{text}");
+        assert!(text.contains("def Material \"paint\""));
+        assert!(text.contains("asset inputs:file = @textures/panel.png@"));
+        assert_eq!(usda.resources.len(), 1);
+        assert!(usda.resources.contains_key("textures/panel.png"));
+        let imported =
+            import_asset_with_resources(AssetFormat::Usda, &usda.bytes, &usda.resources).expect("usda roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("usda json");
+        let (min, max) = vertex_bounds(&doc, &first_definition_name(&doc));
+        assert_bounds_close(&min, &max, expected_min, expected_max);
+        assert_eq!(imported.report.faces, 2, "USDA quads triangulate on import");
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert_eq!(imported.report.materials, 2);
+        let materials = doc["materials"].as_array().expect("materials");
+        assert!(materials.iter().any(|slot| slot["name"] == "paint"), "{materials:?}");
+
+        let usdz = export_static_document(&document, StaticExportFormat::Usdz).expect("usdz export");
+        assert!(usdz.resources.is_empty(), "USDZ resources are stored inside the archive");
+        assert!(usdz.bytes.starts_with(b"PK\x03\x04"));
+        let imported = import_asset_with_strictness(AssetFormat::Usdz, &usdz.bytes, &BTreeMap::new(), true, None)
+            .expect("usdz roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("usdz json");
+        let (min, max) = vertex_bounds(&doc, &first_definition_name(&doc));
+        assert_bounds_close(&min, &max, expected_min, expected_max);
+        assert_eq!(imported.report.faces, 2, "USDZ quads triangulate on import");
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+    }
+
+    #[test]
+    fn static_export_rejects_empty_scenes_and_unknown_formats() {
+        let empty = new_document().expect("new");
+        let error = export_static_typed(&empty, StaticExportFormat::Usda).expect_err("empty scene is refused");
+        assert!(error.message.contains("no visible placement"), "{}", error.message);
+        let error = StaticExportFormat::parse("fbx").expect_err("unknown format");
+        assert!(error.message.contains("fbx"), "{}", error.message);
+        assert_eq!(StaticExportFormat::parse("usdz").expect("usdz").name(), "usdz");
     }
 }

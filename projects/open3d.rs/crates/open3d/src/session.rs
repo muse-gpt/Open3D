@@ -16,7 +16,7 @@ use open3d_viewport::{Camera, RenderClip, RenderPose, ReviewOptions, StyledEvalu
 use crate::batch::{Command, CommandResult};
 use crate::doc::{
     CheckOptions, DiagnoseOptions, DiagnoseResult, DocumentSummaryResult, EvaluateOptions, EvaluationResult, ExportObjRequest, GlbExport,
-    GlbOptions, VerticesResult,
+    GlbOptions, StaticExport, StaticExportFormat, VerticesResult,
 };
 use crate::review::{PickRequest, PickResult, RenderRequest, RenderResult};
 
@@ -344,6 +344,15 @@ impl Project {
         let mut export = open3d_exchange::export_glb_document(document, options)?;
         export.losses.extend(open3d_exchange::styling_export_losses(styling));
         Ok(export)
+    }
+
+    /// Static exchange export from the resident revision.
+    ///
+    /// # Errors
+    /// Refused as `closed` after close, or the export diagnostic.
+    pub fn export_static(&self, format: StaticExportFormat) -> Result<StaticExport, Error> {
+        let snapshot = self.session.snapshot()?;
+        open3d_exchange::export_static_document(snapshot.read()?, format)
     }
 
     /// Canonical text for an explicit save; history is never saved.

@@ -58,7 +58,8 @@ pub mod doc {
     };
     pub use open3d_exchange::{
         import_asset, import_asset_with_entry, import_asset_with_resources, import_asset_with_strictness, AssetFormat, export_glb_document,
-export_glb_typed, GlbExport, GlbLoss, GlbLossDisposition, GlbOptions, ImportedAsset, PmxBoneSummary,
+export_glb_typed, export_static_document, export_static_typed, GlbExport, GlbLoss, GlbLossDisposition, GlbOptions, ImportedAsset,
+        StaticExport, StaticExportFormat, StaticExportLoss, PmxBoneSummary,
         PmxFrameSummary, PmxImportReport, PmxJointSummary, PmxLossEntry, PmxMaterialSummary, PmxMorphSummary,
         PmxRigidSummary, PmxSourceMapping, PmxTextureSummary, PmxUnevaluated, styling_export_losses,
         CompanionReport, CompanionKind, CompanionBindingSummary, BindingSummary, BindingConflictSummary,

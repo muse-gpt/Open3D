@@ -1837,6 +1837,33 @@ export interface GlbExportResult {
     readonly losses: readonly GlbLoss[];
 }
 
+/** Static exchange formats written by `exportStatic`. */
+export type StaticExportFormat = 'stl' | 'ply' | 'off' | 'usda' | 'usdz';
+
+/** One explicit bake, drop or omission of a static export. */
+export interface StaticExportLoss {
+    /** Stable machine code such as `animations-omitted`. */
+    readonly code: string;
+    /** Affected document, definition, material or placement. */
+    readonly target: string;
+    /** Human-readable explanation. */
+    readonly detail: string;
+}
+
+/** One static export together with sidecar resources and losses. */
+export interface StaticExportResult {
+    /** Format that produced these bytes. */
+    readonly format: StaticExportFormat;
+    /** Byte length of `data`. */
+    readonly bytes: number;
+    /** Complete file bytes; USDA is UTF-8 text. */
+    readonly data: Uint8Array;
+    /** Sidecar resources keyed by the exact URI the file references. */
+    readonly resources: Readonly<Record<string, Uint8Array>>;
+    /** Features baked, dropped or left outside the target format. */
+    readonly losses: readonly StaticExportLoss[];
+}
+
 /** Whether an entity relative to an earlier revision was added, removed or rewritten. */
 export type PresenceChange = 'added' | 'removed' | 'changed';
 
@@ -2162,6 +2189,36 @@ export class ModelDocument {
             bytes: answer.bytes,
             glb: Buffer.from(answer.glb.buffer, answer.glb.byteOffset, answer.glb.byteLength),
             losses: answer.losses as GlbLoss[],
+        };
+    }
+
+    /**
+     * Writes the visible scene in one native static exchange format.
+     *
+     * Object transforms are baked into world millimetres. STL, PLY and OFF
+     * carry geometry and base colour only; USDA and USDZ also carry materials,
+     * UVs and diffuse textures (USDZ stores everything in one ZIP package).
+     */
+    exportStatic(format: StaticExportFormat): Uint8Array {
+        return this.exportStaticReport(format).data;
+    }
+
+    /**
+     * Writes the visible scene in one static format together with sidecar
+     * resources and the explicit bake, drop and omission table.
+     */
+    exportStaticReport(format: StaticExportFormat): StaticExportResult {
+        const answer = native.docExportStatic(this.text, format);
+        const resources: Record<string, Uint8Array> = {};
+        for (const entry of answer.resources) {
+            resources[entry.path] = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength);
+        }
+        return {
+            format: answer.format as StaticExportFormat,
+            bytes: answer.bytes,
+            data: Buffer.from(answer.data.buffer, answer.data.byteOffset, answer.data.byteLength),
+            resources,
+            losses: answer.losses as StaticExportLoss[],
         };
     }
 

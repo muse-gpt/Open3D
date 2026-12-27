@@ -2019,3 +2019,69 @@ test('Maya source motion binds animCurve channels through the public API and sur
     project.redo();
     assert.deepEqual(project.evaluate({ clip: { name: 'SourceMotion', frame: 10, fps: 24 } }).objects, posed.objects);
 });
+
+test('static exports roundtrip through public import and report losses', async () => {
+    const source = Project.create();
+    source.edit([
+        { kind: 'add-boxy', name: 'crate', size: [20, 20, 20] },
+        { kind: 'place', name: 'crate-a', definition: 0, transform: { translation: [80, 35, 0] } },
+    ]);
+    const current = source.current();
+    const expectedBounds = { min: [70, 25, -10], max: [90, 45, 10] };
+
+    const stl = current.exportStaticReport('stl');
+    assert.equal(stl.format, 'stl');
+    assert.equal(stl.bytes, stl.data.length);
+    assert.ok(stl.losses.some((loss) => loss.code === 'materials-omitted'));
+    const fromStl = await importAsset({ format: 'stl', source: stl.data });
+    assert.deepEqual(Project.open(fromStl.project.current().text).current().summary().worldBounds, expectedBounds);
+    assert.equal(fromStl.report.faces, 12);
+
+    const ply = current.exportStaticReport('ply');
+    assert.equal(ply.data.subarray(0, 4).toString('ascii'), 'ply\n');
+    const fromPly = await importAsset({ format: 'ply', source: ply.data });
+    assert.deepEqual(Project.open(fromPly.project.current().text).current().summary().worldBounds, expectedBounds);
+
+    const off = current.exportStaticReport('off');
+    assert.equal(off.data.subarray(0, 5).toString('ascii'), 'COFF\n');
+    const fromOff = await importAsset({ format: 'off', source: off.data });
+    assert.deepEqual(Project.open(fromOff.project.current().text).current().summary().worldBounds, expectedBounds);
+
+    const textured = Project.create();
+    textured.edit([
+        { kind: 'add-mesh', name: 'panel', positions: [[0, 0, 0], [20, 0, 0], [20, 20, 0], [0, 20, 0]], faces: [[0, 1, 2, 3]] },
+        { kind: 'place', name: 'panel-a', definition: 0, transform: { translation: [30, 10, 5] } },
+        {
+            kind: 'set-uvs',
+            definition: 0,
+            samples: [
+                { face: 0, corner: 0, uv: [0, 0] },
+                { face: 0, corner: 1, uv: [1, 0] },
+                { face: 0, corner: 2, uv: [1, 1] },
+                { face: 0, corner: 3, uv: [0, 1] },
+            ],
+        },
+        { kind: 'texture-add', name: 'panel_tex', data: checkerPng().toString('base64') },
+        { kind: 'texture-assign', slot: 0, texture: 0 },
+    ]);
+    const usda = textured.current().exportStaticReport('usda');
+    assert.ok(Buffer.from(usda.data).toString('utf8').startsWith('#usda 1.0'));
+    assert.ok(Object.keys(usda.resources).some((path) => path.endsWith('.png')), 'USDA returns sidecar textures');
+    const fromUsda = await importAsset({ format: 'usda', source: usda.data, resources: usda.resources });
+    assert.equal(fromUsda.report.textures, 1);
+    assert.equal(fromUsda.report.uvCorners, 6);
+    assert.deepEqual(Project.open(fromUsda.project.current().text).current().summary().worldBounds, {
+        min: [30, 10, 5], max: [50, 30, 5],
+    });
+
+    const usdz = textured.current().exportStatic('usdz');
+    assert.equal(Buffer.from(usdz.subarray(0, 4)).toString('hex'), '504b0304');
+    const fromUsdz = await importAsset({ format: 'usdz', source: usdz, strict: true });
+    assert.equal(fromUsdz.report.textures, 1);
+    assert.equal(fromUsdz.report.faces, 2);
+    assert.deepEqual(Project.open(fromUsdz.project.current().text).current().summary().worldBounds, {
+        min: [30, 10, 5], max: [50, 30, 5],
+    });
+
+    assert.throws(() => current.exportStatic('fbx'), /invalid_input/);
+});
