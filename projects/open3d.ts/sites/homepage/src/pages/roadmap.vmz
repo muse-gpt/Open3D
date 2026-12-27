@@ -73,8 +73,8 @@
                                 <b>npm publication.</b>{{ ' ' }}The publishing workflow
                                 <code>publish-npm.yml</code>, the package manifest
                                 <code>nifty.config.ts</code>{{ ' ' }}and three packages at version
-                                <code>0.0.1</code>{{ ' ' }}are in the repository; nothing is on the
-                                registry yet.
+                                <code>0.0.0</code>{{ ' ' }}are in the repository; the registry holds only
+                                placeholder stubs, with no release version published yet.
                             </li>
                             <li>
                                 <b>USDZ export.</b>{{ ' ' }}The only format named as planned by
@@ -306,7 +306,7 @@ export default class RoadmapPage {
             {
                 gate: "npm registry publication",
                 state: "not published",
-                evidence: "publish-npm.yml, nifty.config.ts and version 0.0.1 are in the repository; packages are not on the registry.",
+                evidence: "publish-npm.yml, nifty.config.ts and version 0.0.0 are in the repository; the registry holds placeholder stubs only, not a release.",
             },
             {
                 gate: "USDZ export",

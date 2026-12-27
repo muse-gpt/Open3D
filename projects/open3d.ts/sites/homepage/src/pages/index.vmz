@@ -444,7 +444,7 @@
                             <b>No npm installation yet.</b>{{ ' ' }}<code>@wae/open-3d</code>,
                             <code>@wae/open-3d-win32-x64</code>{{ ' ' }}and
                             <code>@wae/open-3d-unknown-wasm32</code>{{ ' ' }}are at version
-                            <code>0.0.1</code>{{ ' ' }}and not published; build from source.
+                            <code>0.0.0</code>{{ ' ' }}as registry placeholders; no installable release exists yet, so build from source.
                         </li>
                         <li>
                             <b>No cloth simulation.</b>{{ ' ' }}Garment fitting is derived geometry; rigid follow leaves cuff

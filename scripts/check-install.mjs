@@ -193,7 +193,7 @@ try {
     run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock'], workspace);
 
     const installed = JSON.parse(readFileSync(join(workspace, 'node_modules/@wae/open-3d/package.json'), 'utf8'));
-    if (installed.optionalDependencies?.['@wae/open-3d-win32-x64'] !== '0.0.1') {
+    if (installed.optionalDependencies?.['@wae/open-3d-win32-x64'] !== '0.0.0') {
         throw new Error(`unexpected packed manifest dependencies: ${JSON.stringify(installed.optionalDependencies)}`);
     }
     if (installed.bin) throw new Error('the published library package still declares a CLI bin');
