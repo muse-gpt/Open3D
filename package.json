@@ -11,7 +11,9 @@
         "test": "pnpm --filter @wae/open-3d run test",
         "test:install": "node scripts/check-install.mjs",
         "check:debug": "node scripts/check-debug-native.mjs",
-        "typecheck": "pnpm --filter @wae/open-3d run typecheck"
+        "typecheck": "pnpm --filter @wae/open-3d run typecheck",
+        "check:homepage": "pnpm --filter @wae/open-3d-homepage run check",
+        "build:homepage": "pnpm --filter @wae/open-3d-homepage run build"
     },
     "devDependencies": {
         "@doki-land/nifty": "^0.1.17"

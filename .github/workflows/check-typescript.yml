@@ -30,6 +30,10 @@ jobs:
         with:
           shared-key: typescript
       - run: pnpm install --frozen-lockfile
+      - name: check and build homepage
+        run: |
+          pnpm run check:homepage
+          pnpm run build:homepage
       - run: cargo check --locked --workspace --all-targets
       - run: pnpm run typecheck
       - name: build native binding and TypeScript

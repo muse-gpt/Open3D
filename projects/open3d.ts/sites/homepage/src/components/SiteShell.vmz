@@ -1,0 +1,33 @@
+<template>
+    <div class="site" :data-page="page">
+        <SiteHeader />
+        <main id="main" class="site-main" tabindex="-1">
+            <slot />
+        </main>
+        <SiteFooter />
+    </div>
+</template>
+
+<style>
+.site {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    background: var(--o3d-bg);
+}
+
+.site-main {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+}
+</style>
+
+<script client>
+/**
+ * Page chrome shared by every route: one header, one content slot, one footer.
+ */
+export default class SiteShell {
+    public page: string = "";
+}
+</script>

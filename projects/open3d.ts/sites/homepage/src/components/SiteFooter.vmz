@@ -1,0 +1,141 @@
+<template>
+    <footer class="site-footer">
+        <div class="site-footer__inner">
+            <div class="site-footer__brand">
+                <span class="site-footer__mark">Open3D</span>
+                <p class="site-footer__tag">
+                    Code-first 3D modelling, rigging and animation library.
+                    Millimetres, Y up, right-handed, stable identifiers.
+                </p>
+            </div>
+
+            <nav aria-label="Product" class="footer-group">
+                <b>Product</b>
+                <Link to="IndexPage">Overview</Link>
+                <Link to="FeaturesPage">Features</Link>
+                <Link to="RoadmapPage">Roadmap</Link>
+            </nav>
+
+            <nav aria-label="Developers" class="footer-group">
+                <b>Developers</b>
+                <a href="https://github.com/muse-gpt/Open3D" rel="noopener">Source code</a>
+                <a href="https://github.com/muse-gpt/Open3D/issues" rel="noopener">Issues</a>
+                <a href="https://github.com/muse-gpt/Open3D/releases" rel="noopener">Releases</a>
+            </nav>
+
+            <nav aria-label="Project" class="footer-group">
+                <b>Project</b>
+                <a href="https://github.com/muse-gpt/Open3D/blob/dev/License.md" rel="noopener">License</a>
+                <a href="https://github.com/muse-gpt/Open3D/blob/dev/readme.md" rel="noopener">Readme</a>
+                <a href="https://github.com/muse-gpt/Open3D/actions" rel="noopener">Actions</a>
+            </nav>
+
+            <div class="site-footer__bottom">
+                <span>Apache-2.0 licensed · Built with VMZ</span>
+                <span>In development · no public release</span>
+            </div>
+        </div>
+    </footer>
+</template>
+
+<style>
+.site-footer {
+    border-top: 1px solid var(--o3d-dark-line);
+    background: var(--o3d-dark);
+    color: var(--o3d-dark-ink);
+}
+
+.site-footer__inner {
+    display: grid;
+    grid-template-columns: 2fr 1fr 1fr 1fr;
+    gap: 36px;
+    max-width: var(--o3d-maxw);
+    margin: 0 auto;
+    padding: 48px var(--o3d-gutter) 28px;
+}
+
+.site-footer__mark {
+    font-family: var(--o3d-mono);
+    font-weight: 700;
+    font-size: 17px;
+    color: var(--o3d-dark-ink);
+}
+
+.site-footer__tag {
+    max-width: 300px;
+    margin-top: 10px;
+    color: var(--o3d-dark-muted);
+    font-size: 14px;
+    line-height: 1.65;
+}
+
+.footer-group {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 9px;
+}
+
+.footer-group b {
+    margin-bottom: 3px;
+    color: var(--o3d-dark-ink);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.footer-group a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+    color: var(--o3d-dark-muted);
+    font-size: 14px;
+}
+
+.footer-group a:hover {
+    color: var(--o3d-accent-bright);
+}
+
+.site-footer__bottom {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-top: 8px;
+    padding-top: 18px;
+    border-top: 1px solid var(--o3d-dark-line);
+    color: var(--o3d-dark-muted);
+    font-family: var(--o3d-mono);
+    font-size: 12px;
+}
+
+@media (max-width: 900px) {
+    .site-footer__inner {
+        grid-template-columns: 1fr 1fr;
+        gap: 28px;
+    }
+
+    .site-footer__brand {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 759px) {
+    .site-footer__inner {
+        grid-template-columns: 1fr;
+        padding-top: 36px;
+        padding-bottom: 24px;
+        gap: 24px;
+    }
+
+    .site-footer__bottom {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 6px;
+    }
+}
+</style>
+
+<script client>
+export default class SiteFooter {}
+</script>

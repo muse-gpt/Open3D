@@ -1,0 +1,274 @@
+<template>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+        <div class="site-header__inner">
+            <Link to="IndexPage" class="brand" aria-label="Open3D home">
+                <span class="brand__mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">
+                        <path d="M12 2.8 20 7.2v9.6L12 21.2 4 16.8V7.2L12 2.8Z"></path>
+                        <path d="M4 7.2 12 11.8l8-4.6M12 11.8v9.4"></path>
+                    </svg>
+                </span>
+                <span class="brand__name">Open3D</span>
+            </Link>
+
+            <nav id="primary-nav" aria-label="Primary" class="nav" :data-open="open ? 'true' : 'false'">
+                <Link to="IndexPage" data-nav="home" :data-active="activeId === 'home' ? 'true' : 'false'">
+                    Home
+                </Link>
+                <Link to="FeaturesPage" data-nav="features" :data-active="activeId === 'features' ? 'true' : 'false'">
+                    Features
+                </Link>
+                <Link to="RoadmapPage" data-nav="roadmap" :data-active="activeId === 'roadmap' ? 'true' : 'false'">
+                    Roadmap
+                </Link>
+            </nav>
+
+            <div class="header-actions">
+                <span class="header-chip">In development</span>
+                <a class="nav-source" href="https://github.com/muse-gpt/Open3D" rel="noopener">
+                    Source
+                </a>
+                <button
+                    type="button"
+                    class="menu-toggle"
+                    @click="toggleMenu"
+                    :aria-expanded="open ? 'true' : 'false'"
+                    aria-controls="primary-nav"
+                >
+                    {{ menuLabel() }}
+                </button>
+            </div>
+        </div>
+    </header>
+</template>
+
+<style>
+.skip-link {
+    position: absolute;
+    left: 12px;
+    top: -56px;
+    z-index: 30;
+    padding: 8px 14px;
+    border: 1px solid var(--o3d-accent);
+    border-radius: var(--o3d-radius-sm);
+    background: var(--o3d-bg);
+    color: var(--o3d-accent);
+    font-size: 14px;
+}
+
+.skip-link:focus {
+    top: 12px;
+    text-decoration: none;
+}
+
+.site-header {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(255, 255, 255, 0.94);
+    border-bottom: 1px solid var(--o3d-line);
+    backdrop-filter: blur(10px);
+}
+
+.site-header__inner {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    max-width: var(--o3d-maxw);
+    margin: 0 auto;
+    padding: 12px var(--o3d-gutter);
+}
+
+.brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--o3d-ink);
+    flex: none;
+}
+
+.brand:hover {
+    color: var(--o3d-ink);
+    text-decoration: none;
+}
+
+.brand__mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: var(--o3d-ink);
+    color: #ffffff;
+}
+
+.brand__name {
+    font-family: var(--o3d-mono);
+    font-weight: 700;
+    font-size: 17px;
+    letter-spacing: -0.02em;
+}
+
+.nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.nav a {
+    padding: 6px 12px;
+    border-radius: var(--o3d-radius-sm);
+    color: var(--o3d-muted);
+    font-size: 15px;
+}
+
+.nav a:hover {
+    color: var(--o3d-ink);
+    background: var(--o3d-wash);
+    text-decoration: none;
+}
+
+.nav a[data-active="true"] {
+    color: var(--o3d-ink);
+    font-weight: 600;
+}
+
+.nav a[data-active="true"]::after {
+    content: "";
+    display: block;
+    height: 2px;
+    margin-top: 3px;
+    border-radius: 1px;
+    background: var(--o3d-accent);
+}
+
+.header-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-left: auto;
+}
+
+.header-chip {
+    padding: 3px 11px;
+    border: 1px solid var(--o3d-line);
+    border-radius: 999px;
+    color: var(--o3d-muted);
+    font-family: var(--o3d-mono);
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.nav-source {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: 6px 15px;
+    border: 1px solid var(--o3d-line-strong);
+    border-radius: 999px;
+    color: var(--o3d-ink);
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.nav-source:hover {
+    border-color: var(--o3d-accent);
+    color: var(--o3d-accent);
+    text-decoration: none;
+}
+
+.menu-toggle {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    padding: 6px 14px;
+    border: 1px solid var(--o3d-line-strong);
+    border-radius: 999px;
+    background: var(--o3d-bg);
+    color: var(--o3d-ink);
+    font-size: 14px;
+}
+
+.menu-toggle:hover {
+    border-color: var(--o3d-accent);
+    color: var(--o3d-accent);
+}
+
+@media (max-width: 759px) {
+    .site-header__inner {
+        flex-wrap: wrap;
+        gap: 10px 12px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+    }
+
+    .header-chip,
+    .nav-source {
+        display: none;
+    }
+
+    .menu-toggle {
+        display: inline-flex;
+    }
+
+    .nav {
+        order: 3;
+        width: 100%;
+        flex-direction: column;
+        gap: 2px;
+        padding-top: 6px;
+        border-top: 1px solid var(--o3d-line);
+    }
+
+    .nav[data-open="false"] {
+        display: none;
+    }
+
+    .nav a {
+        padding: 9px 8px;
+        font-size: 15px;
+    }
+
+    .nav a[data-active="true"]::after {
+        display: none;
+    }
+
+    .nav a[data-active="true"] {
+        color: var(--o3d-accent);
+    }
+}
+</style>
+
+<script client>
+const NAV_BY_PATH = {
+    "/": "home",
+    "/features": "features",
+    "/roadmap": "roadmap",
+};
+
+export default class SiteHeader {
+    public activeId: string = "";
+    public open: boolean = false;
+
+    onMount() {
+        this.resolveActive();
+    }
+
+    menuLabel() {
+        return this.open ? "Close" : "Menu";
+    }
+
+    toggleMenu() {
+        this.open = !this.open;
+    }
+
+    resolveActive() {
+        if (typeof window === "undefined" || !window.location) return;
+        const path = (window.location.pathname || "/").replace(/\/+$/, "") || "/";
+        this.activeId = NAV_BY_PATH[path] ?? "";
+    }
+}
+</script>

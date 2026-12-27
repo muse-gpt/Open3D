@@ -1,0 +1,324 @@
+<template>
+    <SiteShell page="roadmap">
+        <div class="page-head reveal">
+            <div class="container">
+                <p class="kicker">Roadmap</p>
+                <h1>What is finished, what is next, and what stays out.</h1>
+                <p class="lead">
+                    Open3D is in development and has no public release. This page records
+                    capability status against the public source tree; it is not a
+                    date-based release promise.
+                </p>
+            </div>
+        </div>
+
+        <div class="container">
+            <section class="section reveal">
+                <div class="section-head">
+                    <h2>Status board</h2>
+                    <p>
+                        Three buckets, checked against the code rather than intent. If a
+                        line here names an entry point, that entry point exists in the
+                        source today.
+                    </p>
+                </div>
+
+                <div class="road-board">
+                    <article class="card road-col">
+                        <span class="chip chip--accent">
+                            <span class="status-dot status-dot--on"></span>
+                            Available now
+                        </span>
+                        <h3>In the source tree</h3>
+                        <ul>
+                            <li>
+                                Revisioned document core: atomic batches, undo and redo,
+                                snapshots and stale-base refusal.
+                            </li>
+                            <li>
+                                Modelling: procedural geometry, topology edits, UV seams
+                                and unwrap, modifiers, materials and textures.
+                            </li>
+                            <li>
+                                Rigging and animation: skeletons, weights, shape keys,
+                                clips, face controls, expressions and face performance.
+                            </li>
+                            <li>
+                                Garment fitting, wardrobe outfits, audio timeline and WAV
+                                export.
+                            </li>
+                            <li>
+                                Native render passes, typed picking and the optional D3D12
+                                GPU backend.
+                            </li>
+                            <li>
+                                Mesh, motion and pose import; OBJ and GLB export.
+                            </li>
+                            <li>
+                                Node-API addon for win32-x64, the WebAssembly runtime
+                                package, Rust acceptance tests and TypeScript CI on Ubuntu
+                                and Windows.
+                            </li>
+                        </ul>
+                    </article>
+
+                    <article class="card road-col">
+                        <span class="chip chip--dashed">
+                            <span class="status-dot status-dot--signal"></span>
+                            Next
+                        </span>
+                        <h3>Prepared or declared</h3>
+                        <ul>
+                            <li>
+                                <b>npm publication.</b>{{ ' ' }}The publishing workflow
+                                <code>publish-npm.yml</code>, the package manifest
+                                <code>nifty.config.ts</code>{{ ' ' }}and three packages at version
+                                <code>0.0.1</code>{{ ' ' }}are in the repository; nothing is on the
+                                registry yet.
+                            </li>
+                            <li>
+                                <b>USDZ export.</b>{{ ' ' }}The only format named as planned by
+                                <code>contract().formats.planned</code>; no encoder exists
+                                in the repository.
+                            </li>
+                            <li>
+                                <b>Release artifacts.</b>{{ ' ' }}Tags, changelogs and binaries
+                                follow the first npm publication; the Releases page is
+                                empty today.
+                            </li>
+                        </ul>
+                    </article>
+
+                    <article class="card road-col road-col--out">
+                        <span class="chip">
+                            <span class="status-dot status-dot--off"></span>
+                            Out of scope here
+                        </span>
+                        <h3>Not planned in this repository</h3>
+                        <ul>
+                            <li>
+                                <b>Desktop editor, viewport window and installers.</b>{{ ' ' }}The repository is scoped to the headless modelling library
+                                and SDK.
+                            </li>
+                            <li>
+                                <b>Cloth simulation.</b>{{ ' ' }}Garment fitting is derived
+                                geometry; rigid follow leaves cuff and seam gaps under an
+                                arm action.
+                            </li>
+                            <li>
+                                <b>Finished character art.</b>{{ ' ' }}Bundled anime and synthetic
+                                models are code presets and fixtures for testing the
+                                pipeline, not production assets.
+                            </li>
+                        </ul>
+                    </article>
+                </div>
+            </section>
+
+            <section class="section reveal">
+                <div class="section-head">
+                    <h2>Capability gates</h2>
+                    <p>
+                        How each area is checked in the repository. Run the commands from
+                        the repository root; they are the same steps the TypeScript
+                        workflow uses.
+                    </p>
+                </div>
+
+                <div class="table-wrap">
+                    <table class="matrix road-table">
+                        <thead>
+                            <tr>
+                                <th>Gate</th>
+                                <th>State</th>
+                                <th>Evidence in the repository</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="row in gates()" :key="row.gate">
+                                <td class="name">{{ row.gate }}</td>
+                                <td class="state" :class="stateClass(row.state)">{{ row.state }}</td>
+                                <td>{{ row.evidence }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <p class="road-note">
+                    Boundary worth stating: the D3D12 appearance backend reports
+                    unsupported for tangent-space normal maps and packed metallic,
+                    metallic or emission maps instead of approximating them. The
+                    software raster path remains the reference for those materials.
+                </p>
+            </section>
+
+            <section class="section road-follow reveal">
+                <div class="road-follow__panel">
+                    <div>
+                        <p class="road-follow__kicker">Follow the source</p>
+                        <h2>Progress lands on the dev branch.</h2>
+                        <p class="road-follow__text">
+                            Build instructions, the contract surface and the test commands
+                            are in the repository. Issues and proposals are tracked on
+                            GitHub; release artifacts will appear on the Releases page,
+                            currently empty.
+                        </p>
+                    </div>
+                    <div class="road-follow__cta">
+                        <a class="btn btn--primary" href="https://github.com/muse-gpt/Open3D" rel="noopener">
+                            Open the repository
+                        </a>
+                        <a class="btn btn--ghost" href="https://github.com/muse-gpt/Open3D/issues" rel="noopener">
+                            Browse issues
+                        </a>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </SiteShell>
+</template>
+
+<style>
+.road-board {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+    align-items: start;
+}
+
+.road-col h3 {
+    margin-top: 14px;
+}
+
+.road-col b {
+    color: var(--o3d-ink);
+    font-weight: 600;
+}
+
+.road-col--out {
+    border-style: dashed;
+}
+
+.road-plan {
+    color: #b45309;
+}
+
+.road-table {
+    min-width: 720px;
+}
+
+.road-note {
+    max-width: 860px;
+    margin-top: 16px;
+    color: var(--o3d-muted);
+    font-size: 14px;
+    line-height: 1.7;
+}
+
+.road-follow__panel {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 24px 40px;
+    padding: 34px 36px;
+    border: 1px solid var(--o3d-line-strong);
+    border-radius: var(--o3d-radius);
+}
+
+.road-follow__kicker {
+    margin-bottom: 10px;
+    color: var(--o3d-accent);
+    font-family: var(--o3d-mono);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.road-follow h2 {
+    font-size: clamp(1.5rem, 2.9vw, 2rem);
+}
+
+.road-follow__text {
+    max-width: 620px;
+    margin-top: 12px;
+    color: var(--o3d-muted);
+    font-size: 15px;
+    line-height: 1.7;
+}
+
+.road-follow__cta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+@media (max-width: 1000px) {
+    .road-board {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 759px) {
+    .road-follow__panel {
+        padding: 24px 20px;
+    }
+}
+</style>
+
+<script client>
+export default class RoadmapPage {
+    static meta() {
+        return {
+            title: "Roadmap — Open3D",
+            description:
+                "Open3D capability status against the public source tree: what is available now, what is prepared or declared next, what stays out of this repository, and how each gate is checked.",
+        };
+    }
+
+    stateClass(value) {
+        if (value === "available") return "state--yes";
+        if (value === "planned") return "road-plan";
+        return "state--none";
+    }
+
+    gates() {
+        return [
+            {
+                gate: "Rust workspace and acceptance suite",
+                state: "available",
+                evidence: "cargo check --locked --workspace --all-targets and cargo test --locked -p open3d-acceptance.",
+            },
+            {
+                gate: "TypeScript SDK and Node-API addon",
+                state: "available",
+                evidence: "pnpm run build compiles the release addon, stages it and builds @wae/open-3d; pnpm run test runs the SDK suite.",
+            },
+            {
+                gate: "WebAssembly runtime package",
+                state: "available",
+                evidence: "@wae/open-3d-unknown-wasm32 lives under projects/open3d.ts/platforms; scripts/build-wasm.mjs stages it with wasm-pack.",
+            },
+            {
+                gate: "Packed install check",
+                state: "available",
+                evidence: "pnpm run test:install packs the published packages and runs the modelling and rigging chain from an empty project.",
+            },
+            {
+                gate: "npm registry publication",
+                state: "not published",
+                evidence: "publish-npm.yml, nifty.config.ts and version 0.0.1 are in the repository; packages are not on the registry.",
+            },
+            {
+                gate: "USDZ export",
+                state: "planned",
+                evidence: "Listed in contract().formats.planned; OBJ and GLB are the only shipped encoders.",
+            },
+            {
+                gate: "Desktop editor and viewport window",
+                state: "out of scope",
+                evidence: "Repository scoped to the headless modelling library and SDK.",
+            },
+        ];
+    }
+}
+</script>

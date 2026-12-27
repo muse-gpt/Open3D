@@ -29,6 +29,16 @@ importers:
 
   projects/open3d.ts/platforms/open-3d-win32-x64: {}
 
+  projects/open3d.ts/sites/homepage:
+    dependencies:
+      '@vmz/core':
+        specifier: 0.3.20
+        version: 0.3.20
+    devDependencies:
+      '@vmz/vmz':
+        specifier: 0.3.20
+        version: 0.3.20(typescript@5.9.3)
+
 packages:
 
   '@doki-land/nifty-darwin-arm64@0.1.17':
@@ -67,6 +77,72 @@ packages:
   '@vmz/commander@0.2.8':
     resolution: {integrity: sha512-hDTOJGKHam1+GYnOJY8M0yqctrBt8RfdkvUVmkeu1LQVRyfWRZ8kqWnTdYcW8PoCWKP4DdDpcWJrbmI7rn68Bg==}
     engines: {node: '>=20'}
+
+  '@vmz/commander@0.3.20':
+    resolution: {integrity: sha512-P4aBdqiCdZxWMg9Stb8kvbrpPDsH+OC7RVwTnNtf84No7u+OMsmMpnlYK5rZl0Lx685Kr382d8mYO0XZZB/m1w==}
+    engines: {node: ^18.20.8 || ^20.19.0 || ^22.14.0 || >=24.12.0}
+
+  '@vmz/core@0.3.20':
+    resolution: {integrity: sha512-adWqza/7qdIgwuHX7mA9nU9vWMGVqO3vi7TMYVxUrEJ5CkEvjGUr3wHAbX9Sq+7X6Y2MpxwsKcCRjI8frcq15g==}
+    engines: {node: ^18.20.8 || ^20.19.0 || ^22.14.0 || >=24.12.0}
+
+  '@vmz/diagnostic@0.3.20':
+    resolution: {integrity: sha512-s225dFhbaf+Xta5P7zsuTgrVyg/8DfrdTcadwZ9ooQVlu3OlU3MHzwKBQKAntgE/MGQ8Hcsu8r7mtVHqG0jvHQ==}
+    engines: {node: ^18.20.8 || ^20.19.0 || ^22.14.0 || >=24.12.0}
+
+  '@vmz/plugin@0.3.20':
+    resolution: {integrity: sha512-jnjmWnc+mWmk0umG1C1z/BM7+/5y78s0imGPuYnmlTrGbmU42VGs6CUOPg20GLWNku6pfqOwK0Jtw4ZCaCOBzw==}
+    engines: {node: ^18.20.8 || ^20.19.0 || ^22.14.0 || >=24.12.0}
+
+  '@vmz/protocol@0.3.20':
+    resolution: {integrity: sha512-0qoFey9zc8xxqYbq2sIx1vrKz5uq9K7AfMRrE07sOuYY4U4OvNh+BJmDnnKcM6pvFd0NE+MHeAjeaNby+5xOmQ==}
+    engines: {node: ^18.20.8 || ^20.19.0 || ^22.14.0 || >=24.12.0}
+
+  '@vmz/vmz-darwin-arm64@0.3.20':
+    resolution: {integrity: sha512-4yHGE+ECQBsZovgbyeQvY/WWbljpvdkJp/uzbsBMhLmZMkUVx7+MHcVDQZYHMCxxpG+pPO0R8I2NNo2f7yWsUg==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@vmz/vmz-darwin-x64@0.3.20':
+    resolution: {integrity: sha512-q/kSkxO+PdpUvvwdW/wKPkqhXFM4vyCl2JQjWQYjxIWfi2p3PRAE/r9X6EApzQz7gcfgtvowwSRyPWgJB2ECFQ==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@vmz/vmz-linux-arm64@0.3.20':
+    resolution: {integrity: sha512-gcDNlzyLsxeDgfWuEMafAXxnkoCkqN52rPLHOJf5YYT0V/dc31rmksvmkqQk6NnXIxRCT3NxL5igafzUUlwRUA==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@vmz/vmz-linux-x64@0.3.20':
+    resolution: {integrity: sha512-PahOupEVBKJYDmAqPnntnAK7+7vsSyDKpppIXUIRloQ43PxtXz2CnxnoW4Vr4DczUyoZG9cX+4bz+EqCSVWJjg==}
+    cpu: [x64]
+    os: [linux]
+
+  '@vmz/vmz-win32-arm64@0.3.20':
+    resolution: {integrity: sha512-kGTVUHWgcdXpEnRXT1mKUJ53KuGd+Tt2l3+GX2rXHV6674QHsmEYr74gw8sErVs/d2URqkkHnvkEAzn4J/CBhA==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@vmz/vmz-win32-x64@0.3.20':
+    resolution: {integrity: sha512-E6Wp9KglwHqdiRSKqRvUzBt5/IyVwKlUd9QdubHUTIV/fL3jupvpVuTozWojEouO+Kh+rN7ZJKh99qkJu7zRdA==}
+    cpu: [x64]
+    os: [win32]
+
+  '@vmz/vmz@0.3.20':
+    resolution: {integrity: sha512-uObFLMhT2TnhPbNonkYYY8kbJy8WzI1tn1KoVgCxXvW6vv1OfofMPxEpw350vNz6Ezf1FtlvMUAdilu1JxJnoQ==}
+    engines: {node: ^18.20.8 || ^20.19.0 || ^22.14.0 || >=24.12.0}
+    hasBin: true
+    peerDependencies:
+      '@vmz/plugin-markdown-it': 0.3.20
+      '@vmz/test': 0.3.20
+      typescript: ^5.8.3
+    peerDependenciesMeta:
+      '@vmz/plugin-markdown-it':
+        optional: true
+      '@vmz/test':
+        optional: true
+      typescript:
+        optional: true
 
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
@@ -108,6 +184,59 @@ snapshots:
       undici-types: 6.21.0
 
   '@vmz/commander@0.2.8': {}
+
+  '@vmz/commander@0.3.20': {}
+
+  '@vmz/core@0.3.20':
+    optionalDependencies:
+      '@vmz/vmz-darwin-arm64': 0.3.20
+      '@vmz/vmz-darwin-x64': 0.3.20
+      '@vmz/vmz-linux-arm64': 0.3.20
+      '@vmz/vmz-linux-x64': 0.3.20
+      '@vmz/vmz-win32-arm64': 0.3.20
+      '@vmz/vmz-win32-x64': 0.3.20
+
+  '@vmz/diagnostic@0.3.20': {}
+
+  '@vmz/plugin@0.3.20':
+    dependencies:
+      '@vmz/protocol': 0.3.20
+
+  '@vmz/protocol@0.3.20': {}
+
+  '@vmz/vmz-darwin-arm64@0.3.20':
+    optional: true
+
+  '@vmz/vmz-darwin-x64@0.3.20':
+    optional: true
+
+  '@vmz/vmz-linux-arm64@0.3.20':
+    optional: true
+
+  '@vmz/vmz-linux-x64@0.3.20':
+    optional: true
+
+  '@vmz/vmz-win32-arm64@0.3.20':
+    optional: true
+
+  '@vmz/vmz-win32-x64@0.3.20':
+    optional: true
+
+  '@vmz/vmz@0.3.20(typescript@5.9.3)':
+    dependencies:
+      '@vmz/commander': 0.3.20
+      '@vmz/core': 0.3.20
+      '@vmz/diagnostic': 0.3.20
+      '@vmz/plugin': 0.3.20
+      '@vmz/protocol': 0.3.20
+    optionalDependencies:
+      '@vmz/vmz-darwin-arm64': 0.3.20
+      '@vmz/vmz-darwin-x64': 0.3.20
+      '@vmz/vmz-linux-arm64': 0.3.20
+      '@vmz/vmz-linux-x64': 0.3.20
+      '@vmz/vmz-win32-arm64': 0.3.20
+      '@vmz/vmz-win32-x64': 0.3.20
+      typescript: 5.9.3
 
   typescript@5.9.3: {}
 
