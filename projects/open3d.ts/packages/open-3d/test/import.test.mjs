@@ -951,6 +951,104 @@ test('Quake MDL imports palette-decoded skin and first frame', async () => {
     await assert.rejects(() => importAsset({ format: 'mdl', source: new Uint8Array(Buffer.from('IDST', 'ascii')) }), /IDST|IDPO/i);
 });
 
+test('OpenGEX imports metric units transforms materials and UVs', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+    const source = new TextEncoder().encode([
+        'Metric (key = "distance") { float { 0.001 } }',
+        'Metric (key = "up") { string { "y" } }',
+        'Material $mat {',
+        '  Name { string { "Paint" } }',
+        '  Color (attrib = "diffuse") { float[3] { {1, 0, 0} } }',
+        '  Texture (attrib = "diffuse") { string { "tex.png" } }',
+        '}',
+        'GeometryObject $geo {',
+        '  Name { string { "Tri" } }',
+        '  Mesh (primitive = "triangles") {',
+        '    VertexArray (attrib = "position") { float[3] { {0, 0, 0}, {10, 0, 0}, {0, 10, 0} } }',
+        '    VertexArray (attrib = "texcoord") { float[2] { {0, 0}, {1, 0}, {0, 1} } }',
+        '    IndexArray { uint32[3] { {0, 1, 2} } }',
+        '  }',
+        '}',
+        'GeometryNode $node {',
+        '  Name { string { "Tri" } }',
+        '  ObjectRef { ref { $geo } }',
+        '  MaterialRef { ref { $mat } }',
+        '  Transform { float[12] { {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {5, 0, 0} } }',
+        '}',
+    ].join('\n'));
+    const imported = await importAsset({ format: 'ogex', source, resources: { 'tex.png': png } });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 1);
+    assert.equal(imported.report.uvCorners, 3);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [5, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [15, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'ogex', source, strict: true }), /tex/);
+    await assert.rejects(() => importAsset({ format: 'ogex', source: new TextEncoder().encode('GeometryObject $broken { }') }), /Mesh|ogex/i);
+});
+
+test('Open Inventor ASCII imports scene graph transforms materials and UVs', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+    const source = new TextEncoder().encode([
+        '#Inventor V2.1 ascii',
+        'Separator "Tri" {',
+        '  Transform { translation 5 0 0 }',
+        '  Material { diffuseColor 1 0 0 shininess 0.2 }',
+        '  Texture2 { filename "tex.png" }',
+        '  Coordinate3 { point [ 0 0 0, 10 0 0, 0 10 0 ] }',
+        '  TextureCoordinate2 { point [ 0 0, 1 0, 0 1 ] }',
+        '  IndexedFaceSet { coordIndex [ 0, 1, 2, -1 ] textureCoordIndex [ 0, 1, 2, -1 ] }',
+        '}',
+    ].join('\n'));
+    const imported = await importAsset({ format: 'iv', source, resources: { 'tex.png': png } });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 1);
+    assert.equal(imported.report.uvCorners, 3);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [5, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [15, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'inventor', source, strict: true }), /tex/);
+    await assert.rejects(() => importAsset({ format: 'iv', source: new TextEncoder().encode('#Inventor V2.1 binary\n') }), /ASCII/i);
+    await assert.rejects(() => importAsset({ format: 'iv', source: new TextEncoder().encode('not inventor') }), /Inventor/i);
+});
+
+test('POV-Ray mesh2 imports texture lists and modifiers through the public API', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+    const source = new TextEncoder().encode([
+        'mesh2 {',
+        '  vertex_vectors { 3, <0, 0, 0>, <10, 0, 0>, <0, 10, 0> }',
+        '  uv_vectors { 3, <0, 0>, <1, 0>, <0, 1> }',
+        '  texture_list { 1, texture { pigment { rgb <1, 0, 0> image_map { png "tex.png" } } finish { phong 0.2 } } }',
+        '  face_indices { 1, <0, 1, 2>, 0 }',
+        '}',
+        'translate <5, 0, 0>',
+    ].join('\n'));
+    const imported = await importAsset({ format: 'pov', source, resources: { 'tex.png': png } });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 1);
+    assert.equal(imported.report.uvCorners, 3);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [5, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [15, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'pov', source, strict: true }), /tex/);
+    await assert.rejects(() => importAsset({ format: 'pov', source: new TextEncoder().encode('sphere { <0,0,0>, 1 }') }), /mesh2/i);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'usd', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();

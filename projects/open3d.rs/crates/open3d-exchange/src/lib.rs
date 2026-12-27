@@ -32,8 +32,12 @@ mod md5mesh;
 mod mdl;
 mod ms3d;
 mod off;
+mod ogex;
 mod ogre;
+mod inventor;
 mod pmd;
+mod pov;
+mod spatial;
 mod ply;
 mod pmx;
 mod scene;
@@ -189,6 +193,12 @@ pub enum AssetFormat {
     B3d,
     /// Quake I `.mdl` IDPO version 6 first frame with palette skin.
     Mdl,
+    /// OpenGEX 3.0 OpenDDL text scene.
+    Ogex,
+    /// Open Inventor ASCII `.iv` scene graph.
+    Inventor,
+    /// POV-Ray text scene `mesh2` primitives.
+    Pov,
 }
 
 impl AssetFormat {
@@ -236,8 +246,11 @@ impl AssetFormat {
             "md5mesh" => Ok(Self::Md5Mesh),
             "b3d" => Ok(Self::B3d),
             "mdl" => Ok(Self::Mdl),
+            "ogex" => Ok(Self::Ogex),
+            "iv" | "inventor" => Ok(Self::Inventor),
+            "pov" => Ok(Self::Pov),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf`, `vox`, `x`, `lwo`, `md2`, `ase`, `smd`, `ogre`, `irrmesh`, `md3`, `md5mesh`, `b3d` or `mdl`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf`, `vox`, `x`, `lwo`, `md2`, `ase`, `smd`, `ogre`, `irrmesh`, `md3`, `md5mesh`, `b3d`, `mdl`, `ogex`, `iv` or `pov`"
             ))),
         }
     }
@@ -478,6 +491,18 @@ pub fn import_asset_with_entry(
         }
         AssetFormat::Mdl => {
             let (document, report) = mdl::import_mdl_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Ogex => {
+            let (document, report) = ogex::import_ogex_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Inventor => {
+            let (document, report) = inventor::import_inventor_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Pov => {
+            let (document, report) = pov::import_pov_asset(bytes, resources, strict, resource_root)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
@@ -4212,5 +4237,103 @@ mesh {\n\
         assert!(max.iter().zip([10.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
         assert!(import_asset_with_strictness(AssetFormat::Mdl, &bytes, &BTreeMap::new(), true, None).is_err());
         assert!(import_asset(AssetFormat::Mdl, b"IDST").is_err());
+    }
+
+    #[test]
+    fn ogex_reads_metric_transform_material_and_uvs() {
+        let text = b"Metric (key = \"distance\") { float { 0.001 } }\n\
+Metric (key = \"up\") { string { \"y\" } }\n\
+Material $mat {\n\
+  Name { string { \"Paint\" } }\n\
+  Color (attrib = \"diffuse\") { float[3] { {1, 0, 0} } }\n\
+  Texture (attrib = \"diffuse\") { string { \"tex.png\" } }\n\
+}\n\
+GeometryObject $geo {\n\
+  Name { string { \"Tri\" } }\n\
+  Mesh (primitive = \"triangles\") {\n\
+    VertexArray (attrib = \"position\") { float[3] { {0, 0, 0}, {10, 0, 0}, {0, 10, 0} } }\n\
+    VertexArray (attrib = \"texcoord\") { float[2] { {0, 0}, {1, 0}, {0, 1} } }\n\
+    IndexArray { uint32[3] { {0, 1, 2} } }\n\
+  }\n\
+}\n\
+GeometryNode $node {\n\
+  Name { string { \"Tri\" } }\n\
+  ObjectRef { ref { $geo } }\n\
+  MaterialRef { ref { $mat } }\n\
+  Transform { float[12] { {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {5, 0, 0} } }\n\
+}\n";
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Ogex, text, &resources, false, None).expect("ogex imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("ogex doc json");
+        let (min, max) = vertex_bounds(&doc, "Tri");
+        assert!(min.iter().zip([5.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([15.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Ogex, text, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Ogex, b"GeometryObject $broken { }").is_err());
+    }
+
+    #[test]
+    fn inventor_reads_ascii_scene_graph_and_rejects_binary_header() {
+        let text = b"#Inventor V2.1 ascii\n\
+Separator \"Tri\" {\n\
+  Transform { translation 5 0 0 }\n\
+  Material { diffuseColor 1 0 0 shininess 0.2 }\n\
+  Texture2 { filename \"tex.png\" }\n\
+  Coordinate3 { point [ 0 0 0, 10 0 0, 0 10 0 ] }\n\
+  TextureCoordinate2 { point [ 0 0, 1 0, 0 1 ] }\n\
+  IndexedFaceSet { coordIndex [ 0, 1, 2, -1 ] textureCoordIndex [ 0, 1, 2, -1 ] }\n\
+}\n";
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Inventor, text, &resources, false, None).expect("inventor imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("inventor doc json");
+        let (min, max) = vertex_bounds(&doc, "Tri");
+        assert!(min.iter().zip([5.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([15.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Inventor, text, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Inventor, b"#Inventor V2.1 binary\n").is_err());
+        assert!(import_asset(AssetFormat::Inventor, b"not an inventor file").is_err());
+    }
+
+    #[test]
+    fn pov_reads_mesh2_texture_lists_and_translates_modifiers() {
+        let text = b"mesh2 {\n\
+  vertex_vectors { 3, <0, 0, 0>, <10, 0, 0>, <0, 10, 0> }\n\
+  uv_vectors { 3, <0, 0>, <1, 0>, <0, 1> }\n\
+  texture_list { 1, texture { pigment { rgb <1, 0, 0> image_map { png \"tex.png\" } } finish { phong 0.2 } } }\n\
+  face_indices { 1, <0, 1, 2>, 0 }\n\
+}\n\
+translate <5, 0, 0>\n";
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Pov, text, &resources, false, None).expect("pov imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("pov doc json");
+        let (min, max) = vertex_bounds(&doc, "pov_mesh2_1");
+        assert!(min.iter().zip([5.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([15.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Pov, text, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Pov, b"sphere { <0,0,0>, 1 }").is_err());
     }
 }
