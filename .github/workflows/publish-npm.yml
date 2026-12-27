@@ -41,14 +41,20 @@ jobs:
         include:
           - target: win32-x64
             os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
           - target: darwin-x64
             os: macos-15-intel
+            rust_target: x86_64-apple-darwin
           - target: darwin-arm64
-            os: macos-15
+            os: macos-15-intel
+            rust_target: aarch64-apple-darwin
+            cross_target: aarch64-apple-darwin
           - target: linux-x64
             os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
           - target: linux-arm64
             os: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     env:
       CARGO_BUILD_JOBS: "2"
@@ -64,9 +70,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-11-07
+          targets: ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: publish-native-${{ matrix.target }}
+      - name: Configure cross compilation
+        if: matrix.cross_target
+        shell: bash
+        run: |
+          echo "CARGO_BUILD_TARGET=${{ matrix.cross_target }}" >> "$GITHUB_ENV"
+          echo "OPEN3D_NATIVE_TARGET=${{ matrix.target }}" >> "$GITHUB_ENV"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Build and stage native addon
@@ -75,14 +88,25 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          CROSS: ${{ matrix.cross_target }}
         run: |
           set -euo pipefail
           node <<'NODE'
           const fs = require('node:fs');
           const path = require('node:path');
+          const { execFileSync } = require('node:child_process');
           const target = process.env.TARGET;
+          const cross = process.env.CROSS || '';
           const file = `projects/open3d.ts/platforms/open-3d-${target}/open-3d.${target}.node`;
           if (!fs.existsSync(file)) throw new Error(`missing ${file}`);
+          if (cross) {
+            const arches = execFileSync('lipo', ['-archs', file], { encoding: 'utf8' }).trim();
+            if (!arches.split(/\s+/).includes('arm64')) throw new Error(`expected arm64 addon, got ${arches}`);
+            const symbols = execFileSync('nm', ['-gU', file], { encoding: 'utf8' });
+            if (!symbols.includes('_napi_register_module_v1')) throw new Error('missing N-API module registration symbol');
+            console.log('cross addon check ok:', target, cross, arches);
+            process.exit(0);
+          }
           const native = require(path.resolve(file));
           if (typeof native.version !== 'function' || typeof native.build !== 'function') {
             throw new Error(`unexpected addon exports: ${Object.keys(native).join(',')}`);
