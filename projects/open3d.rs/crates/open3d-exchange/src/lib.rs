@@ -15,6 +15,7 @@ mod b3d;
 mod bvh;
 mod collada;
 mod companion;
+mod dff;
 mod directx;
 mod dxf;
 mod fbx;
@@ -26,6 +27,7 @@ mod max;
 mod maya;
 mod maya_anim;
 mod maya_skin;
+mod mdc;
 mod md2;
 mod md3;
 mod md5mesh;
@@ -51,6 +53,7 @@ mod three_ds;
 mod threemf;
 mod unity;
 mod usda;
+mod usdz;
 mod vox;
 mod vtk;
 mod web3d;
@@ -217,6 +220,12 @@ pub enum AssetFormat {
     Medit,
     /// Quake II IBSP version 38 map.
     Q2Bsp,
+    /// RenderWare binary stream clump with static atomic geometry.
+    Dff,
+    /// Return to Castle Wolfenstein MDC static first frame.
+    Mdc,
+    /// USDZ archive wrapping an ASCII USDA layer and texture members.
+    Usdz,
 }
 
 impl AssetFormat {
@@ -273,8 +282,11 @@ impl AssetFormat {
             "vtk" => Ok(Self::Vtk),
             "medit" | "mesh" => Ok(Self::Medit),
             "q2bsp" | "q2" => Ok(Self::Q2Bsp),
+            "dff" => Ok(Self::Dff),
+            "mdc" => Ok(Self::Mdc),
+            "usdz" => Ok(Self::Usdz),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf`, `vox`, `x`, `lwo`, `md2`, `ase`, `smd`, `ogre`, `irrmesh`, `md3`, `md5mesh`, `b3d`, `mdl`, `ogex`, `iv`, `pov`, `nff`, `xgl`, `q3bsp`, `vtk`, `medit` or `q2bsp`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf`, `vox`, `x`, `lwo`, `md2`, `ase`, `smd`, `ogre`, `irrmesh`, `md3`, `md5mesh`, `b3d`, `mdl`, `ogex`, `iv`, `pov`, `nff`, `xgl`, `q3bsp`, `vtk`, `medit`, `q2bsp`, `dff`, `mdc` or `usdz`"
             ))),
         }
     }
@@ -551,6 +563,18 @@ pub fn import_asset_with_entry(
         }
         AssetFormat::Q2Bsp => {
             let (document, report) = q2bsp::import_q2bsp_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Dff => {
+            let (document, report) = dff::import_dff_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Mdc => {
+            let (document, report) = mdc::import_mdc_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Usdz => {
+            let (document, report) = usdz::import_usdz_asset(bytes, resources, strict, resource_root)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
@@ -4691,5 +4715,315 @@ End
         let mut wrong_version = data.clone();
         wrong_version[4..8].copy_from_slice(&46i32.to_le_bytes());
         assert!(import_asset(AssetFormat::Q2Bsp, &wrong_version).is_err());
+    }
+
+    #[test]
+    fn dff_reads_rw_clump_atomic_geometry() {
+        fn chunk(id: u32, version: u32, payload: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(12 + payload.len());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&version.to_le_bytes());
+            out.extend_from_slice(payload);
+            out
+        }
+        let rw_version = 0x1803_FFFFu32;
+        let mut geom_struct = Vec::new();
+        geom_struct.extend_from_slice(&0u16.to_le_bytes());
+        geom_struct.push(0);
+        geom_struct.push(0);
+        geom_struct.extend_from_slice(&1u32.to_le_bytes());
+        geom_struct.extend_from_slice(&3u32.to_le_bytes());
+        geom_struct.extend_from_slice(&1u32.to_le_bytes());
+        for value in [1u16, 0, 0, 2] {
+            geom_struct.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [0.0f32, 0.0, 0.0, 10.0] {
+            geom_struct.extend_from_slice(&value.to_le_bytes());
+        }
+        geom_struct.extend_from_slice(&1u32.to_le_bytes());
+        geom_struct.extend_from_slice(&0u32.to_le_bytes());
+        for point in [[0.0f32, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]] {
+            for value in point {
+                geom_struct.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let mut material_struct = Vec::new();
+        material_struct.extend_from_slice(&0u32.to_le_bytes());
+        material_struct.extend_from_slice(&[255, 0, 0, 255]);
+        material_struct.extend_from_slice(&0u32.to_le_bytes());
+        material_struct.extend_from_slice(&0u32.to_le_bytes());
+        for value in [1.0f32, 0.0, 1.0] {
+            material_struct.extend_from_slice(&value.to_le_bytes());
+        }
+        let material = chunk(0x0007, rw_version, &chunk(0x0001, rw_version, &material_struct));
+        let mut mat_list_struct = Vec::new();
+        mat_list_struct.extend_from_slice(&1u32.to_le_bytes());
+        mat_list_struct.extend_from_slice(&(-1i32).to_le_bytes());
+        let mut mat_list = chunk(0x0001, rw_version, &mat_list_struct);
+        mat_list.extend_from_slice(&material);
+        let mut geometry = chunk(0x0001, rw_version, &geom_struct);
+        geometry.extend_from_slice(&chunk(0x0008, rw_version, &mat_list));
+        let geometry = chunk(0x000F, rw_version, &geometry);
+        let mut geom_list_struct = Vec::new();
+        geom_list_struct.extend_from_slice(&1u32.to_le_bytes());
+        let mut geom_list = chunk(0x0001, rw_version, &geom_list_struct);
+        geom_list.extend_from_slice(&geometry);
+        let geom_list = chunk(0x001A, rw_version, &geom_list);
+
+        let mut frame_struct = Vec::new();
+        frame_struct.extend_from_slice(&1u32.to_le_bytes());
+        for value in [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] {
+            frame_struct.extend_from_slice(&value.to_le_bytes());
+        }
+        frame_struct.extend_from_slice(&(-1i32).to_le_bytes());
+        frame_struct.extend_from_slice(&0u32.to_le_bytes());
+        let frame_list = chunk(0x000E, rw_version, &chunk(0x0001, rw_version, &frame_struct));
+
+        let mut atomic_struct = Vec::new();
+        for value in [0u32, 0, 0, 0] {
+            atomic_struct.extend_from_slice(&value.to_le_bytes());
+        }
+        let atomic = chunk(0x0014, rw_version, &chunk(0x0001, rw_version, &atomic_struct));
+
+        let mut clump_struct = Vec::new();
+        clump_struct.extend_from_slice(&1u32.to_le_bytes());
+        let mut clump = chunk(0x0001, rw_version, &clump_struct);
+        clump.extend_from_slice(&frame_list);
+        clump.extend_from_slice(&geom_list);
+        clump.extend_from_slice(&atomic);
+        let data = chunk(0x0010, rw_version, &clump);
+
+        let imported = import_asset_with_strictness(AssetFormat::Dff, &data, &BTreeMap::new(), true, None)
+            .expect("dff imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 0);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("dff doc json");
+        let (min, max) = vertex_bounds(&doc, "dff_atomic_1");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Dff, b"NOTD", &BTreeMap::new(), true, None).is_err());
+        let bad = chunk(0x0010, rw_version, &chunk(0x0001, rw_version, &0u32.to_le_bytes()));
+        assert!(import_asset_with_strictness(AssetFormat::Dff, &bad, &BTreeMap::new(), true, None).is_err());
+    }
+
+    #[test]
+    fn mdc_reads_idpc_frame_and_compressed_vertices() {
+        let mut surface = vec![0u8; 124];
+        surface[0..4].copy_from_slice(&7u32.to_le_bytes());
+        surface[4..7].copy_from_slice(b"tri");
+        surface[72..76].copy_from_slice(&1u32.to_le_bytes());
+        surface[76..80].copy_from_slice(&1u32.to_le_bytes());
+        surface[80..84].copy_from_slice(&1u32.to_le_bytes());
+        surface[84..88].copy_from_slice(&3u32.to_le_bytes());
+        surface[88..92].copy_from_slice(&1u32.to_le_bytes());
+        let mut body = Vec::new();
+        let ofs_triangles = 124 + body.len();
+        for value in [0u32, 2, 1] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+        let ofs_shaders = 124 + body.len();
+        body.extend_from_slice(&vec![0u8; 68]);
+        let ofs_tex_coords = 124 + body.len();
+        for uv in [[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0]] {
+            for value in uv {
+                body.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let ofs_base = 124 + body.len();
+        for point in [[0i16, 0, 0], [640, 0, 0], [0, -640, 0]] {
+            for value in point {
+                body.extend_from_slice(&value.to_le_bytes());
+            }
+            body.extend_from_slice(&0u16.to_le_bytes());
+        }
+        let ofs_comp = 124 + body.len();
+        for _ in 0..3 {
+            body.extend_from_slice(&[127, 127, 127, 0]);
+        }
+        let ofs_frame_base = 124 + body.len();
+        body.extend_from_slice(&0u16.to_le_bytes());
+        let ofs_frame_comp = 124 + body.len();
+        body.extend_from_slice(&0u16.to_le_bytes());
+        let ofs_end = 124 + body.len();
+        for (offset, value) in [
+            (92usize, ofs_triangles),
+            (96, ofs_shaders),
+            (100, ofs_tex_coords),
+            (104, ofs_base),
+            (108, ofs_comp),
+            (112, ofs_frame_base),
+            (116, ofs_frame_comp),
+            (120, ofs_end),
+        ] {
+            surface[offset..offset + 4].copy_from_slice(&(value as u32).to_le_bytes());
+        }
+        let ofs_frame_infos = 108usize;
+        let ofs_surfaces = 108 + 56;
+        let mut header = vec![0u8; 108];
+        header[..4].copy_from_slice(b"IDPC");
+        header[4..8].copy_from_slice(&2u32.to_le_bytes());
+        header[8..11].copy_from_slice(b"tri");
+        header[76..80].copy_from_slice(&1u32.to_le_bytes());
+        header[84..88].copy_from_slice(&1u32.to_le_bytes());
+        header[92..96].copy_from_slice(&(ofs_frame_infos as u32).to_le_bytes());
+        header[104..108].copy_from_slice(&(ofs_surfaces as u32).to_le_bytes());
+        let mut frame_info = vec![0u8; 56];
+        // localOrigin at byte 24 is zero; radius 100 at byte 36.
+        frame_info[36..40].copy_from_slice(&100.0f32.to_le_bytes());
+        let mut data = header;
+        data.extend_from_slice(&frame_info);
+        data.extend_from_slice(&surface);
+        data.extend_from_slice(&body);
+
+        let imported = import_asset_with_strictness(AssetFormat::Mdc, &data, &BTreeMap::new(), true, None)
+            .expect("mdc imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 0);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("mdc doc json");
+        let (min, max) = vertex_bounds(&doc, "tri");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 0.0, 10.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Mdc, b"NOTM", &BTreeMap::new(), true, None).is_err());
+        let mut wrong_version = data.clone();
+        wrong_version[4..8].copy_from_slice(&3u32.to_le_bytes());
+        assert!(import_asset_with_strictness(AssetFormat::Mdc, &wrong_version, &BTreeMap::new(), true, None).is_err());
+    }
+
+    fn zip_store(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &byte in bytes {
+                crc ^= byte as u32;
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, bytes) in entries {
+            let name_bytes = name.as_bytes();
+            let crc = crc32(bytes);
+            let offset = out.len() as u32;
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(bytes);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn usdz_reads_zip_wrapped_usda_layer_and_texture_member() {
+        let layer = r#"#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 0.001
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Tri"
+    {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (10, 0, 0), (0, 10, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (
+            interpolation = "faceVarying"
+        )
+        rel material:binding = </World/Looks/PanelMat>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "PanelMat"
+        {
+            token outputs:surface.connect = </World/Looks/PanelMat/PreviewSurface.outputs:surface>
+            def Shader "PreviewSurface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (1, 1, 1)
+                asset inputs:file = @texts/tex.png@ (
+                    colorSpace = "sRGB"
+                )
+                float inputs:roughness = 0.5
+            }
+        }
+    }
+}
+"#;
+        let png = pmx_png_stub();
+        let data = zip_store(&[("model.usda", layer.as_bytes()), ("texts/tex.png", &png)]);
+        let imported = import_asset_with_strictness(AssetFormat::Usdz, &data, &BTreeMap::new(), true, None)
+            .expect("usdz imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("usdz doc json");
+        let (min, max) = vertex_bounds(&doc, "Tri");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Usdz, b"NOTZ", &BTreeMap::new(), true, None).is_err());
+        let binary_layer = zip_store(&[("model.usdc", b"PXR-USDC")]);
+        assert!(import_asset_with_strictness(AssetFormat::Usdz, &binary_layer, &BTreeMap::new(), true, None).is_err());
     }
 }

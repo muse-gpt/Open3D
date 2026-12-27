@@ -1279,6 +1279,234 @@ test('Quake II BSP v38 imports IBSP faces and swaps Z-up axes through the public
     await assert.rejects(() => importAsset({ format: 'q2bsp', source: new Uint8Array(wrongVersion) }), /version/i);
 });
 
+test('RenderWare DFF imports atomic geometry and frame names through the public API', async () => {
+    const rwVersion = 0x1803ffff;
+    const chunk = (id, version, payload) => {
+        const header = Buffer.alloc(12);
+        header.writeUInt32LE(id >>> 0, 0);
+        header.writeUInt32LE(payload.length, 4);
+        header.writeUInt32LE(version >>> 0, 8);
+        return Buffer.concat([header, payload]);
+    };
+    const geomStruct = Buffer.alloc(24 + 8 + 24 + 8 + 36);
+    geomStruct.writeUInt16LE(0, 0);
+    geomStruct.writeUInt8(0, 2);
+    geomStruct.writeUInt8(0, 3);
+    geomStruct.writeUInt32LE(1, 4);
+    geomStruct.writeUInt32LE(3, 8);
+    geomStruct.writeUInt32LE(1, 12);
+    [1, 0, 0, 2].forEach((value, i) => geomStruct.writeUInt16LE(value, 16 + i * 2));
+    [0, 0, 0, 10].forEach((value, i) => geomStruct.writeFloatLE(value, 24 + i * 4));
+    geomStruct.writeUInt32LE(1, 40);
+    geomStruct.writeUInt32LE(0, 44);
+    [[0, 0, 0], [10, 0, 0], [0, 10, 0]].forEach((point, i) => point.forEach((value, axis) => geomStruct.writeFloatLE(value, 48 + i * 12 + axis * 4)));
+    const materialStruct = Buffer.alloc(8 + 4 + 4 + 4 + 12);
+    materialStruct.writeUInt32LE(0, 0);
+    Buffer.from([255, 0, 0, 255]).copy(materialStruct, 4);
+    materialStruct.writeUInt32LE(0, 8);
+    materialStruct.writeUInt32LE(0, 12);
+    [1, 0, 1].forEach((value, i) => materialStruct.writeFloatLE(value, 16 + i * 4));
+    const material = chunk(0x0007, rwVersion, chunk(0x0001, rwVersion, materialStruct));
+    const matListStruct = Buffer.alloc(8);
+    matListStruct.writeUInt32LE(1, 0);
+    matListStruct.writeInt32LE(-1, 4);
+    const matList = Buffer.concat([chunk(0x0001, rwVersion, matListStruct), material]);
+    const geometry = chunk(0x000f, rwVersion, Buffer.concat([chunk(0x0001, rwVersion, geomStruct), chunk(0x0008, rwVersion, matList)]));
+    const geomListStruct = Buffer.alloc(4);
+    geomListStruct.writeUInt32LE(1, 0);
+    const geomList = chunk(0x001a, rwVersion, Buffer.concat([chunk(0x0001, rwVersion, geomListStruct), geometry]));
+    const frameStruct = Buffer.alloc(4 + 48 + 4 + 4);
+    frameStruct.writeUInt32LE(1, 0);
+    [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0].forEach((value, i) => frameStruct.writeFloatLE(value, 4 + i * 4));
+    frameStruct.writeInt32LE(-1, 52);
+    const frameList = chunk(0x000e, rwVersion, chunk(0x0001, rwVersion, frameStruct));
+    const atomicStruct = Buffer.alloc(16);
+    const atomic = chunk(0x0014, rwVersion, chunk(0x0001, rwVersion, atomicStruct));
+    const clumpStruct = Buffer.alloc(4);
+    clumpStruct.writeUInt32LE(1, 0);
+    const source = new Uint8Array(chunk(0x0010, rwVersion, Buffer.concat([chunk(0x0001, rwVersion, clumpStruct), frameList, geomList, atomic])));
+    const imported = await importAsset({ format: 'dff', source, strict: true });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 0);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'dff', source: new Uint8Array(Buffer.from('NOTD', 'ascii')) }), /chunk|clump/i);
+});
+
+test('RTCW MDC imports the first frame through the public API', async () => {
+    const surface = Buffer.alloc(124);
+    surface.writeUInt32LE(7, 0);
+    surface.write('tri', 4, 'ascii');
+    surface.writeUInt32LE(1, 72);
+    surface.writeUInt32LE(1, 76);
+    surface.writeUInt32LE(1, 80);
+    surface.writeUInt32LE(3, 84);
+    surface.writeUInt32LE(1, 88);
+    const body = Buffer.alloc(12 + 68 + 24 + 24 + 12 + 2 + 2);
+    let cursor = 0;
+    const ofsTriangles = 124 + cursor;
+    [0, 2, 1].forEach((value) => { body.writeUInt32LE(value, cursor); cursor += 4; });
+    const ofsShaders = 124 + cursor;
+    cursor += 68;
+    const ofsTexCoords = 124 + cursor;
+    [[0, 0], [1, 0], [0, 1]].forEach((uv) => uv.forEach((value) => { body.writeFloatLE(value, cursor); cursor += 4; }));
+    const ofsBase = 124 + cursor;
+    [[0, 0, 0], [640, 0, 0], [0, -640, 0]].forEach((point) => {
+        point.forEach((value) => { body.writeInt16LE(value, cursor); cursor += 2; });
+        body.writeUInt16LE(0, cursor); cursor += 2;
+    });
+    const ofsComp = 124 + cursor;
+    for (let i = 0; i < 3; i += 1) { Buffer.from([127, 127, 127, 0]).copy(body, cursor); cursor += 4; }
+    const ofsFrameBase = 124 + cursor;
+    body.writeUInt16LE(0, cursor); cursor += 2;
+    const ofsFrameComp = 124 + cursor;
+    body.writeUInt16LE(0, cursor); cursor += 2;
+    const ofsEnd = 124 + body.length;
+    [[92, ofsTriangles], [96, ofsShaders], [100, ofsTexCoords], [104, ofsBase], [108, ofsComp], [112, ofsFrameBase], [116, ofsFrameComp], [120, ofsEnd]].forEach(([offset, value]) => surface.writeUInt32LE(value, offset));
+    const header = Buffer.alloc(108);
+    header.write('IDPC', 0, 'ascii');
+    header.writeUInt32LE(2, 4);
+    header.write('tri', 8, 'ascii');
+    header.writeUInt32LE(1, 76);
+    header.writeUInt32LE(1, 84);
+    header.writeUInt32LE(108, 92);
+    header.writeUInt32LE(164, 104);
+    const frameInfo = Buffer.alloc(56);
+    frameInfo.writeFloatLE(100, 36);
+    const source = new Uint8Array(Buffer.concat([header, frameInfo, surface, body]));
+    const imported = await importAsset({ format: 'mdc', source, strict: true });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 0);
+    assert.equal(imported.report.uvCorners, 3);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [10, 0, 10]);
+    const badMagic = Buffer.alloc(108);
+    badMagic.write('NOTM', 0, 'ascii');
+    await assert.rejects(() => importAsset({ format: 'mdc', source: new Uint8Array(badMagic) }), /IDPC/i);
+    const wrongVersion = Buffer.from(source);
+    wrongVersion.writeUInt32LE(3, 4);
+    await assert.rejects(() => importAsset({ format: 'mdc', source: new Uint8Array(wrongVersion) }), /version/i);
+});
+
+test('USDZ imports a zip-wrapped USDA layer and texture member through the public API', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64');
+    const crcTable = Array.from({ length: 256 }, (_, index) => {
+        let value = index;
+        for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? (value >>> 1) ^ 0xedb88320 : value >>> 1;
+        return value >>> 0;
+    });
+    const crc32 = (bytes) => {
+        let crc = 0xffffffff;
+        for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+        return (crc ^ 0xffffffff) >>> 0;
+    };
+    const zipStore = (entries) => {
+        const locals = [];
+        const central = [];
+        let offset = 0;
+        for (const [name, data] of entries) {
+            const nameBytes = Buffer.from(name, 'utf8');
+            const crc = crc32(data);
+            const local = Buffer.alloc(30 + nameBytes.length);
+            local.writeUInt32LE(0x04034b50, 0);
+            local.writeUInt16LE(20, 4);
+            local.writeUInt32LE(crc, 14);
+            local.writeUInt32LE(data.length, 18);
+            local.writeUInt32LE(data.length, 22);
+            local.writeUInt16LE(nameBytes.length, 26);
+            nameBytes.copy(local, 30);
+            locals.push(local, data);
+            const entry = Buffer.alloc(46 + nameBytes.length);
+            entry.writeUInt32LE(0x02014b50, 0);
+            entry.writeUInt16LE(20, 4);
+            entry.writeUInt16LE(20, 6);
+            entry.writeUInt32LE(crc, 16);
+            entry.writeUInt32LE(data.length, 20);
+            entry.writeUInt32LE(data.length, 24);
+            entry.writeUInt16LE(nameBytes.length, 28);
+            entry.writeUInt32LE(offset, 42);
+            nameBytes.copy(entry, 46);
+            central.push(entry);
+            offset += local.length + data.length;
+        }
+        const localPart = Buffer.concat(locals);
+        const centralPart = Buffer.concat(central);
+        const end = Buffer.alloc(22);
+        end.writeUInt32LE(0x06054b50, 0);
+        end.writeUInt16LE(entries.length, 8);
+        end.writeUInt16LE(entries.length, 10);
+        end.writeUInt32LE(centralPart.length, 12);
+        end.writeUInt32LE(localPart.length, 16);
+        return Buffer.concat([localPart, centralPart, end]);
+    };
+    const layer = `#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 0.001
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Tri"
+    {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (10, 0, 0), (0, 10, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)] (
+            interpolation = "faceVarying"
+        )
+        rel material:binding = </World/Looks/PanelMat>
+    }
+
+    def Scope "Looks"
+    {
+        def Material "PanelMat"
+        {
+            token outputs:surface.connect = </World/Looks/PanelMat/PreviewSurface.outputs:surface>
+            def Shader "PreviewSurface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (1, 1, 1)
+                asset inputs:file = @texts/tex.png@ (
+                    colorSpace = "sRGB"
+                )
+                float inputs:roughness = 0.5
+            }
+        }
+    }
+}
+`;
+    const source = new Uint8Array(zipStore([['model.usda', Buffer.from(layer, 'utf8')], ['texts/tex.png', png]]));
+    const imported = await importAsset({ format: 'usdz', source, strict: true });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 1);
+    assert.equal(imported.report.uvCorners, 3);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'usdz', source: new Uint8Array(Buffer.from('NOTZ', 'ascii')) }), /zip/i);
+    const binaryLayer = new Uint8Array(zipStore([['model.usdc', Buffer.from('PXR-USDC', 'ascii')]]));
+    await assert.rejects(() => importAsset({ format: 'usdz', source: binaryLayer }), /usdc/i);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'usd', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();
