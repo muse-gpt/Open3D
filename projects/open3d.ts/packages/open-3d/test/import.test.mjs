@@ -243,8 +243,54 @@ test('native PLY, 3DS and 3MF assets import through the public API', async () =>
     assert.equal(from3mf.report.faces, 1);
 });
 
+test('native X3D, VRML97 and OFF assets import through the public API', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+    const x3d = new TextEncoder().encode([
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<X3D version="3.3"><Scene>',
+        '<Transform DEF="Moved" translation="0.1 0 0">',
+        '<Shape DEF="Cube"><Appearance><Material DEF="Red" diffuseColor="1 0.1 0.1"/></Appearance><Box size="0.2 0.2 0.2"/></Shape>',
+        '<Shape><Appearance><Material USE="Red"/><ImageTexture url="tex.png"/></Appearance>',
+        '<IndexedFaceSet coordIndex="0 1 2 3 -1">',
+        '<Coordinate point="-0.1 -0.1 0 0.1 -0.1 0 0.1 0.1 0 -0.1 0.1 0"/>',
+        '<TextureCoordinate point="0 0 1 0 1 1 0 1"/>',
+        '<Normal vector="0 0 1 0 0 1 0 0 1 0 0 1"/>',
+        '</IndexedFaceSet></Shape></Transform>',
+        '<Shape USE="Cube"/>',
+        '</Scene></X3D>',
+    ].join('\n'));
+    const fromX3d = await importAsset({ format: 'x3d', source: x3d, resources: { 'tex.png': png } });
+    assert.equal(fromX3d.report.objects, 3);
+    assert.equal(fromX3d.report.faces, 26);
+    assert.equal(fromX3d.report.materials, 3);
+    assert.equal(fromX3d.report.uvCorners, 78);
+
+    const wrl = new TextEncoder().encode([
+        '#VRML V2.0 utf8',
+        'DEF RedMat Material { diffuseColor 1 0.1 0.1 }',
+        'DEF TX ImageTexture { url "tex.png" }',
+        'DEF QuadGeo IndexedFaceSet {',
+        ' coord Coordinate { point [ -0.1 -0.1 0, 0.1 -0.1 0, 0.1 0.1 0, -0.1 0.1 0 ] }',
+        ' coordIndex [ 0 1 2 3 -1 ]',
+        ' texCoord TextureCoordinate { point [ 0 0, 1 0, 1 1, 0 1 ] }',
+        '}',
+        'Shape { appearance Appearance { material USE RedMat texture USE TX } geometry USE QuadGeo }',
+        'Transform { translation 0.2 0 0 children [ Shape { appearance Appearance { material Material { diffuseColor 0 1 0 } } geometry Box { size 0.1 0.1 0.1 } } ] }',
+    ].join('\n'));
+    const fromWrl = await importAsset({ format: 'wrl', source: wrl, resources: { 'tex.png': png } });
+    assert.equal(fromWrl.report.objects, 2);
+    assert.equal(fromWrl.report.faces, 14);
+    assert.equal(fromWrl.report.textures, 1);
+
+    const off = new TextEncoder().encode('COFF\n4 2 0\n0 0 0 1 0 0 1\n1 0 0 1 0 0 1\n1 1 0 1 0 0 1\n0 1 0 1 0 0 1\n3 0 1 2 0 1 0 0.25\n3 0 2 3 0 1 0 0.25\n');
+    const fromOff = await importAsset({ format: 'off', source: off });
+    assert.equal(fromOff.report.vertices, 4);
+    assert.equal(fromOff.report.faces, 2);
+    assert.equal(fromOff.report.materials, 3);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
-    await assert.rejects(() => importAsset({ format: 'x3d', source: new Uint8Array() }), /invalid_input/);
+    await assert.rejects(() => importAsset({ format: 'usd', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();
     controller.abort();
     await assert.rejects(() => importAsset({ format: 'obj', source: new TextEncoder().encode(obj), signal: controller.signal }), /cancelled/);

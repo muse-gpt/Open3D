@@ -18,6 +18,7 @@ mod max;
 mod maya;
 mod maya_anim;
 mod maya_skin;
+mod off;
 mod pmd;
 mod ply;
 mod pmx;
@@ -26,6 +27,7 @@ mod static_util;
 mod three_ds;
 mod threemf;
 mod unity;
+mod web3d;
 
 use std::collections::BTreeMap;
 
@@ -130,6 +132,12 @@ pub enum AssetFormat {
     ThreeDs,
     /// 3MF manufacturing package, XML core model with ZIP-part textures.
     ThreeMf,
+    /// X3D XML scene graph, static meshes and materials.
+    X3d,
+    /// VRML97 text scene graph, static meshes and materials.
+    Vrml,
+    /// Geomview OFF polygon mesh, ASCII with common colour/normal/UV variants.
+    Off,
 }
 
 impl AssetFormat {
@@ -157,8 +165,11 @@ impl AssetFormat {
             "ply" => Ok(Self::Ply),
             "3ds" => Ok(Self::ThreeDs),
             "3mf" => Ok(Self::ThreeMf),
+            "x3d" => Ok(Self::X3d),
+            "wrl" | "vrml" => Ok(Self::Vrml),
+            "off" => Ok(Self::Off),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds` or `3mf`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl` or `off`"
             ))),
         }
     }
@@ -317,6 +328,20 @@ pub fn import_asset_with_entry(
         }
         AssetFormat::ThreeMf => {
             let (document, report) = threemf::import_threemf_asset(bytes, strict)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::X3d => {
+            let map = on_disk(resources)?;
+            let (document, report) = web3d::import_x3d_asset(bytes, &map, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Vrml => {
+            let map = on_disk(resources)?;
+            let (document, report) = web3d::import_vrml_asset(bytes, &map, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Off => {
+            let (document, report) = off::import_off_asset(bytes, strict)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
@@ -607,8 +632,8 @@ mod tests {
         assert_eq!(summary.counts.objects, 1);
         assert_eq!(summary.materials[1].name, "brass");
         assert_eq!(summary.previews[0].uv_corners, 4);
-        let error = AssetFormat::parse("x3d").expect_err("an unknown format is refused");
-        assert!(error.message.contains("x3d"), "{}", error.message);
+        let error = AssetFormat::parse("xyz").expect_err("an unknown format is refused");
+        assert!(error.message.contains("xyz"), "{}", error.message);
     }
 
     #[test]
@@ -1687,7 +1712,7 @@ Connections: {
 
     #[test]
     fn unknown_format_error_lists_the_i4_formats() {
-        let error = AssetFormat::parse("x3d").expect_err("an unknown format is refused");
+        let error = AssetFormat::parse("xyz").expect_err("an unknown format is refused");
         assert!(error.message.contains("dae"), "{}", error.message);
         assert!(error.message.contains("gltf"), "{}", error.message);
         assert!(error.message.contains("stl"), "{}", error.message);
@@ -2623,5 +2648,164 @@ connectAttr "faceFile.oc" "facePhong.c";
         assert_eq!(AssetFormat::parse("ply").unwrap(), AssetFormat::Ply);
         assert_eq!(AssetFormat::parse("3DS").unwrap(), AssetFormat::ThreeDs);
         assert_eq!(AssetFormat::parse("3mf").unwrap(), AssetFormat::ThreeMf);
+        assert_eq!(AssetFormat::parse("x3d").unwrap(), AssetFormat::X3d);
+        assert_eq!(AssetFormat::parse("wrl").unwrap(), AssetFormat::Vrml);
+        assert_eq!(AssetFormat::parse("vrml").unwrap(), AssetFormat::Vrml);
+        assert_eq!(AssetFormat::parse("off").unwrap(), AssetFormat::Off);
+    }
+
+    // ---------- X3D / VRML97 / OFF native static formats ----------
+
+    #[test]
+    fn x3d_reads_transform_def_use_material_texture_and_uvs() {
+        let png = data_binary_png::encode_png(1, 1, &[255, 128, 0, 255]).unwrap();
+        let mut resources = BTreeMap::new();
+        resources.insert("tex.png".to_string(), png);
+        let text = r##"<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Immersive" version="3.3">
+ <Scene>
+  <Transform DEF="Moved" translation="0.1 0 0">
+   <Shape DEF="Cube">
+    <Appearance><Material DEF="Red" diffuseColor="1 0.1 0.1"/></Appearance>
+    <Box size="0.2 0.2 0.2"/>
+   </Shape>
+   <Shape>
+    <Appearance>
+     <Material USE="Red"/>
+     <ImageTexture url="tex.png"/>
+    </Appearance>
+    <IndexedFaceSet coordIndex="0 1 2 3 -1">
+     <Coordinate DEF="QuadCoords" point="-0.1 -0.1 0 0.1 -0.1 0 0.1 0.1 0 -0.1 0.1 0"/>
+     <TextureCoordinate point="0 0 1 0 1 1 0 1"/>
+     <Normal vector="0 0 1 0 0 1 0 0 1 0 0 1"/>
+    </IndexedFaceSet>
+   </Shape>
+  </Transform>
+  <Shape USE="Cube"/>
+ </Scene>
+</X3D>"##;
+        let imported = import_asset_with_resources(AssetFormat::X3d, text.as_bytes(), &resources).expect("x3d imports");
+        assert_eq!(imported.report.definitions, 3);
+        assert_eq!(imported.report.objects, 3);
+        assert_eq!(imported.report.vertices, 52);
+        assert_eq!(imported.report.faces, 26);
+        assert_eq!(imported.report.materials, 3); // document default + red + textured red
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 78);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let strict = import_asset_with_strictness(AssetFormat::X3d, text.as_bytes(), &resources, true, None).expect("strict x3d");
+        assert_eq!(strict.report.faces, 26);
+        let missing = import_asset_with_strictness(AssetFormat::X3d, text.as_bytes(), &BTreeMap::new(), true, None).expect_err("strict requires texture");
+        assert!(missing.message.contains("tex.png"), "{}", missing.message);
+        assert!(import_asset(AssetFormat::X3d, b"<X3D><Scene><Shape></Scene></X3D>").is_err());
+    }
+
+    #[test]
+    fn x3d_transform_rotation_scale_and_primitives_apply() {
+        let text = r##"<X3D version="3.3"><Scene>
+ <Transform translation="0 0.1 0" rotation="0 0 1 1.5707964" scale="1 0.5 1">
+  <Shape><Appearance><Material diffuseColor="0.2 0.8 0.2"/></Appearance><Box size="0.4 0.2 0.2"/></Shape>
+ </Transform>
+ <Shape><Appearance><Material diffuseColor="0.8 0.8 0.2"/></Appearance><Sphere radius="0.05"/></Shape>
+ <Shape><Appearance><Material diffuseColor="0.2 0.2 0.8"/></Appearance><Cylinder radius="0.05" height="0.2"/></Shape>
+ <Shape><Appearance><Material diffuseColor="0.8 0.2 0.8"/></Appearance><Cone bottomRadius="0.05" height="0.2"/></Shape>
+</Scene></X3D>"##;
+        let imported = import_asset(AssetFormat::X3d, text.as_bytes()).expect("x3d primitives import");
+        assert_eq!(imported.report.objects, 4);
+        assert!(imported.report.faces > 80, "primitives emit triangles: {}", imported.report.faces);
+        assert_eq!(imported.report.materials, 5); // document default + four primitive materials
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("x3d doc json");
+        let mesh = &doc["definitions"][0]["mesh"];
+        let vertices = mesh["vertices"].as_array().expect("vertices");
+        let coordinate = |vertex: &serde_json::Value| -> [f64; 3] {
+            if let Some(array) = vertex.as_array() {
+                [array[0].as_f64().unwrap(), array[1].as_f64().unwrap(), array[2].as_f64().unwrap()]
+            } else {
+                [
+                    vertex["position"][0].as_f64().unwrap(),
+                    vertex["position"][1].as_f64().unwrap(),
+                    vertex["position"][2].as_f64().unwrap(),
+                ]
+            }
+        };
+        let xs: Vec<f64> = vertices.iter().map(|vertex| coordinate(vertex)[0]).collect();
+        let ys: Vec<f64> = vertices.iter().map(|vertex| coordinate(vertex)[1]).collect();
+        // size 0.4 x 0.2; scale Y 0.5 gives 0.4 x 0.1; rotate 90 deg about Z swaps
+        // the axes to 0.1 x 0.4 (100 x 400 mm), then +100 mm Y translation.
+        let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!((max_x - min_x - 100.0).abs() < 1.0, "x extent {} ({min_x}..{max_x})", max_x - min_x);
+        assert!((max_y - min_y - 400.0).abs() < 1.0, "y extent {} ({min_y}..{max_y})", max_y - min_y);
+        assert!((min_y + 100.0).abs() < 1.0 && (max_y - 300.0).abs() < 1.0, "translation moved box to y {min_y}..{max_y}");
+    }
+
+    #[test]
+    fn vrml_reads_def_use_transform_materials_and_indexed_face_set() {
+        let png = data_binary_png::encode_png(1, 1, &[255, 128, 0, 255]).unwrap();
+        let mut resources = BTreeMap::new();
+        resources.insert("tex.png".to_string(), png);
+        let text = r#"#VRML V2.0 utf8
+DEF RedMat Material { diffuseColor 1 0.1 0.1 }
+DEF TX ImageTexture { url "tex.png" }
+DEF QuadGeo IndexedFaceSet {
+ coord Coordinate { point [ -0.1 -0.1 0, 0.1 -0.1 0, 0.1 0.1 0, -0.1 0.1 0 ] }
+ coordIndex [ 0 1 2 3 -1 ]
+ texCoord TextureCoordinate { point [ 0 0, 1 0, 1 1, 0 1 ] }
+ normal Normal { vector [ 0 0 1, 0 0 1, 0 0 1, 0 0 1 ] }
+}
+Shape {
+ appearance Appearance { material USE RedMat texture USE TX }
+ geometry USE QuadGeo
+}
+Transform {
+ translation 0.2 0 0
+ children [ Shape {
+  appearance Appearance { material Material { diffuseColor 0 1 0 } }
+  geometry Box { size 0.1 0.1 0.1 }
+ } ]
+}
+"#;
+        let imported = import_asset_with_resources(AssetFormat::Vrml, text.as_bytes(), &resources).expect("vrml imports");
+        assert_eq!(imported.report.objects, 2);
+        assert_eq!(imported.report.vertices, 28);
+        assert_eq!(imported.report.faces, 14);
+        assert_eq!(imported.report.materials, 3); // document default + textured red + green box
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 42);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("vrml doc json");
+        let bounds = &doc["definitions"][1]["mesh"]["vertices"];
+        assert!(bounds.as_array().is_some());
+        let strict = import_asset_with_strictness(AssetFormat::Vrml, text.as_bytes(), &resources, true, None).expect("strict vrml");
+        assert_eq!(strict.report.faces, 14);
+        assert!(import_asset(AssetFormat::Vrml, b"not vrml").is_err());
+    }
+
+    #[test]
+    fn off_reads_plain_coff_and_stnoff_variants() {
+        let plain = "OFF 4 1 0\n0 0 0\n2 0 0\n2 2 0\n0 2 0\n4 0 1 2 3\n";
+        let imported = import_asset(AssetFormat::Off, plain.as_bytes()).expect("plain off imports");
+        assert_eq!((imported.report.vertices, imported.report.faces, imported.report.materials), (4, 2, 1));
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+
+        let coff = "COFF\n4 2 0\n0 0 0 1 0 0 1\n1 0 0 1 0 0 1\n1 1 0 1 0 0 1\n0 1 0 1 0 0 1\n3 0 1 2 0 1 0 0.25\n3 0 2 3 0 1 0 0.25\n";
+        let colored = import_asset(AssetFormat::Off, coff.as_bytes()).expect("coff imports");
+        assert_eq!((colored.report.vertices, colored.report.faces), (4, 2));
+        assert_eq!(colored.report.materials, 3); // document default + fallback + face green
+        assert!(colored.report.warnings.is_empty(), "{:?}", colored.report.warnings);
+        let strict_colored = import_asset_with_strictness(AssetFormat::Off, coff.as_bytes(), &BTreeMap::new(), true, None).expect("strict coff");
+        assert_eq!(strict_colored.report.faces, 2);
+
+        let stnoff = "STNOFF\n3 1 0\n0 0 0 0 0 1 0 0\n1 0 0 0 0 1 1 0\n0 1 0 0 0 1 0 1\n3 0 1 2\n";
+        let attributed = import_asset(AssetFormat::Off, stnoff.as_bytes()).expect("stnoff imports");
+        assert_eq!((attributed.report.vertices, attributed.report.faces, attributed.report.uv_corners), (3, 1, 3));
+        assert!(attributed.report.warnings.is_empty(), "{:?}", attributed.report.warnings);
+
+        let bad = "OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 9\n";
+        let error = import_asset(AssetFormat::Off, bad.as_bytes()).expect_err("missing vertex rejected");
+        assert!(error.message.contains("vertex 9"), "{}", error.message);
+        assert!(import_asset(AssetFormat::Off, b"4OFF\n4 1 0\n").is_err());
     }
 }

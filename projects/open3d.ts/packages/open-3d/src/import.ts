@@ -21,7 +21,8 @@ import {
 /** Exchange formats accepted by {@link importAsset}. */
 export type ImportFormat =
     | 'obj' | 'glb' | 'pmx' | 'gltf' | 'stl' | 'mqo' | 'pmd' | 'fbx' | 'vrm' | 'vmd' | 'vpd'
-    | 'blend' | 'ma' | 'mb' | 'unitypackage' | 'max' | 'c4d' | 'dae' | 'ply' | '3ds' | '3mf';
+    | 'blend' | 'ma' | 'mb' | 'unitypackage' | 'max' | 'c4d' | 'dae' | 'ply' | '3ds' | '3mf'
+    | 'x3d' | 'wrl' | 'vrml' | 'off';
 
 /** One import request. */
 export interface ImportAssetRequest {
@@ -367,9 +368,9 @@ export async function importAsset(request: ImportAssetRequest): Promise<Imported
         throw new Error('cancelled: the import was aborted before it started');
     }
     const format = request.format.toLowerCase();
-    const allowed: readonly ImportFormat[] = ['obj', 'glb', 'pmx', 'gltf', 'stl', 'mqo', 'pmd', 'fbx', 'vrm', 'vmd', 'vpd', 'blend', 'ma', 'mb', 'unitypackage', 'max', 'c4d', 'dae', 'ply', '3ds', '3mf'];
+    const allowed: readonly ImportFormat[] = ['obj', 'glb', 'pmx', 'gltf', 'stl', 'mqo', 'pmd', 'fbx', 'vrm', 'vmd', 'vpd', 'blend', 'ma', 'mb', 'unitypackage', 'max', 'c4d', 'dae', 'ply', '3ds', '3mf', 'x3d', 'wrl', 'vrml', 'off'];
     if (!(allowed as readonly string[]).includes(format)) {
-        throw new Error(`invalid_input: import format \`${request.format}\` is not \`obj\`, \`glb\`, \`pmx\`, \`gltf\`, \`stl\`, \`mqo\`, \`pmd\`, \`fbx\`, \`vrm\`, \`vmd\`, \`vpd\`, \`blend\`, \`ma\`, \`mb\`, \`unitypackage\`, \`max\`, \`c4d\`, \`dae\`, \`ply\`, \`3ds\` or \`3mf\``);
+        throw new Error(`invalid_input: import format \`${request.format}\` is not \`obj\`, \`glb\`, \`pmx\`, \`gltf\`, \`stl\`, \`mqo\`, \`pmd\`, \`fbx\`, \`vrm\`, \`vmd\`, \`vpd\`, \`blend\`, \`ma\`, \`mb\`, \`unitypackage\`, \`max\`, \`c4d\`, \`dae\`, \`ply\`, \`3ds\`, \`3mf\`, \`x3d\`, \`wrl\` or \`off\``);
     }
     const bytes = request.source instanceof Uint8Array ? request.source : new Uint8Array(request.source);
     const resources = Object.entries(request.resources ?? {}).map(([path, data]) => ({
