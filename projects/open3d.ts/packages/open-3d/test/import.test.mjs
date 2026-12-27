@@ -401,6 +401,123 @@ test('native AC3D, AMF and MS3D assets import through the public API', async () 
     await assert.rejects(() => importAsset({ format: 'ms3d', source: new Uint8Array(ms3d), strict: true }), /tex\.png/);
 });
 
+test('native USDA, DXF and VOX assets import through the public API', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+    const usda = new TextEncoder().encode([
+        '#usda 1.0',
+        '(',
+        '    metersPerUnit = 0.001',
+        '    upAxis = "Z"',
+        ')',
+        'def Xform "World" (',
+        '    xformOpOrder = ["xformOp:translate"]',
+        ')',
+        '{',
+        '    double3 xformOp:translate = (10, 20, 30)',
+        '    def Mesh "Tri" (',
+        '        prepend apiSchemas = ["MaterialBindingAPI"]',
+        '    )',
+        '    {',
+        '        int[] faceVertexCounts = [3]',
+        '        int[] faceVertexIndices = [0, 1, 2]',
+        '        point3f[] points = [(0, 0, 0), (20, 0, 0), (0, 0, 30)]',
+        '        normal3f[] normals = [(0, -1, 0), (0, -1, 0), (0, -1, 0)]',
+        '        texCoord2f[] primvars:st = [(0, 0), (1, 0), (0, 1)]',
+        '        rel material:binding = </World/Paint>',
+        '    }',
+        '    def Material "Paint" {',
+        '        token outputs:surface.connect = </World/Paint/Surface.outputs:surface>',
+        '        def Shader "Surface" {',
+        '            uniform token info:id = "UsdPreviewSurface"',
+        '            color3f inputs:diffuseColor = (0.2, 0.4, 0.6)',
+        '            float inputs:roughness = 0.25',
+        '            float inputs:opacity = 0.5',
+        '            asset inputs:file = @tex.png@',
+        '        }',
+        '    }',
+        '}',
+    ].join('\n'));
+    const fromUsda = await importAsset({ format: 'usda', source: usda, resources: { 'tex.png': png } });
+    assert.equal(fromUsda.report.definitions, 1);
+    assert.equal(fromUsda.report.objects, 1);
+    assert.equal(fromUsda.report.vertices, 3);
+    assert.equal(fromUsda.report.faces, 1);
+    assert.equal(fromUsda.report.materials, 2);
+    assert.equal(fromUsda.report.textures, 1);
+    assert.equal(fromUsda.report.uvCorners, 3);
+    assert.deepEqual(fromUsda.report.warnings, []);
+    const usdaBounds = Project.open(fromUsda.project.current().text).current().summary().worldBounds;
+    [10, 30, -20].forEach((value, index) => assert.ok(Math.abs(usdaBounds.min[index] - value) < 1e-3, `usda min ${index}: ${usdaBounds.min}`));
+    [30, 60, -20].forEach((value, index) => assert.ok(Math.abs(usdaBounds.max[index] - value) < 1e-3, `usda max ${index}: ${usdaBounds.max}`));
+    await assert.rejects(() => importAsset({ format: 'usda', source: usda, strict: true }), /tex\.png/);
+    await assert.rejects(() => importAsset({ format: 'usda', source: new TextEncoder().encode('PXR-USDC\u0000binary') }), /USDC|binary/i);
+
+    const dxfPairs = (pairs) => pairs.map(([code, value]) => `${code}\n${value}`).join('\n');
+    const dxf = new TextEncoder().encode(dxfPairs([
+        [0, 'SECTION'], [2, 'HEADER'], [9, '$INSUNITS'], [70, 4], [0, 'ENDSEC'],
+        [0, 'SECTION'], [2, 'TABLES'], [0, 'TABLE'], [2, 'LAYER'],
+        [0, 'LAYER'], [2, 'RedLayer'], [62, 1],
+        [0, 'LAYER'], [2, 'GreenLayer'], [62, 3],
+        [0, 'ENDTAB'], [0, 'ENDSEC'],
+        [0, 'SECTION'], [2, 'ENTITIES'],
+        [0, '3DFACE'], [8, 'RedLayer'],
+        [10, 0], [20, 0], [30, 0], [11, 20], [21, 0], [31, 0],
+        [12, 20], [22, 0], [32, 20], [13, 0], [23, 0], [33, 20],
+        [0, '3DFACE'], [8, 'RedLayer'], [62, 256], [420, 0x2f6fd6],
+        [10, 0], [20, 0], [30, 40], [11, 10], [21, 0], [31, 40], [12, 0], [22, 0], [32, 50],
+        [0, 'POLYLINE'], [8, 'GreenLayer'], [66, 1], [70, 64],
+        [0, 'VERTEX'], [8, 'GreenLayer'], [10, 0], [20, 0], [30, 0], [70, 64],
+        [0, 'VERTEX'], [8, 'GreenLayer'], [10, 10], [20, 0], [30, 0], [70, 64],
+        [0, 'VERTEX'], [8, 'GreenLayer'], [10, 0], [20, 10], [30, 0], [70, 64],
+        [0, 'VERTEX'], [8, 'GreenLayer'], [10, 0], [20, 0], [30, 0], [70, 128], [71, 1], [72, 2], [73, -3],
+        [0, 'SEQEND'],
+        [0, 'ENDSEC'], [0, 'EOF'],
+    ]));
+    const fromDxf = await importAsset({ format: 'dxf', source: dxf });
+    assert.equal(fromDxf.report.definitions, 2);
+    assert.equal(fromDxf.report.objects, 2);
+    assert.equal(fromDxf.report.vertices, 10);
+    assert.equal(fromDxf.report.faces, 4);
+    assert.equal(fromDxf.report.materials, 4);
+    assert.equal(fromDxf.report.uvCorners, 0);
+    assert.equal(fromDxf.report.textures, 0);
+    assert.deepEqual(fromDxf.report.warnings, []);
+    assert.equal(Project.open(fromDxf.project.current().text).current().summary().counts.faces, 4);
+    await assert.rejects(() => importAsset({ format: 'dxf', source: new TextEncoder().encode('AutoCAD Binary DXF\r\n\u001a\u0000') }), /binary/i);
+
+    const voxChunk = (id, data, children = Buffer.alloc(0)) => {
+        const head = Buffer.alloc(12);
+        head.write(id, 0, 'ascii');
+        head.writeInt32LE(data.length, 4);
+        head.writeInt32LE(children.length, 8);
+        return Buffer.concat([head, data, children]);
+    };
+    const voxFile = (options = {}) => {
+        const size = Buffer.alloc(12);
+        size.writeUInt32LE(2, 0); size.writeUInt32LE(2, 4); size.writeUInt32LE(2, 8);
+        const voxels = Buffer.from([2, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1]);
+        const palette = Buffer.alloc(1024);
+        palette[0] = 255; palette[1] = 0; palette[2] = 0; palette[3] = 255;
+        const children = [voxChunk('SIZE', size), voxChunk(options.noPalette ? 'JUNK' : 'RGBA', palette), voxChunk('XYZI', voxels)];
+        if (options.scene) children.push(voxChunk('nTRN', Buffer.alloc(4)));
+        const main = voxChunk('MAIN', Buffer.alloc(0), Buffer.concat(children));
+        const header = Buffer.alloc(8);
+        header.write('VOX ', 0, 'ascii');
+        header.writeInt32LE(150, 4);
+        return Buffer.concat([header, main]);
+    };
+    const fromVox = await importAsset({ format: 'vox', source: new Uint8Array(voxFile()) });
+    assert.equal(fromVox.report.definitions, 1);
+    assert.equal(fromVox.report.objects, 1);
+    assert.equal(fromVox.report.vertices, 40);
+    assert.equal(fromVox.report.faces, 20);
+    assert.equal(fromVox.report.materials, 2);
+    assert.equal(fromVox.report.textures, 0);
+    assert.deepEqual(fromVox.report.warnings, []);
+    assert.deepEqual(Project.open(fromVox.project.current().text).current().summary().worldBounds, { min: [0, 0, -1], max: [2, 1, 0] });
+    await assert.rejects(() => importAsset({ format: 'vox', source: new Uint8Array(voxFile({ noPalette: true })) }), /palette|RGBA/i);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'usd', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();

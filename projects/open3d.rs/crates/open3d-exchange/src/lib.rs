@@ -13,6 +13,7 @@ mod blend;
 mod bvh;
 mod collada;
 mod companion;
+mod dxf;
 mod fbx;
 mod fbx_motion;
 mod fbx_skin;
@@ -30,6 +31,8 @@ mod static_util;
 mod three_ds;
 mod threemf;
 mod unity;
+mod usda;
+mod vox;
 mod web3d;
 
 use std::collections::BTreeMap;
@@ -147,6 +150,12 @@ pub enum AssetFormat {
     Amf,
     /// Milkshape 3D v4 binary static mesh with groups, materials and normals.
     Ms3d,
+    /// ASCII Universal Scene Description layer with Mesh xforms and materials.
+    Usda,
+    /// AutoCAD ASCII DXF 3DFACE and polyface mesh entities.
+    Dxf,
+    /// MagicaVoxel `.vox` single-model voxel container.
+    Vox,
 }
 
 impl AssetFormat {
@@ -180,8 +189,11 @@ impl AssetFormat {
             "ac" | "ac3d" => Ok(Self::Ac3d),
             "amf" => Ok(Self::Amf),
             "ms3d" => Ok(Self::Ms3d),
+            "usda" => Ok(Self::Usda),
+            "dxf" => Ok(Self::Dxf),
+            "vox" => Ok(Self::Vox),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf` or `ms3d`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf` or `vox`"
             ))),
         }
     }
@@ -366,6 +378,18 @@ pub fn import_asset_with_entry(
         }
         AssetFormat::Ms3d => {
             let (document, report) = ms3d::import_ms3d_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Usda => {
+            let (document, report) = usda::import_usda_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Dxf => {
+            let (document, report) = dxf::import_dxf_asset(bytes, strict)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Vox => {
+            let (document, report) = vox::import_vox_asset(bytes, strict)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
@@ -3106,5 +3130,412 @@ kids 0
         let mut bad = bytes.clone();
         bad[..10].copy_from_slice(b"MS3D999999");
         assert!(import_asset(AssetFormat::Ms3d, &bad).is_err());
+    }
+
+    // ---------- USDA / DXF / VOX native static formats ----------
+
+    fn vertex_bounds(doc: &serde_json::Value, definition_name: &str) -> ([f64; 3], [f64; 3]) {
+        let definitions = doc["definitions"].as_array().expect("definitions");
+        let entry = definitions
+            .iter()
+            .find(|entry| entry["name"] == definition_name)
+            .unwrap_or_else(|| panic!("definition `{definition_name}` not found"));
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for vertex in entry["mesh"]["vertices"].as_array().expect("vertices") {
+            for axis in 0..3 {
+                let value = if let Some(array) = vertex.as_array() {
+                    array[axis].as_f64().expect("coordinate")
+                } else {
+                    vertex["position"][axis].as_f64().expect("coordinate")
+                };
+                min[axis] = min[axis].min(value);
+                max[axis] = max[axis].max(value);
+            }
+        }
+        (min, max)
+    }
+
+    #[test]
+    fn usda_reads_xforms_materials_texture_and_display_color() {
+        let png = data_binary_png::encode_png(1, 1, &[255, 128, 0, 255]).unwrap();
+        let mut resources = BTreeMap::new();
+        resources.insert("tex.png".to_string(), png);
+        let text = r#"#usda 1.0
+(
+    metersPerUnit = 0.001
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def Xform "Moved"
+    {
+        double3 xformOp:translate = (10, 20, 30)
+        float3 xformOp:rotateXYZ = (0, 0, 90)
+        float3 xformOp:scale = (2, 2, 2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+
+        def Mesh "Tri"
+        {
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            rel material:binding = </World/Looks/Paint>
+        }
+    }
+
+    def Mesh "TexQuad"
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, 0, 0), (4, 0, 0), (4, 0, 3), (0, 0, 3)]
+        normal3f[] normals = [(0, -1, 0), (0, -1, 0), (0, -1, 0), (0, -1, 0)] ( interpolation = "faceVarying" )
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] ( interpolation = "faceVarying" )
+        rel material:binding = </World/Looks/Textured>
+    }
+
+    def Mesh "TintTri"
+    {
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(0, 0, 0), (2, 0, 0), (0, 0, 2)]
+        color3f[] primvars:displayColor = [(0.9, 0.5, 0.1)]
+    }
+
+    def Scope "Looks"
+    {
+        def Material "Paint"
+        {
+            token outputs:surface.connect = </World/Looks/Paint/PreviewSurface.outputs:surface>
+            def Shader "PreviewSurface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.2, 0.4, 0.6)
+                float inputs:roughness = 0.25
+                float inputs:opacity = 0.5
+            }
+        }
+        def Material "Textured"
+        {
+            token outputs:surface.connect = </World/Looks/Textured/PreviewSurface.outputs:surface>
+            def Shader "PreviewSurface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (1, 1, 1)
+                asset inputs:file = @tex.png@ ( colorSpace = "sRGB" )
+                float inputs:roughness = 0.4
+            }
+        }
+    }
+}
+"#;
+        let imported = import_asset_with_resources(AssetFormat::Usda, text.as_bytes(), &resources).expect("usda imports");
+        assert_eq!(imported.report.definitions, 3);
+        assert_eq!(imported.report.objects, 3);
+        assert_eq!(imported.report.vertices, 10);
+        assert_eq!(imported.report.faces, 4);
+        assert_eq!(imported.report.materials, 4); // default + Paint + Textured + display tint
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("usda doc json");
+        let (min, max) = vertex_bounds(&doc, "Tri");
+        // T*R*S with (2,2,2), 90deg Z, (10,20,30): p0=(10,20,30), p1=(10,22,30), p2=(8,20,30);
+        // Z-up to Y-up: (x, z, -y) -> X 8..10, Y 30, Z -22..-20.
+        assert!((min[0] - 8.0).abs() < 1e-4 && (max[0] - 10.0).abs() < 1e-4, "x {min:?}..{max:?}");
+        assert!((min[1] - 30.0).abs() < 1e-4 && (max[1] - 30.0).abs() < 1e-4, "y {min:?}..{max:?}");
+        assert!((min[2] + 22.0).abs() < 1e-4 && (max[2] + 20.0).abs() < 1e-4, "z {min:?}..{max:?}");
+        let materials = doc["materials"].as_array().expect("materials");
+        let paint = materials.iter().find(|m| m["name"] == "Paint").expect("Paint material");
+        assert!((paint["baseColorFactor"][3].as_f64().unwrap() - 0.5).abs() < 1e-3);
+        assert!((paint["baseColorFactor"][1].as_f64().unwrap() - 0.4).abs() < 1e-3);
+        let textures = doc["textures"].as_array().expect("textures");
+        assert_eq!(textures.len(), 1);
+        let strict = import_asset_with_strictness(AssetFormat::Usda, text.as_bytes(), &resources, true, None).expect("strict usda");
+        assert_eq!(strict.report.faces, 4);
+        let missing = import_asset_with_strictness(AssetFormat::Usda, text.as_bytes(), &BTreeMap::new(), true, None)
+            .expect_err("strict usda requires texture");
+        assert!(missing.message.contains("tex.png"), "{}", missing.message);
+        let soft_missing = import_asset(AssetFormat::Usda, text.as_bytes()).expect("soft usda with missing texture");
+        assert!(soft_missing.report.warnings.iter().any(|warning| warning.contains("tex.png")), "{:?}", soft_missing.report.warnings);
+        assert!(import_asset(AssetFormat::Usda, b"PXR-USDC\x00\x00").is_err());
+        assert!(import_asset(AssetFormat::Usda, b"not usda").is_err());
+        let animated = text.replace(
+            "point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]",
+            "point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n            point3f[] points.timeSamples = { 0: [(0, 0, 0), (1, 0, 0), (0, 1, 0)] }",
+        );
+        let warned = import_asset_with_resources(AssetFormat::Usda, animated.as_bytes(), &resources).expect("animated usda");
+        assert!(warned.report.warnings.iter().any(|warning| warning.contains("time-sampled")), "{:?}", warned.report.warnings);
+    }
+
+    #[test]
+    fn dxf_reads_3dface_polyface_units_layers_and_truecolor() {
+        let text = r#"0
+SECTION
+2
+HEADER
+9
+$INSUNITS
+70
+1
+0
+ENDSEC
+0
+SECTION
+2
+TABLES
+0
+TABLE
+2
+LAYER
+0
+LAYER
+2
+RedLayer
+70
+0
+62
+1
+0
+LAYER
+2
+GreenLayer
+70
+0
+62
+3
+0
+ENDTAB
+0
+ENDSEC
+0
+SECTION
+2
+ENTITIES
+0
+3DFACE
+8
+RedLayer
+10
+0
+20
+0
+30
+0
+11
+2
+21
+0
+31
+0
+12
+2
+22
+0
+32
+4
+13
+0
+23
+0
+33
+4
+0
+POLYLINE
+8
+GreenLayer
+66
+1
+70
+72
+0
+VERTEX
+8
+GreenLayer
+70
+64
+10
+0
+20
+0
+30
+0
+0
+VERTEX
+8
+GreenLayer
+70
+64
+10
+1
+20
+0
+30
+0
+0
+VERTEX
+8
+GreenLayer
+70
+64
+10
+0
+20
+1
+30
+0
+0
+VERTEX
+8
+GreenLayer
+70
+128
+71
+1
+72
+2
+73
+-3
+0
+SEQEND
+8
+GreenLayer
+0
+3DFACE
+8
+RedLayer
+420
+3108822
+10
+0
+20
+0
+30
+0
+11
+1
+21
+0
+31
+0
+12
+1
+22
+0
+32
+1
+13
+0
+23
+0
+33
+1
+0
+ENDSEC
+0
+EOF
+"#;
+        let imported = import_asset(AssetFormat::Dxf, text.as_bytes()).expect("dxf imports");
+        assert_eq!(imported.report.definitions, 2);
+        assert_eq!(imported.report.objects, 2);
+        assert_eq!(imported.report.vertices, 4 + 3 + 4);
+        assert_eq!(imported.report.faces, 2 + 1 + 2);
+        assert_eq!(imported.report.materials, 4); // default + RedLayer + GreenLayer + true colour
+        assert_eq!(imported.report.textures, 0);
+        assert_eq!(imported.report.uv_corners, 0);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("dxf doc json");
+        let (min, max) = vertex_bounds(&doc, "RedLayer");
+        // Inches -> 25.4 mm; Z-up (0,0,4) -> Y 101.6 mm; negative index abs() keeps the polyface triangle.
+        assert!((min[0] - 0.0).abs() < 1e-3 && (max[0] - 50.8).abs() < 1e-3, "x {min:?}..{max:?}");
+        assert!((max[1] - 101.6).abs() < 1e-3, "y {min:?}..{max:?}");
+        let names: Vec<&str> = doc["materials"].as_array().expect("materials").iter().filter_map(|m| m["name"].as_str()).collect();
+        assert!(names.contains(&"RedLayer") && names.contains(&"GreenLayer"), "{names:?}");
+        assert!(names.iter().any(|name| name.starts_with("dxf_rgba_2f6fd6")), "{names:?}");
+        let strict = import_asset_with_strictness(AssetFormat::Dxf, text.as_bytes(), &BTreeMap::new(), true, None).expect("strict dxf");
+        assert_eq!(strict.report.faces, 5);
+        assert!(import_asset(AssetFormat::Dxf, b"AutoCAD Binary DXF\r\n\x1a\x00rest").is_err());
+        let with_extra = text.replace(
+            "0\nENDSEC\n0\nEOF",
+            "0\nLINE\n8\nRedLayer\n10\n0\n20\n0\n30\n0\n11\n1\n21\n0\n31\n0\n0\nENDSEC\n0\nEOF",
+        );
+        let warned = import_asset(AssetFormat::Dxf, with_extra.as_bytes()).expect("dxf with line");
+        assert!(warned.report.warnings.iter().any(|warning| warning.contains("LINE x1")), "{:?}", warned.report.warnings);
+    }
+
+    fn vox_chunk_bytes(id: &[u8; 4], content: &[u8], children: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(id);
+        out.extend_from_slice(&(content.len() as i32).to_le_bytes());
+        out.extend_from_slice(&(children.len() as i32).to_le_bytes());
+        out.extend_from_slice(content);
+        out.extend_from_slice(children);
+        out
+    }
+
+    fn vox_showcase_bytes(include_scene_chunk: bool, two_models: bool) -> Vec<u8> {
+        let mut palette = vec![0u8; 256 * 4];
+        palette[0..4].copy_from_slice(&[255, 0, 0, 255]); // voxel colour index 1
+        let mut children = Vec::new();
+        let mut push_model = |children: &mut Vec<u8>| {
+            let size = [2i32, 2, 2];
+            let mut size_bytes = Vec::new();
+            for axis in size {
+                size_bytes.extend_from_slice(&axis.to_le_bytes());
+            }
+            children.extend(vox_chunk_bytes(b"SIZE", &size_bytes, &[]));
+            let voxels = [([0u8, 0, 0, 1u8]), ([1u8, 0, 0, 1u8])];
+            let mut xyzi = Vec::new();
+            xyzi.extend_from_slice(&(voxels.len() as i32).to_le_bytes());
+            for voxel in voxels {
+                xyzi.extend_from_slice(&voxel);
+            }
+            children.extend(vox_chunk_bytes(b"XYZI", &xyzi, &[]));
+        };
+        push_model(&mut children);
+        if two_models {
+            push_model(&mut children);
+        }
+        children.extend(vox_chunk_bytes(b"RGBA", &palette, &[]));
+        if include_scene_chunk {
+            children.extend(vox_chunk_bytes(b"nTRN", &[0, 0, 0, 0], &[]));
+        }
+        let main = vox_chunk_bytes(b"MAIN", &[], &children);
+        let mut bytes = b"VOX ".to_vec();
+        bytes.extend_from_slice(&150i32.to_le_bytes());
+        bytes.extend_from_slice(&main);
+        bytes
+    }
+
+    #[test]
+    fn vox_reads_palette_culling_and_axis_mapping() {
+        let bytes = vox_showcase_bytes(false, false);
+        let imported = import_asset(AssetFormat::Vox, &bytes).expect("vox imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 40); // 10 exposed faces x 4 corners
+        assert_eq!(imported.report.faces, 20); // 10 exposed quads x 2 triangles
+        assert_eq!(imported.report.materials, 2); // default + palette red
+        assert_eq!(imported.report.textures, 0);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("vox doc json");
+        let (min, max) = vertex_bounds(&doc, "voxel_model");
+        // Voxel coords 0..2 X, 0..1 Y (layer) -> doc Z 0..-1; Z-up layer 0..1 -> doc Y 0..1.
+        assert!((min[0] - 0.0).abs() < 1e-4 && (max[0] - 2.0).abs() < 1e-4, "x {min:?}..{max:?}");
+        assert!((min[1] - 0.0).abs() < 1e-4 && (max[1] - 1.0).abs() < 1e-4, "y {min:?}..{max:?}");
+        assert!((min[2] + 1.0).abs() < 1e-4 && max[2].abs() < 1e-4, "z {min:?}..{max:?}");
+        let material = doc["materials"].as_array().expect("materials").iter().find(|m| m["name"] == "vox_rgba_ff0000ff").expect("palette red material");
+        assert!(material["baseColorFactor"][0].as_f64().unwrap() > 0.99);
+        let strict = import_asset_with_strictness(AssetFormat::Vox, &bytes, &BTreeMap::new(), true, None).expect("strict vox");
+        assert_eq!(strict.report.faces, 20);
+        let warned = import_asset(AssetFormat::Vox, &vox_showcase_bytes(true, false)).expect("vox with scene chunk");
+        assert!(warned.report.warnings.iter().any(|warning| warning.contains("scene graph")), "{:?}", warned.report.warnings);
+        assert!(import_asset(AssetFormat::Vox, &vox_showcase_bytes(false, true)).is_err());
+        let mut no_palette = bytes.clone();
+        let rgba_offset = no_palette.windows(4).position(|window| window == b"RGBA").expect("rgba chunk");
+        no_palette[rgba_offset..rgba_offset + 4].copy_from_slice(b"JUNK");
+        assert!(import_asset(AssetFormat::Vox, &no_palette).is_err());
+        assert!(import_asset(AssetFormat::Vox, b"VOX ").is_err());
     }
 }
