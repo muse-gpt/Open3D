@@ -24,7 +24,8 @@ export type ImportFormat =
     | 'blend' | 'ma' | 'mb' | 'unitypackage' | 'max' | 'c4d' | 'dae' | 'ply' | '3ds' | '3mf'
     | 'x3d' | 'wrl' | 'vrml' | 'off' | 'ac' | 'ac3d' | 'amf' | 'ms3d' | 'usda' | 'dxf' | 'vox'
     | 'x' | 'lwo' | 'md2' | 'ase' | 'smd' | 'ogre' | 'irrmesh' | 'md3' | 'md5mesh' | 'b3d' | 'mdl'
-    | 'ogex' | 'iv' | 'inventor' | 'pov' | 'nff' | 'xgl' | 'q3bsp' | 'q3' | 'bsp';
+    | 'ogex' | 'iv' | 'inventor' | 'pov' | 'nff' | 'xgl' | 'q3bsp' | 'q3' | 'bsp'
+    | 'vtk' | 'medit' | 'mesh' | 'q2bsp' | 'q2';
 
 /** One import request. */
 export interface ImportAssetRequest {
@@ -370,9 +371,9 @@ export async function importAsset(request: ImportAssetRequest): Promise<Imported
         throw new Error('cancelled: the import was aborted before it started');
     }
     const format = request.format.toLowerCase();
-    const allowed: readonly ImportFormat[] = ['obj', 'glb', 'pmx', 'gltf', 'stl', 'mqo', 'pmd', 'fbx', 'vrm', 'vmd', 'vpd', 'blend', 'ma', 'mb', 'unitypackage', 'max', 'c4d', 'dae', 'ply', '3ds', '3mf', 'x3d', 'wrl', 'vrml', 'off', 'ac', 'ac3d', 'amf', 'ms3d', 'usda', 'dxf', 'vox', 'x', 'lwo', 'md2', 'ase', 'smd', 'ogre', 'irrmesh', 'md3', 'md5mesh', 'b3d', 'mdl', 'ogex', 'iv', 'inventor', 'pov', 'nff', 'xgl', 'q3bsp', 'q3', 'bsp'];
+    const allowed: readonly ImportFormat[] = ['obj', 'glb', 'pmx', 'gltf', 'stl', 'mqo', 'pmd', 'fbx', 'vrm', 'vmd', 'vpd', 'blend', 'ma', 'mb', 'unitypackage', 'max', 'c4d', 'dae', 'ply', '3ds', '3mf', 'x3d', 'wrl', 'vrml', 'off', 'ac', 'ac3d', 'amf', 'ms3d', 'usda', 'dxf', 'vox', 'x', 'lwo', 'md2', 'ase', 'smd', 'ogre', 'irrmesh', 'md3', 'md5mesh', 'b3d', 'mdl', 'ogex', 'iv', 'inventor', 'pov', 'nff', 'xgl', 'q3bsp', 'q3', 'bsp', 'vtk', 'medit', 'mesh', 'q2bsp', 'q2'];
     if (!(allowed as readonly string[]).includes(format)) {
-        throw new Error(`invalid_input: import format \`${request.format}\` is not \`obj\`, \`glb\`, \`pmx\`, \`gltf\`, \`stl\`, \`mqo\`, \`pmd\`, \`fbx\`, \`vrm\`, \`vmd\`, \`vpd\`, \`blend\`, \`ma\`, \`mb\`, \`unitypackage\`, \`max\`, \`c4d\`, \`dae\`, \`ply\`, \`3ds\`, \`3mf\`, \`x3d\`, \`wrl\`, \`off\`, \`ac\`, \`amf\`, \`ms3d\`, \`usda\`, \`dxf\`, \`vox\`, \`x\`, \`lwo\`, \`md2\`, \`ase\`, \`smd\`, \`ogre\`, \`irrmesh\`, \`md3\`, \`md5mesh\`, \`b3d\`, \`mdl\`, \`ogex\`, \`iv\`, \`pov\`, \`nff\`, \`xgl\` or \`q3bsp\``);
+        throw new Error(`invalid_input: import format \`${request.format}\` is not \`obj\`, \`glb\`, \`pmx\`, \`gltf\`, \`stl\`, \`mqo\`, \`pmd\`, \`fbx\`, \`vrm\`, \`vmd\`, \`vpd\`, \`blend\`, \`ma\`, \`mb\`, \`unitypackage\`, \`max\`, \`c4d\`, \`dae\`, \`ply\`, \`3ds\`, \`3mf\`, \`x3d\`, \`wrl\`, \`off\`, \`ac\`, \`amf\`, \`ms3d\`, \`usda\`, \`dxf\`, \`vox\`, \`x\`, \`lwo\`, \`md2\`, \`ase\`, \`smd\`, \`ogre\`, \`irrmesh\`, \`md3\`, \`md5mesh\`, \`b3d\`, \`mdl\`, \`ogex\`, \`iv\`, \`pov\`, \`nff\`, \`xgl\`, \`q3bsp\`, \`vtk\`, \`medit\` or \`q2bsp\``);
     }
     const bytes = request.source instanceof Uint8Array ? request.source : new Uint8Array(request.source);
     const resources = Object.entries(request.resources ?? {}).map(([path, data]) => ({

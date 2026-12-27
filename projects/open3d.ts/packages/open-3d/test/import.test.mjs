@@ -1167,6 +1167,118 @@ test('Quake III BSP v46 imports IBSP mesh faces and swaps Z-up axes through the 
     await assert.rejects(() => importAsset({ format: 'q3bsp', source: new Uint8Array(wrongVersion) }), /version/i);
 });
 
+test('VTK legacy PolyData imports colored polygons through the public API', async () => {
+    const source = new TextEncoder().encode([
+        '# vtk DataFile Version 3.0',
+        'vtk fixture',
+        'ASCII',
+        'DATASET POLYDATA',
+        'POINTS 4 float',
+        '0 0 0 10 0 0 10 10 0 0 10 0',
+        'POLYGONS 1 5',
+        '4 0 1 2 3',
+        'CELL_DATA 1',
+        'COLOR_SCALARS colors 3',
+        '1 0 0',
+        '',
+    ].join('\n'));
+    const imported = await importAsset({ format: 'vtk', source, strict: true });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 4);
+    assert.equal(imported.report.faces, 2);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 0);
+    assert.equal(imported.report.uvCorners, 0);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(
+        () => importAsset({ format: 'vtk', source: new TextEncoder().encode('# vtk DataFile Version 3.0\nt\nBINARY\nDATASET POLYDATA\n') }),
+        /binary/i,
+    );
+});
+
+test('Medit mesh imports vertices and triangular cells through the public API', async () => {
+    const source = new TextEncoder().encode([
+        'MeshVersionFormatted 1',
+        '# medit fixture',
+        'Dimension 3',
+        'Vertices 4',
+        '0 0 0 1',
+        '10 0 0 1',
+        '10 10 0 1',
+        '0 10 0 1',
+        'Triangles 2',
+        '1 2 3 1',
+        '1 3 4 1',
+        'End',
+        '',
+    ].join('\n'));
+    const imported = await importAsset({ format: 'medit', source, strict: true });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 4);
+    assert.equal(imported.report.faces, 2);
+    assert.equal(imported.report.materials, 1);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'medit', source: new TextEncoder().encode('0 0 0 0') }), /MeshVersionFormatted/i);
+});
+
+test('Quake II BSP v38 imports IBSP faces and swaps Z-up axes through the public API', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+    const vertexes = Buffer.alloc(3 * 12);
+    [[0, 0, 0], [10, 0, 0], [0, 0, 10]].forEach((position, i) => {
+        position.forEach((value, axis) => vertexes.writeFloatLE(value, i * 12 + axis * 4));
+    });
+    const texinfo = Buffer.alloc(76);
+    texinfo.writeFloatLE(0.5, 12);
+    texinfo.writeFloatLE(0.5, 28);
+    texinfo.write('textures/tex', 40, 'ascii');
+    const face = Buffer.alloc(20);
+    face.writeUInt32LE(0, 4);
+    face.writeUInt16LE(3, 8);
+    face.writeUInt16LE(0, 10);
+    const edges = Buffer.alloc(12);
+    [[0, 1], [1, 2], [2, 0]].forEach(([a, b], i) => {
+        edges.writeUInt16LE(a, i * 4);
+        edges.writeUInt16LE(b, i * 4 + 2);
+    });
+    const surfedges = Buffer.alloc(12);
+    [0, 1, 2].forEach((value, i) => surfedges.writeInt32LE(value, i * 4));
+    const header = Buffer.alloc(160);
+    header.write('IBSP', 0, 'ascii');
+    header.writeInt32LE(38, 4);
+    const body = Buffer.concat([vertexes, texinfo, face, edges, surfedges]);
+    const lumps = [[2, 0, vertexes.length], [5, 36, texinfo.length], [6, 112, face.length], [11, 132, edges.length], [12, 144, surfedges.length]];
+    for (const [index, offset, length] of lumps) {
+        header.writeInt32LE(160 + offset, 8 + index * 8);
+        header.writeInt32LE(length, 12 + index * 8);
+    }
+    const source = new Uint8Array(Buffer.concat([header, body]));
+    const imported = await importAsset({ format: 'q2bsp', source, resources: { 'tex.png': png }, strict: true });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 1);
+    assert.equal(imported.report.uvCorners, 3);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'q2bsp', source, strict: true }), /tex/);
+    await assert.rejects(() => importAsset({ format: 'q2bsp', source: new Uint8Array(Buffer.from('NOTQ', 'ascii')) }), /IBSP/i);
+    const wrongVersion = Buffer.from(source);
+    wrongVersion.writeInt32LE(46, 4);
+    await assert.rejects(() => importAsset({ format: 'q2bsp', source: new Uint8Array(wrongVersion) }), /version/i);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'usd', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();

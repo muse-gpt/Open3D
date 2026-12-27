@@ -29,6 +29,7 @@ mod maya_skin;
 mod md2;
 mod md3;
 mod md5mesh;
+mod medit;
 mod mdl;
 mod ms3d;
 mod nff;
@@ -38,6 +39,7 @@ mod ogre;
 mod inventor;
 mod pmd;
 mod pov;
+mod q2bsp;
 mod q3bsp;
 mod spatial;
 mod ply;
@@ -50,6 +52,7 @@ mod threemf;
 mod unity;
 mod usda;
 mod vox;
+mod vtk;
 mod web3d;
 mod xgl;
 
@@ -208,6 +211,12 @@ pub enum AssetFormat {
     Xgl,
     /// Quake III Arena IBSP version 46 map.
     Q3Bsp,
+    /// VTK legacy ASCII PolyData mesh.
+    Vtk,
+    /// Medit ASCII mesh.
+    Medit,
+    /// Quake II IBSP version 38 map.
+    Q2Bsp,
 }
 
 impl AssetFormat {
@@ -261,8 +270,11 @@ impl AssetFormat {
             "nff" => Ok(Self::Nff),
             "xgl" => Ok(Self::Xgl),
             "q3bsp" | "q3" | "bsp" => Ok(Self::Q3Bsp),
+            "vtk" => Ok(Self::Vtk),
+            "medit" | "mesh" => Ok(Self::Medit),
+            "q2bsp" | "q2" => Ok(Self::Q2Bsp),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf`, `vox`, `x`, `lwo`, `md2`, `ase`, `smd`, `ogre`, `irrmesh`, `md3`, `md5mesh`, `b3d`, `mdl`, `ogex`, `iv`, `pov`, `nff`, `xgl` or `q3bsp`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf`, `vox`, `x`, `lwo`, `md2`, `ase`, `smd`, `ogre`, `irrmesh`, `md3`, `md5mesh`, `b3d`, `mdl`, `ogex`, `iv`, `pov`, `nff`, `xgl`, `q3bsp`, `vtk`, `medit` or `q2bsp`"
             ))),
         }
     }
@@ -527,6 +539,18 @@ pub fn import_asset_with_entry(
         }
         AssetFormat::Q3Bsp => {
             let (document, report) = q3bsp::import_q3bsp_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Vtk => {
+            let (document, report) = vtk::import_vtk_asset(bytes, strict)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Medit => {
+            let (document, report) = medit::import_medit_asset(bytes, strict)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Q2Bsp => {
+            let (document, report) = q2bsp::import_q2bsp_asset(bytes, resources, strict, resource_root)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
@@ -4528,5 +4552,144 @@ translate <5, 0, 0>\n";
         let mut wrong_version = data.clone();
         wrong_version[4..8].copy_from_slice(&47i32.to_le_bytes());
         assert!(import_asset(AssetFormat::Q3Bsp, &wrong_version).is_err());
+    }
+
+    #[test]
+    fn vtk_reads_polydata_polygons_and_cell_colors() {
+        let text = br#"# vtk DataFile Version 3.0
+vtk fixture
+ASCII
+DATASET POLYDATA
+POINTS 4 float
+0 0 0 10 0 0 10 10 0 0 10 0
+POLYGONS 1 5
+4 0 1 2 3
+CELL_DATA 1
+COLOR_SCALARS colors 3
+1 0 0
+"#;
+        let imported = import_asset_with_strictness(AssetFormat::Vtk, text, &BTreeMap::new(), true, None)
+            .expect("vtk imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 4);
+        assert_eq!(imported.report.faces, 2);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.uv_corners, 0);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("vtk doc json");
+        let (min, max) = vertex_bounds(&doc, "vtk_mesh");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        let binary = b"# vtk DataFile Version 3.0\nt\nBINARY\nDATASET POLYDATA\n";
+        assert!(import_asset(AssetFormat::Vtk, binary).is_err());
+        assert!(import_asset(
+            AssetFormat::Vtk,
+            b"# vtk DataFile Version 3.0\nt\nASCII\nDATASET STRUCTURED_POINTS\n"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn medit_reads_vertices_triangles_and_quadrilaterals() {
+        let text = br#"MeshVersionFormatted 1
+# medit fixture
+Dimension 3
+Vertices 4
+0 0 0 1
+10 0 0 1
+10 10 0 1
+0 10 0 1
+Triangles 2
+1 2 3 1
+1 3 4 1
+End
+"#;
+        let imported = import_asset_with_strictness(AssetFormat::Medit, text, &BTreeMap::new(), true, None)
+            .expect("medit imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 4);
+        assert_eq!(imported.report.faces, 2);
+        assert_eq!(imported.report.materials, 1);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("medit doc json");
+        let (_, max) = vertex_bounds(&doc, "medit_mesh");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        let quads = b"MeshVersionFormatted 1\nDimension 3\nVertices 4\n0 0 0 0\n10 0 0 0\n10 10 0 0\n0 10 0 0\nQuadrilaterals 1\n1 2 3 4 0\nEnd\n";
+        let quad = import_asset_with_strictness(AssetFormat::Medit, quads, &BTreeMap::new(), true, None)
+            .expect("quad medit imports");
+        assert_eq!(quad.report.faces, 2);
+        assert!(import_asset(AssetFormat::Medit, b"MeshVersionFormatted 1\nDimension 4\nVertices 0\nEnd\n").is_err());
+        assert!(import_asset(AssetFormat::Medit, b"0 0 0 0").is_err());
+    }
+
+    #[test]
+    fn q2bsp_reads_ibsp38_faces_and_swaps_axes() {
+        fn push_f32(bytes: &mut Vec<u8>, value: f32) {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut vertexes = Vec::new();
+        for position in [[0.0f32, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0]] {
+            for value in position {
+                push_f32(&mut vertexes, value);
+            }
+        }
+        let mut texinfo = vec![0u8; 76];
+        for (offset, value) in [(0usize, 0.0f32), (12, 0.5), (16, 0.0), (28, 0.5)] {
+            let bytes = value.to_le_bytes();
+            texinfo[offset..offset + 4].copy_from_slice(&bytes);
+        }
+        texinfo[40..52].copy_from_slice(b"textures/tex");
+        let mut face = vec![0u8; 20];
+        face[4..8].copy_from_slice(&0u32.to_le_bytes());
+        face[8..10].copy_from_slice(&3u16.to_le_bytes());
+        face[10..12].copy_from_slice(&0u16.to_le_bytes());
+        let mut edges = Vec::new();
+        for pair in [[0u16, 1], [1, 2], [2, 0]] {
+            edges.extend_from_slice(&pair[0].to_le_bytes());
+            edges.extend_from_slice(&pair[1].to_le_bytes());
+        }
+        let mut surfedges = Vec::new();
+        for value in [0i32, 1, 2] {
+            surfedges.extend_from_slice(&value.to_le_bytes());
+        }
+        let lumps: [(&[u8], usize); 5] = [
+            (&vertexes, 2),
+            (&texinfo, 5),
+            (&face, 6),
+            (&edges, 11),
+            (&surfedges, 12),
+        ];
+        let mut data = vec![0u8; 8 + 19 * 8];
+        data[..4].copy_from_slice(b"IBSP");
+        data[4..8].copy_from_slice(&38i32.to_le_bytes());
+        let mut cursor = 8 + 19 * 8;
+        for (bytes, index) in lumps {
+            data[8 + index * 8..8 + index * 8 + 4].copy_from_slice(&(cursor as u32).to_le_bytes());
+            data[8 + index * 8 + 4..8 + index * 8 + 8].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+            data.extend_from_slice(bytes);
+            cursor += bytes.len();
+        }
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Q2Bsp, &data, &resources, true, None)
+            .expect("q2bsp imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("q2bsp doc json");
+        let (min, max) = vertex_bounds(&doc, "q2bsp_tex_face_0");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Q2Bsp, &data, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Q2Bsp, b"NOTQ").is_err());
+        let mut wrong_version = data.clone();
+        wrong_version[4..8].copy_from_slice(&46i32.to_le_bytes());
+        assert!(import_asset(AssetFormat::Q2Bsp, &wrong_version).is_err());
     }
 }
