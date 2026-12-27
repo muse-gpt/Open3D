@@ -844,6 +844,113 @@ test('native ASE, SMD, Ogre, Irrlicht and MD3 assets import through the public A
     await assert.rejects(() => importAsset({ format: 'md3', source: new Uint8Array(Buffer.from('IDP3', 'ascii')) }), /108|header/i);
 });
 
+test('MD5 mesh imports bind pose weights through the public API', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+    const source = new TextEncoder().encode([
+        'MD5Version 10', 'commandline ""', 'numJoints 2', 'numMeshes 1',
+        'joints {', ' "root" -1 ( 0 0 0 ) ( 0 0 0 )', ' "shift" 0 ( 0 10 0 ) ( 0 0 0 )', '}',
+        'mesh {', ' shader "tex"', ' numverts 4',
+        ' vert 0 ( 0 1 ) 0 1', ' vert 1 ( 1 1 ) 1 1', ' vert 2 ( 1 0 ) 2 1', ' vert 3 ( 0 0 ) 3 1',
+        ' numtris 2', ' tri 0 0 1 2', ' tri 1 0 2 3', ' numweights 4',
+        ' weight 0 1 1.0 ( 0 -10 0 )', ' weight 1 1 1.0 ( 10 -10 0 )',
+        ' weight 2 1 1.0 ( 10 0 0 )', ' weight 3 1 1.0 ( 0 0 0 )', '}',
+    ].join('\n'));
+    const imported = await importAsset({ format: 'md5mesh', source, resources: { 'tex.png': png } });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 4);
+    assert.equal(imported.report.faces, 2);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 1);
+    assert.equal(imported.report.uvCorners, 6);
+    assert.equal(imported.report.joints, 2);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [0, 0, -10]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [10, 0, 0]);
+    await assert.rejects(() => importAsset({ format: 'md5mesh', source, strict: true }), /tex/);
+    await assert.rejects(() => importAsset({ format: 'md5mesh', source: new TextEncoder().encode('MD5Version 9') }), /MD5Version|version/i);
+});
+
+test('Blitz3D B3D imports node hierarchy and brush materials', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+    const chunk = (tag, payload) => {
+        const head = Buffer.alloc(8);
+        head.write(tag, 0, 'ascii');
+        head.writeUInt32LE(payload.length, 4);
+        return Buffer.concat([head, payload]);
+    };
+    const cstr = (text) => Buffer.concat([Buffer.from(text, 'ascii'), Buffer.from([0])]);
+    const texs = Buffer.concat([cstr('tex.png'), Buffer.alloc(8), Buffer.alloc(20)]);
+    const brusParts = [];
+    const brushCount = Buffer.alloc(4); brushCount.writeInt32LE(1, 0); brusParts.push(brushCount, cstr('Paint'));
+    const brushTail = Buffer.alloc(32);
+    [0.8, 0.2, 0.1, 1, 0.25].forEach((value, i) => brushTail.writeFloatLE(value, i * 4));
+    [1, 0, 0].forEach((value, i) => brushTail.writeInt32LE(value, 20 + i * 4));
+    brusParts.push(brushTail);
+    const brus = Buffer.concat(brusParts);
+    const vrts = Buffer.alloc(12 + 3 * 32);
+    [1, 1, 2].forEach((value, i) => vrts.writeInt32LE(value, i * 4));
+    [[10, 0, 0, 0, 0, -1, 0, 1], [0, 0, 0, 0, 0, -1, 1, 1], [10, 10, 0, 0, 0, -1, 0, 0]].forEach((values, vi) => {
+        values.forEach((value, i) => vrts.writeFloatLE(value, 12 + vi * 32 + i * 4));
+    });
+    const tris = Buffer.alloc(16);
+    [0, 0, 1, 2].forEach((value, i) => tris.writeInt32LE(value, i * 4));
+    const mesh = chunk('MESH', Buffer.concat([Buffer.from([0, 0, 0, 0]), chunk('VRTS', vrts), chunk('TRIS', tris)]));
+    const nodeHead = Buffer.alloc(4 + 10 * 4);
+    cstr('Tri').copy(nodeHead, 0);
+    [0, 0, 0, 1, 1, 1, 1, 0, 0, 0].forEach((value, i) => nodeHead.writeFloatLE(value, 4 + i * 4));
+    const node = chunk('NODE', Buffer.concat([nodeHead, mesh]));
+    const version = Buffer.alloc(4); version.writeInt32LE(1, 0);
+    const source = new Uint8Array(chunk('BB3D', Buffer.concat([version, chunk('TEXS', texs), chunk('BRUS', brus), node])));
+    const imported = await importAsset({ format: 'b3d', source, resources: { 'tex.png': png } });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 1);
+    assert.equal(imported.report.uvCorners, 3);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'b3d', source, strict: true }), /tex/);
+    await assert.rejects(() => importAsset({ format: 'b3d', source: new Uint8Array(Buffer.from('<mesh>', 'ascii')) }), /BB3D/);
+});
+
+test('Quake MDL imports palette-decoded skin and first frame', async () => {
+    const header = Buffer.alloc(84);
+    header.write('IDPO', 0, 'ascii');
+    header.writeInt32LE(6, 4);
+    [1, 1, 1, 0, 0, 0].forEach((value, i) => header.writeFloatLE(value, 8 + i * 4));
+    [10, 0, 0, 0].forEach((value, i) => header.writeFloatLE(value, 32 + i * 4));
+    [1, 1, 1, 3, 1, 1, 0, 0].forEach((value, i) => header.writeInt32LE(value, 48 + i * 4));
+    header.writeFloatLE(0, 80);
+    const skin = Buffer.from([0, 0, 0, 0, 1]);
+    const stverts = Buffer.alloc(3 * 12);
+    const triangles = Buffer.alloc(16);
+    [1, 0, 2, 1].forEach((value, i) => triangles.writeInt32LE(value, i * 4));
+    const frame = Buffer.concat([Buffer.alloc(4 + 8 + 16), Buffer.from([0, 0, 0, 0, 10, 0, 0, 0, 0, 10, 0, 0])]);
+    const source = new Uint8Array(Buffer.concat([header, skin, stverts, triangles, frame]));
+    const palette = new Uint8Array(768);
+    palette[3] = 255;
+    const imported = await importAsset({ format: 'mdl', source, resources: { 'palette.lmp': palette } });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 1);
+    assert.equal(imported.report.uvCorners, 3);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [0, 0, -10]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [10, 0, 0]);
+    await assert.rejects(() => importAsset({ format: 'mdl', source, strict: true }), /palette/i);
+    await assert.rejects(() => importAsset({ format: 'mdl', source: new Uint8Array(Buffer.from('IDST', 'ascii')) }), /IDST|IDPO/i);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'usd', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();

@@ -11,6 +11,7 @@ mod ac3d;
 mod amf;
 mod ase;
 mod blend;
+mod b3d;
 mod bvh;
 mod collada;
 mod companion;
@@ -27,6 +28,8 @@ mod maya_anim;
 mod maya_skin;
 mod md2;
 mod md3;
+mod md5mesh;
+mod mdl;
 mod ms3d;
 mod off;
 mod ogre;
@@ -180,6 +183,12 @@ pub enum AssetFormat {
     Irrlicht,
     /// Quake III Arena MD3 binary model first frame.
     Md3,
+    /// Doom 3 id Tech 4 `.md5mesh` bind-pose model.
+    Md5Mesh,
+    /// Blitz3D `.b3d` binary model bind pose.
+    B3d,
+    /// Quake I `.mdl` IDPO version 6 first frame with palette skin.
+    Mdl,
 }
 
 impl AssetFormat {
@@ -224,8 +233,11 @@ impl AssetFormat {
             "ogre" => Ok(Self::Ogre),
             "irrmesh" => Ok(Self::Irrlicht),
             "md3" => Ok(Self::Md3),
+            "md5mesh" => Ok(Self::Md5Mesh),
+            "b3d" => Ok(Self::B3d),
+            "mdl" => Ok(Self::Mdl),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf`, `vox`, `x`, `lwo`, `md2`, `ase`, `smd`, `ogre`, `irrmesh` or `md3`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf`, `ms3d`, `usda`, `dxf`, `vox`, `x`, `lwo`, `md2`, `ase`, `smd`, `ogre`, `irrmesh`, `md3`, `md5mesh`, `b3d` or `mdl`"
             ))),
         }
     }
@@ -454,6 +466,18 @@ pub fn import_asset_with_entry(
         }
         AssetFormat::Md3 => {
             let (document, report) = md3::import_md3_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Md5Mesh => {
+            let (document, report) = md5mesh::import_md5mesh_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::B3d => {
+            let (document, report) = b3d::import_b3d_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Mdl => {
+            let (document, report) = mdl::import_mdl_asset(bytes, resources, strict, resource_root)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
@@ -4003,5 +4027,190 @@ end\n";
         assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
         assert!(import_asset_with_strictness(AssetFormat::Md3, &bytes, &BTreeMap::new(), true, None).is_err());
         assert!(import_asset(AssetFormat::Md3, b"IDP3").is_err());
+    }
+
+    #[test]
+    fn md5mesh_reads_joint_weights_geometry_and_top_left_uvs() {
+        let text = b"MD5Version 10\n\
+commandline \"\"\n\
+numJoints 2\n\
+numMeshes 1\n\
+joints {\n\
+ \"root\" -1 ( 0 0 0 ) ( 0 0 0 )\n\
+ \"shift\" 0 ( 0 10 0 ) ( 0 0 0 )\n\
+}\n\
+mesh {\n\
+ shader \"tex\"\n\
+ numverts 4\n\
+ vert 0 ( 0 1 ) 0 1\n\
+ vert 1 ( 1 1 ) 1 1\n\
+ vert 2 ( 1 0 ) 2 1\n\
+ vert 3 ( 0 0 ) 3 1\n\
+ numtris 2\n\
+ tri 0 0 1 2\n\
+ tri 1 0 2 3\n\
+ numweights 4\n\
+ weight 0 1 1.0 ( 0 -10 0 )\n\
+ weight 1 1 1.0 ( 10 -10 0 )\n\
+ weight 2 1 1.0 ( 10 0 0 )\n\
+ weight 3 1 1.0 ( 0 0 0 )\n\
+}\n";
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Md5Mesh, text, &resources, false, None).expect("md5mesh imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 4);
+        assert_eq!(imported.report.faces, 2);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert_eq!(imported.report.joints, 2);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("md5mesh doc json");
+        let (min, max) = vertex_bounds(&doc, "tex");
+        assert!(min.iter().zip([0.0, 0.0, -10.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Md5Mesh, text, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Md5Mesh, b"MD5Version 9\n").is_err());
+    }
+
+    #[test]
+    fn b3d_reads_node_transform_mesh_material_and_normals() {
+        let put_i32 = |bytes: &mut Vec<u8>, value: i32| bytes.extend_from_slice(&value.to_le_bytes());
+        let put_f32 = |bytes: &mut Vec<u8>, value: f32| bytes.extend_from_slice(&value.to_le_bytes());
+        let cstr = |bytes: &mut Vec<u8>, text: &str| {
+            bytes.extend_from_slice(text.as_bytes());
+            bytes.push(0);
+        };
+        let chunk = |tag: &[u8; 4], payload: Vec<u8>| {
+            let mut out = Vec::with_capacity(payload.len() + 8);
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&payload);
+            out
+        };
+        let mut texs = Vec::new();
+        cstr(&mut texs, "tex.png");
+        put_i32(&mut texs, 0);
+        put_i32(&mut texs, 0);
+        for value in [0.0f32, 0.0, 1.0, 1.0, 0.0] {
+            put_f32(&mut texs, value);
+        }
+        let mut brus = Vec::new();
+        put_i32(&mut brus, 1);
+        cstr(&mut brus, "Paint");
+        for value in [0.8f32, 0.2, 0.1, 1.0, 0.25] {
+            put_f32(&mut brus, value);
+        }
+        put_i32(&mut brus, 1);
+        put_i32(&mut brus, 0);
+        put_i32(&mut brus, 0);
+        let mut vrts = Vec::new();
+        for value in [1i32, 1, 2] {
+            put_i32(&mut vrts, value);
+        }
+        for (pos, normal, uv) in [
+            ([10.0f32, 0.0, 0.0], [0.0f32, 0.0, -1.0], [0.0f32, 1.0]),
+            ([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [1.0, 1.0]),
+            ([10.0, 10.0, 0.0], [0.0, 0.0, -1.0], [0.0, 0.0]),
+        ] {
+            for value in pos {
+                put_f32(&mut vrts, value);
+            }
+            for value in normal {
+                put_f32(&mut vrts, value);
+            }
+            for value in uv {
+                put_f32(&mut vrts, value);
+            }
+        }
+        let mut tris = Vec::new();
+        for value in [0i32, 0, 1, 2] {
+            put_i32(&mut tris, value);
+        }
+        let mut mesh = Vec::new();
+        put_i32(&mut mesh, 0);
+        mesh.extend_from_slice(&chunk(b"VRTS", vrts));
+        mesh.extend_from_slice(&chunk(b"TRIS", tris));
+        let mut node = Vec::new();
+        cstr(&mut node, "Tri");
+        for value in [0.0f32, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0] {
+            put_f32(&mut node, value);
+        }
+        node.extend_from_slice(&chunk(b"MESH", mesh));
+        let mut root = Vec::new();
+        put_i32(&mut root, 1);
+        root.extend_from_slice(&chunk(b"TEXS", texs));
+        root.extend_from_slice(&chunk(b"BRUS", brus));
+        root.extend_from_slice(&chunk(b"NODE", node));
+        let bytes = chunk(b"BB3D", root);
+        let resources: BTreeMap<String, Vec<u8>> = [("tex.png".to_string(), pmx_png_stub())].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::B3d, &bytes, &resources, false, None).expect("b3d imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("b3d doc json");
+        let (min, max) = vertex_bounds(&doc, "Tri");
+        assert!(min.iter().zip([0.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 10.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::B3d, &bytes, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::B3d, b"<mesh>").is_err());
+    }
+
+    #[test]
+    fn mdl_reads_quake_skin_palette_frame_and_triangles() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"IDPO");
+        bytes.extend_from_slice(&6i32.to_le_bytes());
+        for value in [1.0f32, 1.0, 1.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [1i32, 1, 1, 3, 1, 1, 0, 0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        assert_eq!(bytes.len(), 84);
+        bytes.extend_from_slice(&0i32.to_le_bytes());
+        bytes.push(1);
+        for (onseam, s, t) in [(0i32, 0i32, 0i32), (0, 0, 0), (0, 0, 0)] {
+            bytes.extend_from_slice(&onseam.to_le_bytes());
+            bytes.extend_from_slice(&s.to_le_bytes());
+            bytes.extend_from_slice(&t.to_le_bytes());
+        }
+        for value in [1i32, 0, 2, 1] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0i32.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 8]);
+        bytes.extend_from_slice(&[0u8; 16]);
+        for pos in [[0i32, 0, 0, 0], [10, 0, 0, 0], [0, 10, 0, 0]] {
+            for value in pos {
+                bytes.push(value as u8);
+            }
+        }
+        let mut palette = vec![0u8; 768];
+        palette[3] = 255;
+        let resources: BTreeMap<String, Vec<u8>> =
+            [("palette.lmp".to_string(), palette)].into_iter().collect();
+        let imported = import_asset_with_strictness(AssetFormat::Mdl, &bytes, &resources, false, None).expect("mdl imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2);
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("mdl doc json");
+        let (min, max) = vertex_bounds(&doc, "mdl_model");
+        assert!(min.iter().zip([0.0, 0.0, -10.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{min:?}");
+        assert!(max.iter().zip([10.0, 0.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-4), "{max:?}");
+        assert!(import_asset_with_strictness(AssetFormat::Mdl, &bytes, &BTreeMap::new(), true, None).is_err());
+        assert!(import_asset(AssetFormat::Mdl, b"IDST").is_err());
     }
 }
