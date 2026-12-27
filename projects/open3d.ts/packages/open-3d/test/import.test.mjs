@@ -1049,6 +1049,124 @@ test('POV-Ray mesh2 imports texture lists and modifiers through the public API',
     await assert.rejects(() => importAsset({ format: 'pov', source: new TextEncoder().encode('sphere { <0,0,0>, 1 }') }), /mesh2/i);
 });
 
+test('Neutral File Format imports surface polygons and indexed blocks through the public API', async () => {
+    const source = new TextEncoder().encode([
+        '# NFF fixture',
+        'f 1 0 0 0.8 0.2 16 0 1',
+        'p 3 0 0 0 10 0 0 0 10 0',
+    ].join('\n'));
+    const imported = await importAsset({ format: 'nff', source, strict: true });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 0);
+    assert.equal(imported.report.uvCorners, 0);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'nff', source: new TextEncoder().encode('f 1 0 0 0.8 0.2 16 0 1\np 2 0 0 0 1 0 0') }), /polygon|three/i);
+
+    const block = new TextEncoder().encode([
+        'f 0 1 0 0.8 0 10 0 1',
+        'vertices 3',
+        '0 0 0',
+        '4 0 0',
+        '0 4 0',
+        'triangle 0 1 2',
+    ].join('\n'));
+    const fromBlock = await importAsset({ format: 'nff', source: block, strict: true });
+    assert.equal(fromBlock.report.faces, 1);
+    assert.equal(fromBlock.report.vertices, 3);
+    const blockBounds = Project.open(fromBlock.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(blockBounds.max.map((value) => Math.round(value)), [4, 4, 0]);
+});
+
+test('XGL imports XML objects and inline textures through the public API', async () => {
+    const source = new TextEncoder().encode([
+        '<?xml version="1.0"?>',
+        '<WORLD>',
+        '  <BACKGROUND><BACKCOLOR>1,1,1</BACKCOLOR></BACKGROUND>',
+        '  <LIGHTING><AMBIENT>0,0,0</AMBIENT></LIGHTING>',
+        '  <OBJECT>',
+        '    <NAME>Tri</NAME>',
+        '    <TRANSFORM><FORWARD>0,0,1</FORWARD><UP>0,1,0</UP><POSITION>5,0,0</POSITION><SCALE>1</SCALE></TRANSFORM>',
+        '    <MESH>',
+        '      <MAT ID="0"><AMB>0,0,0</AMB><DIFF>1,0,0</DIFF><SHINE>64</SHINE><ALPHA>1</ALPHA></MAT>',
+        '      <TEXTURE ID="0"><TEXTURERGB WIDTH="1" HEIGHT="1">FF0000</TEXTURERGB></TEXTURE>',
+        '      <P ID="0">0,0,0</P><P ID="1">10,0,0</P><P ID="2">0,10,0</P>',
+        '      <TC ID="0">0,1</TC><TC ID="1">1,1</TC><TC ID="2">0,0</TC>',
+        '      <F>',
+        '        <MATREF>0</MATREF><TEXTUREREF>0</TEXTUREREF>',
+        '        <FV1><PREF>0</PREF><TCREF>0</TCREF></FV1>',
+        '        <FV2><PREF>1</PREF><TCREF>1</TCREF></FV2>',
+        '        <FV3><PREF>2</PREF><TCREF>2</TCREF></FV3>',
+        '      </F>',
+        '    </MESH>',
+        '  </OBJECT>',
+        '</WORLD>',
+    ].join('\n'));
+    const imported = await importAsset({ format: 'xgl', source, strict: true });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 1);
+    assert.equal(imported.report.uvCorners, 3);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [5, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [15, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'xgl', source: new TextEncoder().encode('<WORLD/>') }), /mesh|face/i);
+    await assert.rejects(() => importAsset({ format: 'xgl', source: new TextEncoder().encode('not xml') }), /XML/i);
+});
+
+test('Quake III BSP v46 imports IBSP mesh faces and swaps Z-up axes through the public API', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+    const texture = Buffer.alloc(72);
+    texture.write('textures/tex', 0, 'ascii');
+    const vertexes = Buffer.alloc(3 * 44);
+    [[[0, 0, 0], [0, 1]], [[10, 0, 0], [1, 1]], [[0, 0, 10], [0, 0]]].forEach(([position, uv], i) => {
+        position.forEach((value, axis) => vertexes.writeFloatLE(value, i * 44 + axis * 4));
+        uv.forEach((value, axis) => vertexes.writeFloatLE(value, i * 44 + 12 + axis * 4));
+        [0, 0, 1].forEach((value, axis) => vertexes.writeFloatLE(value, i * 44 + 28 + axis * 4));
+        vertexes.set([255, 255, 255, 255], i * 44 + 40);
+    });
+    const meshverts = Buffer.alloc(12);
+    [0, 1, 2].forEach((value, i) => meshverts.writeInt32LE(value, i * 4));
+    const face = Buffer.alloc(104);
+    [0, -1, 3, 0, 3, 0, 3, 0].forEach((value, i) => face.writeInt32LE(value, i * 4));
+    const header = Buffer.alloc(144);
+    header.write('IBSP', 0, 'ascii');
+    header.writeInt32LE(46, 4);
+    const lumps = [[1, texture, 144], [10, vertexes, 216], [11, meshverts, 348], [13, face, 360]];
+    for (const [index, bytes, offset] of lumps) {
+        header.writeInt32LE(offset, 8 + index * 8);
+        header.writeInt32LE(bytes.length, 12 + index * 8);
+    }
+    const source = new Uint8Array(Buffer.concat([header, texture, vertexes, meshverts, face]));
+    const imported = await importAsset({ format: 'q3bsp', source, resources: { 'tex.png': png }, strict: true });
+    assert.equal(imported.report.definitions, 1);
+    assert.equal(imported.report.objects, 1);
+    assert.equal(imported.report.vertices, 3);
+    assert.equal(imported.report.faces, 1);
+    assert.equal(imported.report.materials, 2);
+    assert.equal(imported.report.textures, 1);
+    assert.equal(imported.report.uvCorners, 3);
+    assert.deepEqual(imported.report.warnings, []);
+    const bounds = Project.open(imported.project.current().text).current().summary().worldBounds;
+    assert.deepEqual(bounds.min.map((value) => Math.round(value)), [0, 0, 0]);
+    assert.deepEqual(bounds.max.map((value) => Math.round(value)), [10, 10, 0]);
+    await assert.rejects(() => importAsset({ format: 'q3bsp', source, strict: true }), /tex/);
+    await assert.rejects(() => importAsset({ format: 'q3bsp', source: new Uint8Array(Buffer.from('NOTQ', 'ascii')) }), /IBSP/i);
+    const wrongVersion = Buffer.from(source);
+    wrongVersion.writeInt32LE(47, 4);
+    await assert.rejects(() => importAsset({ format: 'q3bsp', source: new Uint8Array(wrongVersion) }), /version/i);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'usd', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();

@@ -344,11 +344,7 @@ impl Parser {
         Ok((kind, name))
     }
 
-    fn skip_object(&mut self, context: &str) -> Result<(), Error> {
-        let _ = self.data_header(context)?;
-        self.skip_block_after_lbrace(context)
-    }
-
+    
     fn note_unknown(&mut self, kind: &str) {
         *self.unknown_blocks.entry(kind.to_string()).or_default() += 1;
     }

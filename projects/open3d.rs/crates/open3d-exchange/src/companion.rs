@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use geometry::{Quat, Vec3, length3, scale3};
 use media_skeletal_animation::{Curve, JointId};
 use media_types::Error;
-use media_mesh::{ClipRecord, ImportReport, MaterialPose, MaterialUvTransform, MorphTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, VmdMotion, VmdTranslationKey, VmdTranslationTrack, WeightKey};
+use media_mesh::{ClipRecord, MaterialPose, MaterialUvTransform, MorphTrack, RotationKey, RotationTrack, TranslationKey, TranslationTrack, VmdMotion, VmdTranslationKey, VmdTranslationTrack, WeightKey};
 
 use data_binary_pmx::{BuildMode, CompanionBinding, MotionRole};
 use data_binary_vmd::VmdDocument;
@@ -624,12 +624,3 @@ pub fn decode_texture(uri: &str, bytes: &[u8]) -> Result<media_image::Bitmap, Er
     })
 }
 
-/// Decodes every texture entry for the import report; an undecodable URI is
-/// recorded as a warning instead of being silently dropped.
-pub fn decode_textures(resources: &BTreeMap<String, Vec<u8>>, report: &mut ImportReport) {
-    for (uri, bytes) in resources {
-        if decode_texture(uri, bytes).is_err() {
-            report.warnings.push(format!("texture `{uri}` was not decoded by a shared image decoder"));
-        }
-    }
-}
