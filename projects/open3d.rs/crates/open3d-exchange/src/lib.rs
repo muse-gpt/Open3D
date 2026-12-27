@@ -7,6 +7,8 @@
 #![deny(missing_docs)]
 
 mod common;
+mod ac3d;
+mod amf;
 mod blend;
 mod bvh;
 mod collada;
@@ -18,6 +20,7 @@ mod max;
 mod maya;
 mod maya_anim;
 mod maya_skin;
+mod ms3d;
 mod off;
 mod pmd;
 mod ply;
@@ -138,6 +141,12 @@ pub enum AssetFormat {
     Vrml,
     /// Geomview OFF polygon mesh, ASCII with common colour/normal/UV variants.
     Off,
+    /// AC3D text scene with hierarchical groups, materials and textures.
+    Ac3d,
+    /// Additive Manufacturing Format XML (plain or ZIP-compressed).
+    Amf,
+    /// Milkshape 3D v4 binary static mesh with groups, materials and normals.
+    Ms3d,
 }
 
 impl AssetFormat {
@@ -168,8 +177,11 @@ impl AssetFormat {
             "x3d" => Ok(Self::X3d),
             "wrl" | "vrml" => Ok(Self::Vrml),
             "off" => Ok(Self::Off),
+            "ac" | "ac3d" => Ok(Self::Ac3d),
+            "amf" => Ok(Self::Amf),
+            "ms3d" => Ok(Self::Ms3d),
             other => Err(Error::invalid_input(format!(
-                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl` or `off`"
+                "import format `{other}` is not `obj`, `glb`, `pmx`, `gltf`, `stl`, `mqo`, `pmd`, `fbx`, `vrm`, `vmd`, `vpd`, `blend`, `ma`, `mb`, `unitypackage`, `max`, `c4d`, `dae`, `ply`, `3ds`, `3mf`, `x3d`, `wrl`, `off`, `ac`, `amf` or `ms3d`"
             ))),
         }
     }
@@ -342,6 +354,18 @@ pub fn import_asset_with_entry(
         }
         AssetFormat::Off => {
             let (document, report) = off::import_off_asset(bytes, strict)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Ac3d => {
+            let (document, report) = ac3d::import_ac3d_asset(bytes, resources, strict, resource_root)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Amf => {
+            let (document, report) = amf::import_amf_asset(bytes, strict)?;
+            (document, report, None, None, None, None)
+        }
+        AssetFormat::Ms3d => {
+            let (document, report) = ms3d::import_ms3d_asset(bytes, resources, strict, resource_root)?;
             (document, report, None, None, None, None)
         }
         AssetFormat::Blend | AssetFormat::MayaAscii | AssetFormat::MayaBinary | AssetFormat::UnityPackage | AssetFormat::Max | AssetFormat::C4d => {
@@ -2652,6 +2676,10 @@ connectAttr "faceFile.oc" "facePhong.c";
         assert_eq!(AssetFormat::parse("wrl").unwrap(), AssetFormat::Vrml);
         assert_eq!(AssetFormat::parse("vrml").unwrap(), AssetFormat::Vrml);
         assert_eq!(AssetFormat::parse("off").unwrap(), AssetFormat::Off);
+        assert_eq!(AssetFormat::parse("ac").unwrap(), AssetFormat::Ac3d);
+        assert_eq!(AssetFormat::parse("AC3D").unwrap(), AssetFormat::Ac3d);
+        assert_eq!(AssetFormat::parse("amf").unwrap(), AssetFormat::Amf);
+        assert_eq!(AssetFormat::parse("ms3d").unwrap(), AssetFormat::Ms3d);
     }
 
     // ---------- X3D / VRML97 / OFF native static formats ----------
@@ -2807,5 +2835,276 @@ Transform {
         let error = import_asset(AssetFormat::Off, bad.as_bytes()).expect_err("missing vertex rejected");
         assert!(error.message.contains("vertex 9"), "{}", error.message);
         assert!(import_asset(AssetFormat::Off, b"4OFF\n4 1 0\n").is_err());
+    }
+
+    // ---------- AC3D / AMF / MS3D native static formats ----------
+
+    #[test]
+    fn ac3d_reads_group_transform_material_texture_and_uvs() {
+        let png = data_binary_png::encode_png(1, 1, &[255, 128, 0, 255]).unwrap();
+        let mut resources = BTreeMap::new();
+        resources.insert("tex.png".to_string(), png);
+        let text = r#"AC3D 2.0
+MATERIAL "RedPaint" rgb 1 0.1 0.1 amb 0.2 0.2 0.2 emis 0 0 0 spec 0.5 0.5 0.5 shi 64 trans 0
+OBJECT world
+name "Root"
+kids 1
+OBJECT group
+name "MovedGroup"
+loc 10 0 0
+kids 1
+OBJECT poly
+name "Panel"
+texture "tex.png"
+texrep 2 1
+texoff 0.25 0.5
+numvert 3
+0 0 0
+1 0 0
+0 1 0
+numsurf 1
+SURF 0x10
+mat 0
+refs 3
+0 0 0
+1 1 0
+2 0 1
+kids 0
+"#;
+        let imported = import_asset_with_resources(AssetFormat::Ac3d, text.as_bytes(), &resources).expect("ac3d imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 3);
+        assert_eq!(imported.report.faces, 1);
+        assert_eq!(imported.report.materials, 2); // document default + textured red paint
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 3);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("ac3d doc json");
+        let mesh = &doc["definitions"][0]["mesh"];
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        for vertex in mesh["vertices"].as_array().expect("vertices") {
+            let x = if let Some(array) = vertex.as_array() {
+                array[0].as_f64().expect("x")
+            } else {
+                vertex["position"][0].as_f64().expect("x")
+            };
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+        }
+        assert!((min_x - 10.0).abs() < 1.0e-4 && (max_x - 11.0).abs() < 1.0e-4, "group loc should shift x, got {min_x}..{max_x}");
+        let face_uv = &mesh["corner_uvs"][0]["uv"];
+        assert!((face_uv[0].as_f64().unwrap() - 0.25).abs() < 1.0e-4);
+        assert!((face_uv[1].as_f64().unwrap() - 0.5).abs() < 1.0e-4);
+        let strict = import_asset_with_strictness(AssetFormat::Ac3d, text.as_bytes(), &resources, true, None).expect("strict ac3d");
+        assert_eq!(strict.report.faces, 1);
+        let missing = import_asset_with_strictness(AssetFormat::Ac3d, text.as_bytes(), &BTreeMap::new(), true, None)
+            .expect_err("strict ac3d requires texture");
+        assert!(missing.message.contains("tex.png"), "{}", missing.message);
+        let line = "AC3D 2.0\nOBJECT poly\nname \"Mixed\"\nnumvert 3\n0 0 0\n1 0 0\n0 1 0\nnumsurf 2\nSURF 0x11\nrefs 2\n0\n1\nSURF 0x10\nrefs 3\n0\n1\n2\nkids 0\n";
+        let line_imported = import_asset(AssetFormat::Ac3d, line.as_bytes()).expect("line surface skips and polygon imports");
+        assert_eq!(line_imported.report.faces, 1);
+        assert!(import_asset(AssetFormat::Ac3d, b"not ac3d").is_err());
+    }
+
+    #[test]
+    fn amf_reads_units_color_precedence_and_nested_constellations() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<amf unit="inch" version="1.1">
+ <material id="1">
+  <metadata type="name">OceanBlue</metadata>
+  <color><r>0.1</r><g>0.2</g><b>0.9</b><a>0</a></color>
+ </material>
+ <object id="1">
+  <metadata type="name">Quad</metadata>
+  <mesh>
+   <vertices>
+    <vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>
+    <vertex><coordinates><x>0.4</x><y>0</y><z>0</z></coordinates></vertex>
+    <vertex><coordinates><x>0.4</x><y>0.4</y><z>0</z></coordinates></vertex>
+    <vertex><coordinates><x>0</x><y>0.4</y><z>0</z></coordinates></vertex>
+   </vertices>
+   <volume materialid="1">
+    <triangle><v1>0</v1><v2>1</v2><v3>2</v3></triangle>
+    <triangle><v1>0</v1><v2>2</v2><v3>3</v3>
+     <color><r>1</r><g>0</g><b>0</b></color>
+    </triangle>
+   </volume>
+  </mesh>
+ </object>
+ <object id="2">
+  <metadata type="name">FadedGreen</metadata>
+  <color><r>0</r><g>1</g><b>0</b><a>0.5</a></color>
+  <mesh>
+   <vertices>
+    <vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>
+    <vertex><coordinates><x>0.3</x><y>0</y><z>0</z></coordinates></vertex>
+    <vertex><coordinates><x>0</x><y>0.3</y><z>0</z></coordinates></vertex>
+   </vertices>
+   <volume>
+    <triangle><v1>0</v1><v2>1</v2><v3>2</v3></triangle>
+   </volume>
+  </mesh>
+ </object>
+ <constellation id="10">
+  <instance objectid="1" delta="1 0 0"/>
+ </constellation>
+ <constellation id="11">
+  <instance objectid="10" r="0 0 90"/>
+  <instance objectid="2" delta="0 0 1"/>
+ </constellation>
+</amf>"#;
+        let imported = import_asset(AssetFormat::Amf, xml.as_bytes()).expect("amf imports");
+        assert_eq!(imported.report.definitions, 2);
+        assert_eq!(imported.report.objects, 2);
+        assert_eq!(imported.report.vertices, 7);
+        assert_eq!(imported.report.faces, 3);
+        assert_eq!(imported.report.materials, 4); // default + blue + red + green
+        assert_eq!(imported.report.textures, 0);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("amf doc json");
+        let definitions = doc["definitions"].as_array().expect("definitions");
+        let quad = definitions.iter().find(|entry| entry["name"] == "Quad").expect("quad definition");
+        let quad_vertices = quad["mesh"]["vertices"].as_array().expect("vertices");
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for vertex in quad_vertices {
+            let coordinate = |axis: usize| -> f64 {
+                if let Some(array) = vertex.as_array() {
+                    array[axis].as_f64().unwrap()
+                } else {
+                    vertex["position"][axis].as_f64().unwrap()
+                }
+            };
+            let x = coordinate(0);
+            let y = coordinate(1);
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+        // 0.4 inch = 10.16 mm; outer constellation rotates 90 deg about Z and
+        // the inner translation 1 inch becomes +25.4 mm on Y.
+        assert!((min_x + 10.16).abs() < 0.01 && max_x.abs() < 0.01, "x bounds {min_x}..{max_x}");
+        assert!((min_y - 25.4).abs() < 0.01 && (max_y - 35.56).abs() < 0.01, "y bounds {min_y}..{max_y}");
+        let names: Vec<&str> = doc["materials"].as_array().expect("materials").iter().filter_map(|m| m["name"].as_str()).collect();
+        assert!(names.contains(&"OceanBlue"), "material names: {names:?}");
+        let green = doc["materials"].as_array().expect("materials").iter().find(|m| m["name"].as_str().is_some_and(|name| name.starts_with("amf_rgba_00ff0080"))).expect("faded green material");
+        assert!((green["baseColorFactor"][3].as_f64().unwrap() - 0.50196).abs() < 0.01, "alpha {}", green["baseColorFactor"][3]);
+        let strict = import_asset_with_strictness(AssetFormat::Amf, xml.as_bytes(), &BTreeMap::new(), true, None).expect("strict amf");
+        assert_eq!(strict.report.faces, 3);
+        let cyclic = r#"<amf><object id="1"><mesh><vertices><vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex></vertices><volume><triangle><v1>0</v1><v2>0</v2><v3>0</v3></triangle></volume></mesh></object><constellation id="a"><instance objectid="b"/></constellation><constellation id="b"><instance objectid="a"/></constellation></amf>"#;
+        assert!(import_asset(AssetFormat::Amf, cyclic.as_bytes()).is_err());
+        assert!(import_asset(AssetFormat::Amf, b"<not-amf/>").is_err());
+    }
+
+    #[test]
+    fn ms3d_reads_binary_groups_materials_normals_uvs_and_animation_note() {
+        let png = data_binary_png::encode_png(1, 1, &[255, 128, 0, 255]).unwrap();
+        let mut resources = BTreeMap::new();
+        resources.insert("tex.png".to_string(), png);
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(b"MS3D000000");
+        bytes.extend_from_slice(&4i32.to_le_bytes());
+        // 4 vertices.
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        let vertices: [[f32; 3]; 4] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        for vertex in vertices {
+            bytes.push(0);
+            for value in vertex {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            bytes.push(0xff); // boneId -1
+            bytes.push(0);
+        }
+        // 2 triangles.
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        let triangles: [[u16; 3]; 2] = [[0, 1, 2], [0, 2, 3]];
+        for (index, indices) in triangles.iter().enumerate() {
+            bytes.extend_from_slice(&0u16.to_le_bytes());
+            for vertex in indices {
+                bytes.extend_from_slice(&vertex.to_le_bytes());
+            }
+            for _ in 0..3 {
+                for normal in [0.0f32, 0.0, 1.0] {
+                    bytes.extend_from_slice(&normal.to_le_bytes());
+                }
+            }
+            let s = if index == 0 { [0.0f32, 1.0, 1.0] } else { [0.0, 1.0, 0.0] };
+            let t = if index == 0 { [0.0f32, 0.0, 1.0] } else { [0.0, 1.0, 1.0] };
+            for value in s {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            for value in t {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            bytes.push(1); // smoothing group
+            bytes.push(0); // group index
+        }
+        // 1 group with 2 triangles and material 0.
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.push(0);
+        let mut name = [0u8; 32];
+        name[..5].copy_from_slice(b"Panel");
+        bytes.extend_from_slice(&name);
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.push(0); // materialIndex 0
+        // 1 material.
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        let mut material_name = [0u8; 32];
+        material_name[..8].copy_from_slice(b"Painted!");
+        bytes.extend_from_slice(&material_name);
+        for rgba in [[0.2f32, 0.2, 0.2, 1.0], [0.8, 0.2, 0.1, 1.0], [0.5, 0.5, 0.5, 1.0], [0.0, 0.0, 0.0, 1.0]] {
+            for value in rgba {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        bytes.extend_from_slice(&64.0f32.to_le_bytes()); // shininess
+        bytes.extend_from_slice(&0.25f32.to_le_bytes()); // transparency
+        bytes.push(0); // mode
+        let mut texture = [0u8; 128];
+        texture[..7].copy_from_slice(b"tex.png");
+        bytes.extend_from_slice(&texture);
+        bytes.extend_from_slice(&[0u8; 128]); // no alphamap
+        // Animation footer: 1 joint, 10 frames at 24 fps, one 93-byte joint record.
+        bytes.extend_from_slice(&24.0f32.to_le_bytes());
+        bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        bytes.extend_from_slice(&10i32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.push(0);
+        let mut joint_name = [0u8; 32];
+        joint_name[..4].copy_from_slice(b"Root");
+        bytes.extend_from_slice(&joint_name);
+        bytes.extend_from_slice(&[0u8; 32]); // parent name
+        bytes.extend_from_slice(&[0u8; 24]); // rotation + translation
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+
+        let imported = import_asset_with_resources(AssetFormat::Ms3d, &bytes, &resources).expect("ms3d imports");
+        assert_eq!(imported.report.definitions, 1);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.vertices, 4);
+        assert_eq!(imported.report.faces, 2);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert_eq!(imported.report.materials, 2); // document default + Painted!
+        assert_eq!(imported.report.textures, 1);
+        assert!(imported.report.warnings.iter().any(|warning| warning.contains("skeleton and animation tracks are not mapped")), "{:?}", imported.report.warnings);
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("ms3d doc json");
+        let material = doc["materials"].as_array().expect("materials").iter().find(|m| m["name"] == "Painted!").expect("material");
+        assert!((material["baseColorFactor"][3].as_f64().unwrap() - 0.75).abs() < 0.01, "alpha {}", material["baseColorFactor"][3]);
+        let mesh = &doc["definitions"][0]["mesh"];
+        assert_eq!(mesh["corner_uvs"].as_array().map(|items| items.len()), Some(6));
+        assert_eq!(mesh["corner_normals"].as_array().map(|items| items.len()), Some(6));
+        let strict = import_asset_with_strictness(AssetFormat::Ms3d, &bytes, &resources, true, None).expect("strict ms3d");
+        assert_eq!(strict.report.faces, 2);
+        assert!(import_asset_with_strictness(AssetFormat::Ms3d, &bytes, &BTreeMap::new(), true, None).is_err());
+        let mut bad = bytes.clone();
+        bad[..10].copy_from_slice(b"MS3D999999");
+        assert!(import_asset(AssetFormat::Ms3d, &bad).is_err());
     }
 }

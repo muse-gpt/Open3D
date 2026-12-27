@@ -289,6 +289,118 @@ test('native X3D, VRML97 and OFF assets import through the public API', async ()
     assert.equal(fromOff.report.materials, 3);
 });
 
+function storedZip(name, payload) {
+    const table = new Uint32Array(256);
+    for (let index = 0; index < 256; index += 1) {
+        let value = index;
+        for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+        table[index] = value >>> 0;
+    }
+    let crc = 0xffffffff;
+    for (const byte of payload) crc = table[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+    crc = (crc ^ 0xffffffff) >>> 0;
+    const filename = Buffer.from(name, 'utf8');
+    const data = Buffer.from(payload);
+    const local = Buffer.alloc(30 + filename.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(filename.length, 26);
+    filename.copy(local, 30);
+    const central = Buffer.alloc(46 + filename.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(filename.length, 28);
+    central.writeUInt32LE(0, 42);
+    filename.copy(central, 46);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(1, 8);
+    end.writeUInt16LE(1, 10);
+    end.writeUInt32LE(central.length, 12);
+    end.writeUInt32LE(local.length + data.length, 16);
+    return Buffer.concat([local, data, central, end]);
+}
+
+test('native AC3D, AMF and MS3D assets import through the public API', async () => {
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lYQ3WQAAAABJRU5ErkJggg==', 'base64'));
+    const ac3d = new TextEncoder().encode([
+        'AC3D 2.0',
+        'MATERIAL "RedPaint" rgb 1 0.1 0.1 amb 0.2 0.2 0.2 emis 0 0 0 spec 0.5 0.5 0.5 shi 64 trans 0',
+        'OBJECT world', 'name "Root"', 'kids 1',
+        'OBJECT poly', 'name "Panel"', 'texture "tex.png"', 'texrep 1 1', 'texoff 0 0',
+        'numvert 3', '0 0 0', '1 0 0', '0 1 0',
+        'numsurf 1', 'SURF 0x10', 'mat 0', 'refs 3', '0 0 0', '1 1 0', '2 0 1', 'kids 0',
+    ].join('\n'));
+    const fromAc = await importAsset({ format: 'ac', source: ac3d, resources: { 'tex.png': png } });
+    assert.equal(fromAc.report.objects, 1);
+    assert.equal(fromAc.report.faces, 1);
+    assert.equal(fromAc.report.uvCorners, 3);
+    assert.equal(fromAc.report.textures, 1);
+    await assert.rejects(() => importAsset({ format: 'ac', source: ac3d, strict: true }), /tex\.png/);
+
+    const amfText = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<amf unit="millimeter" version="1.1">',
+        '<material id="1"><metadata type="name">Green</metadata><color><r>0</r><g>1</g><b>0</b></color></material>',
+        '<object id="1"><metadata type="name">Quad</metadata><mesh><vertices>',
+        '<vertex><coordinates><x>0</x><y>0</y><z>0</z></coordinates></vertex>',
+        '<vertex><coordinates><x>10</x><y>0</y><z>0</z></coordinates></vertex>',
+        '<vertex><coordinates><x>10</x><y>10</y><z>0</z></coordinates></vertex>',
+        '<vertex><coordinates><x>0</x><y>10</y><z>0</z></coordinates></vertex>',
+        '</vertices><volume materialid="1">',
+        '<triangle><v1>0</v1><v2>1</v2><v3>2</v3></triangle>',
+        '<triangle><v1>0</v1><v2>2</v2><v3>3</v3></triangle>',
+        '</volume></mesh></object>',
+        '<constellation id="10"><instance objectid="1" delta="20 0 0"/></constellation>',
+        '</amf>',
+    ].join('\n');
+    const fromAmf = await importAsset({ format: 'amf', source: new TextEncoder().encode(amfText) });
+    assert.equal(fromAmf.report.objects, 1);
+    assert.equal(fromAmf.report.faces, 2);
+    assert.equal(fromAmf.report.materials, 2);
+    const zipped = storedZip('scene.amf', new TextEncoder().encode(amfText));
+    const fromZipAmf = await importAsset({ format: 'amf', source: new Uint8Array(zipped) });
+    assert.equal(fromZipAmf.report.faces, 2);
+
+    const fixed = (text, length) => { const slot = Buffer.alloc(length); slot.write(text, 0, 'ascii'); return slot; };
+    const f32 = (value) => { const slot = Buffer.alloc(4); slot.writeFloatLE(value); return slot; };
+    const u16 = (value) => { const slot = Buffer.alloc(2); slot.writeUInt16LE(value); return slot; };
+    const verts = [[0, 0, 0], [10, 0, 0], [0, 10, 0]].map((position) => Buffer.concat([
+        Buffer.from([0]), ...position.map(f32), Buffer.from([0xff, 0]),
+    ]));
+    const tri = Buffer.concat([
+        u16(0), ...[0, 1, 2].map(u16), ...[0, 0, 1, 0, 0, 1, 0, 0, 1].map(f32),
+        ...[0, 1, 0].map(f32), ...[0, 0, 1].map(f32), Buffer.from([1, 0]),
+    ]);
+    const material = Buffer.concat([
+        fixed('Painted', 32), ...[0.2, 0.2, 0.2, 1].map(f32), ...[0.8, 0.2, 0.1, 1].map(f32),
+        ...[0.5, 0.5, 0.5, 1].map(f32), ...[0, 0, 0, 1].map(f32), f32(64), f32(0), Buffer.from([0]),
+        fixed('tex.png', 128), Buffer.alloc(128),
+    ]);
+    const ms3d = Buffer.concat([
+        Buffer.from('MS3D000000', 'ascii'), Buffer.from(new Int32Array([4]).buffer),
+        u16(3), ...verts,
+        u16(1), tri,
+        u16(1), Buffer.from([0]), fixed('Panel', 32), u16(1), u16(0), Buffer.from([0]),
+        u16(1), material,
+    ]);
+    const fromMs3d = await importAsset({ format: 'ms3d', source: new Uint8Array(ms3d), resources: { 'tex.png': png } });
+    assert.equal(fromMs3d.report.objects, 1);
+    assert.equal(fromMs3d.report.vertices, 3);
+    assert.equal(fromMs3d.report.faces, 1);
+    assert.equal(fromMs3d.report.uvCorners, 3);
+    assert.equal(fromMs3d.report.textures, 1);
+    assert.ok(fromMs3d.report.warnings.some((warning) => warning.includes('tex.png')) === false);
+    await assert.rejects(() => importAsset({ format: 'ms3d', source: new Uint8Array(ms3d), strict: true }), /tex\.png/);
+});
+
 test('an unsupported import request is refused with a stable code', async () => {
     await assert.rejects(() => importAsset({ format: 'usd', source: new Uint8Array() }), /invalid_input/);
     const controller = new AbortController();
