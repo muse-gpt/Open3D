@@ -12,7 +12,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const sdk = join(root, 'projects/open3d.ts/packages/open-3d');
-const platform = join(root, 'projects/open3d.ts/platforms/open-3d-win32-x64');
+const hostPlatform = `${process.platform}-${process.arch}`;
+const platformName = `@wae/open-3d-${hostPlatform}`;
+const platform = join(root, 'projects/open3d.ts/platforms', `open-3d-${hostPlatform}`);
 
 const PROBE = `
 import assert from 'node:assert/strict';
@@ -159,7 +161,7 @@ if (!existsSync(join(sdk, 'dist/index.js'))) {
     console.error('missing projects/open3d.ts/packages/open-3d/dist, run `pnpm run build:ts` first');
     process.exit(1);
 }
-if (!existsSync(join(platform, 'open-3d.win32-x64.node'))) {
+if (!existsSync(join(platform, `open-3d.${hostPlatform}.node`))) {
     console.error('missing platform native addon, run `pnpm run build:napi` first');
     process.exit(1);
 }
@@ -168,7 +170,7 @@ const workspace = mkdtempSync(join(tmpdir(), 'open-3d-install-'));
 let movedWorkspace = null;
 try {
     const sdkTarball = pack('@wae/open-3d', sdk, workspace);
-    const platformTarball = pack('@wae/open-3d-win32-x64', platform, workspace);
+    const platformTarball = pack(platformName, platform, workspace);
     const file = (path) => 'file:' + path.replaceAll('\\', '/');
 
     writeFileSync(
@@ -180,7 +182,7 @@ try {
                 type: 'module',
                 dependencies: {
                     '@wae/open-3d': file(sdkTarball),
-                    '@wae/open-3d-win32-x64': file(platformTarball),
+                    [platformName]: file(platformTarball),
                 },
             },
             null,
@@ -190,15 +192,19 @@ try {
     );
     writeFileSync(join(workspace, 'probe.mjs'), PROBE, 'utf8');
 
-    run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock'], workspace);
+    run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', '--omit=optional'], workspace);
 
     const installed = JSON.parse(readFileSync(join(workspace, 'node_modules/@wae/open-3d/package.json'), 'utf8'));
-    if (installed.optionalDependencies?.['@wae/open-3d-win32-x64'] !== '0.0.0') {
-        throw new Error(`unexpected packed manifest dependencies: ${JSON.stringify(installed.optionalDependencies)}`);
+    const platformTargets = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64'];
+    for (const target of platformTargets) {
+        if (installed.optionalDependencies?.[`@wae/open-3d-${target}`] !== installed.version) {
+            throw new Error(`unexpected packed manifest dependencies: ${JSON.stringify(installed.optionalDependencies)}`);
+        }
     }
     if (installed.bin) throw new Error('the published library package still declares a CLI bin');
-    if (!existsSync(join(workspace, 'node_modules/@wae/open-3d-win32-x64/open-3d.win32-x64.node'))) {
-        throw new Error('the installed platform package is missing open-3d.win32-x64.node');
+    const installedBinary = join(workspace, 'node_modules', platformName, `open-3d.${hostPlatform}.node`);
+    if (!existsSync(installedBinary)) {
+        throw new Error(`the installed platform package is missing open-3d.${hostPlatform}.node`);
     }
 
     const environment = { ...process.env };

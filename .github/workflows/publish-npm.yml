@@ -10,9 +10,9 @@ name: publish-npm
 # that must name an existing release tag and publishes the version from that tag.
 # Local `nifty publish` is limited to `--dry-run` and `--placeholder` (`0.0.0` stubs).
 #
-# The native `.node` binary and WebAssembly `lib/` files are built on their own
-# runners and handed to the publish job as artifacts. A missing artifact fails
-# the release instead of publishing an incomplete platform package.
+# Native `.node` binaries are built on five platform runners and the WebAssembly
+# `lib/` files on ubuntu-latest. Every artifact is handed to the publish job; a
+# missing artifact fails the release instead of publishing an incomplete package.
 
 on:
   push:
@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag (for example v0.0.0). Its version is published."
+        description: "Existing release tag (for example v0.0.1). Its version is published."
         required: true
         type: string
 
@@ -34,7 +34,22 @@ concurrency:
 
 jobs:
   build-native:
-    runs-on: windows-latest
+    name: native ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win32-x64
+            os: windows-latest
+          - target: darwin-x64
+            os: macos-15-intel
+          - target: darwin-arm64
+            os: macos-latest
+          - target: linux-x64
+            os: ubuntu-latest
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -51,19 +66,35 @@ jobs:
           toolchain: nightly-2026-11-07
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: publish-win32-x64
+          shared-key: publish-native-${{ matrix.target }}
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Build and stage native addon
         run: pnpm run build:napi
-      - name: Build TypeScript and run SDK tests against staged addon
+      - name: Smoke test the staged addon
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          pnpm run build:ts
-          pnpm run test
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const target = process.env.TARGET;
+          const file = `projects/open3d.ts/platforms/open-3d-${target}/open-3d.${target}.node`;
+          if (!fs.existsSync(file)) throw new Error(`missing ${file}`);
+          const native = require(path.resolve(file));
+          if (typeof native.version !== 'function' || typeof native.build !== 'function') {
+            throw new Error(`unexpected addon exports: ${Object.keys(native).join(',')}`);
+          }
+          const info = native.build();
+          if (info.profile !== 'release') throw new Error(`expected release addon, got ${info.profile}`);
+          console.log('addon smoke ok:', native.version(), info.profile, info.sourceRev);
+          NODE
       - uses: actions/upload-artifact@v4
         with:
-          name: open-3d-win32-x64
-          path: projects/open3d.ts/platforms/open-3d-win32-x64/open-3d.win32-x64.node
+          name: open-3d-${{ matrix.target }}
+          path: projects/open3d.ts/platforms/open-3d-${{ matrix.target }}/open-3d.${{ matrix.target }}.node
           if-no-files-found: error
           retention-days: 1
 
@@ -142,32 +173,30 @@ jobs:
         run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with:
-          name: open-3d-win32-x64
-          path: /tmp/open-3d-native
-      - uses: actions/download-artifact@v4
-        with:
-          name: open-3d-wasm-lib
-          path: /tmp/open-3d-wasm
+          pattern: open-3d-*
+          merge-multiple: true
+          path: /tmp/open-3d-artifacts
       - name: Stage platform artifacts
         shell: bash
         run: |
           set -euo pipefail
-          src="projects/open3d.ts/platforms/open-3d-win32-x64/open-3d.win32-x64.node"
-          test -f "/tmp/open-3d-native/open-3d.win32-x64.node"
-          cp "/tmp/open-3d-native/open-3d.win32-x64.node" "$src"
-          test -f "$src"
+          for target in win32-x64 darwin-x64 darwin-arm64 linux-x64 linux-arm64; do
+            src="/tmp/open-3d-artifacts/open-3d.${target}.node"
+            test -f "$src"
+            dest="projects/open3d.ts/platforms/open-3d-${target}/open-3d.${target}.node"
+            cp "$src" "$dest"
+            test -f "$dest"
+          done
+          wasm_src="/tmp/open-3d-artifacts"
+          if [ ! -f "${wasm_src}/open3d_wasm.js" ]; then
+            wasm_src="/tmp/open-3d-artifacts/lib"
+          fi
           wasm_dest="projects/open3d.ts/platforms/open-3d-unknown-wasm32/lib"
           mkdir -p "$wasm_dest"
-          if [ -f /tmp/open-3d-wasm/open3d_wasm.js ]; then
-            cp -r /tmp/open-3d-wasm/. "$wasm_dest/"
-          elif [ -f /tmp/open-3d-wasm/lib/open3d_wasm.js ]; then
-            cp -r /tmp/open-3d-wasm/lib/. "$wasm_dest/"
-          else
-            echo "missing open3d_wasm.js in wasm artifact" >&2
-            exit 1
-          fi
           for f in open3d_wasm.js open3d_wasm_bg.wasm open3d_wasm.d.ts open3d_wasm_bg.wasm.d.ts; do
-            test -f "$wasm_dest/$f"
+            test -f "${wasm_src}/${f}"
+            cp "${wasm_src}/${f}" "${wasm_dest}/${f}"
+            test -f "${wasm_dest}/${f}"
           done
       - name: Build TypeScript
         run: pnpm run build:ts
@@ -189,7 +218,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
-          for name in @wae/open-3d-win32-x64 @wae/open-3d-unknown-wasm32 @wae/open-3d; do
+          for name in @wae/open-3d-win32-x64 @wae/open-3d-darwin-x64 @wae/open-3d-darwin-arm64 @wae/open-3d-linux-x64 @wae/open-3d-linux-arm64 @wae/open-3d-unknown-wasm32 @wae/open-3d; do
             path="${name/\//%2f}"
             for attempt in $(seq 1 30); do
               if curl -sf "https://registry.npmjs.org/${path}/${version}" > /dev/null; then

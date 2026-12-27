@@ -711,7 +711,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "open3d"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "geometry",
  "media-mesh",
@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "open3d-acceptance"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "data-binary-png",
  "data-checksum",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "open3d-animation"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "geometry",
  "media-mesh",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "open3d-audio"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "media-audio",
  "media-mesh",
@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "open3d-document"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "geometry",
  "media-mesh",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "open3d-exchange"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "data-binary-asset",
  "data-binary-blend",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "open3d-modeling"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "geometry",
  "media-mesh",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "open3d-napi"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "media-audio",
  "open3d",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "open3d-types"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "geometry",
  "media-types",
@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "open3d-viewport"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "geometry",
  "hardware-backend-dx12",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "open3d-wasm"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "open3d",
  "wae-wasm",

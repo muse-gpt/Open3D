@@ -2,7 +2,6 @@
  * Native binding loader for `@wae/open-3d`.
  */
 import { createRequire } from 'node:module';
-import os from 'node:os';
 import type { GpuRenderEvidence } from './document.js';
 
 const require = createRequire(import.meta.url);
@@ -969,7 +968,7 @@ export interface NativeBinding {
     audioPlaybackControl(action: string, frame?: number): NativePlaybackStatus;
 }
 
-const PLATFORM_PACKAGE = '@wae/open-3d-win32-x64';
+const PLATFORM_PACKAGE = `@wae/open-3d-${process.platform}-${process.arch}`;
 
 /** Specifiers to try: optional env override, then the platform package. */
 export function nativeCandidates(): string[] {
@@ -989,7 +988,7 @@ function load(): NativeBinding {
         }
     }
     throw new Error(
-        `Open3D native binding is not available for ${os.platform()}-${os.arch()}.\n` +
+        `Open3D native binding is not available for ${process.platform}-${process.arch}.\n` +
             `Set OPEN3D_NATIVE to a built .node file, or install ${PLATFORM_PACKAGE}.\n` +
             `Tried:\n${errors.map((line) => `  - ${line}`).join('\n')}`,
     );

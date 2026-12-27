@@ -21,9 +21,29 @@ importers:
         specifier: ^5.9.2
         version: 5.9.3
     optionalDependencies:
+      '@wae/open-3d-darwin-arm64':
+        specifier: workspace:*
+        version: link:../../platforms/open-3d-darwin-arm64
+      '@wae/open-3d-darwin-x64':
+        specifier: workspace:*
+        version: link:../../platforms/open-3d-darwin-x64
+      '@wae/open-3d-linux-arm64':
+        specifier: workspace:*
+        version: link:../../platforms/open-3d-linux-arm64
+      '@wae/open-3d-linux-x64':
+        specifier: workspace:*
+        version: link:../../platforms/open-3d-linux-x64
       '@wae/open-3d-win32-x64':
         specifier: workspace:*
         version: link:../../platforms/open-3d-win32-x64
+
+  projects/open3d.ts/platforms/open-3d-darwin-arm64: {}
+
+  projects/open3d.ts/platforms/open-3d-darwin-x64: {}
+
+  projects/open3d.ts/platforms/open-3d-linux-arm64: {}
+
+  projects/open3d.ts/platforms/open-3d-linux-x64: {}
 
   projects/open3d.ts/platforms/open-3d-unknown-wasm32: {}
 

@@ -1,14 +1,7 @@
 // Nifty project configuration for publishing `@wae/open-3d` packages.
-// Native and WebAssembly packages are listed before the main SDK so the SDK's
-// optional platform dependency resolves from the registry on first release.
+// Every non-private workspace package publishes: the five platform native
+// packages, the WebAssembly package and the SDK main package.
 export default {
-    publish: {
-        packages: [
-            "@wae/open-3d-win32-x64",
-            "@wae/open-3d-unknown-wasm32",
-            "@wae/open-3d",
-        ],
-    },
     trust: {
         npm: {
             repo: "muse-gpt/Open3D",

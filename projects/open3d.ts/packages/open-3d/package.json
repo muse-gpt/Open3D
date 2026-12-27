@@ -1,6 +1,6 @@
 {
     "name": "@wae/open-3d",
-    "version": "0.0.0",
+    "version": "0.0.1",
     "description": "Modelling and rigging library: editable mesh topology, modifiers, UV and static export",
     "license": "Apache-2.0",
     "type": "module",
@@ -31,6 +31,10 @@
         "directory": "projects/open3d.ts/packages/open-3d"
     },
     "optionalDependencies": {
+        "@wae/open-3d-darwin-arm64": "workspace:*",
+        "@wae/open-3d-darwin-x64": "workspace:*",
+        "@wae/open-3d-linux-arm64": "workspace:*",
+        "@wae/open-3d-linux-x64": "workspace:*",
         "@wae/open-3d-win32-x64": "workspace:*"
     },
     "devDependencies": {
