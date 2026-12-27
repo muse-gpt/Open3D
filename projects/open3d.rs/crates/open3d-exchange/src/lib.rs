@@ -5385,6 +5385,77 @@ def Xform "World"
     }
 
     #[test]
+    fn x3d_export_roundtrips_polygons_materials_textures_and_normals() {
+        use media_mesh::{Mesh, MeshDocument};
+        let mut document = MeshDocument::new();
+        let texture = document.add_texture("panel", "image/png", pmx_png_stub()).expect("texture");
+        let material = document.add_material("paint", "#336699").expect("material");
+        document.assign_texture(material, Some(texture)).expect("bind texture");
+        document.set_material_base_factor(material, Some([0.2, 0.4, 0.8, 0.75])).expect("base factor");
+        document.set_material_pbr_factors(material, Some(0.25), Some(0.6), None).expect("pbr");
+        document
+            .set_material_surface(material, media_mesh::MaterialAlphaMode::Blend, 0.5, true)
+            .expect("surface");
+        let mut mesh = Mesh::new();
+        let ids: Vec<_> = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 20.0, 0.0], [0.0, 20.0, 0.0]]
+            .iter()
+            .map(|point| mesh.add_vertex(*point))
+            .collect();
+        let face = mesh.add_face(&ids).expect("face");
+        for (corner, uv) in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].into_iter().enumerate() {
+            mesh.set_corner_uv(face, corner, uv).expect("uv");
+            mesh.set_corner_normal(face, corner, [0.0, 0.0, 1.0]).expect("normal");
+        }
+        mesh.set_material(face, material).expect("face material");
+        let definition = document.add_definition("panel", mesh).expect("definition");
+        document
+            .add_object("panel-a", definition, geometry::Affine3::translate([30.0, 10.0, 5.0]))
+            .expect("placement");
+        let expected_min = [30.0, 10.0, 5.0];
+        let expected_max = [50.0, 30.0, 5.0];
+
+        let exported = export_static_document(&document, StaticExportFormat::X3d).expect("x3d export");
+        assert_eq!(exported.format.name(), "x3d");
+        let text = String::from_utf8(exported.bytes.clone()).expect("x3d text");
+        assert!(text.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"), "{text}");
+        assert!(text.contains("<X3D profile=\"Immersive\" version=\"3.3\""), "{text}");
+        assert!(text.contains("<Shape DEF=\"panel_a\">"), "{text}");
+        assert!(text.contains("<Material DEF=\"paint\" diffuseColor=\"0.2 0.4 0.8\" transparency=\"0.25\""), "{text}");
+        assert!(text.contains("coordIndex=\"0 1 2 3 -1\""), "{text}");
+        assert!(text.contains("<Normal vector=\"0 0 1 0 0 1 0 0 1 0 0 1\"/>"), "{text}");
+        assert!(text.contains("<TextureCoordinate point=\"0 0 1 0 1 1 0 1\"/>"), "{text}");
+        assert_eq!(exported.resources.len(), 1);
+        assert!(exported.resources.contains_key("textures/panel.png"));
+        let codes: Vec<&str> = exported.losses.iter().map(|loss| loss.code.as_str()).collect();
+        assert!(codes.contains(&"material-shading-reduced"), "{codes:?}");
+        assert!(codes.contains(&"alpha-mode-simplified"), "{codes:?}");
+        assert!(codes.contains(&"polygons-preserved"), "{codes:?}");
+        assert!(codes.contains(&"names-sanitized"), "{codes:?}");
+        assert!(codes.contains(&"unused-materials-omitted"), "{codes:?}");
+        let imported = import_asset_with_strictness(AssetFormat::X3d, &exported.bytes, &exported.resources, true, None)
+            .expect("x3d roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("x3d json");
+        let (min, max) = vertex_bounds(&doc, &first_definition_name(&doc));
+        assert_bounds_close(&min, &max, expected_min, expected_max);
+        assert_eq!(imported.report.objects, 1);
+        assert_eq!(imported.report.faces, 2, "X3D IndexedFaceSet quads triangulate on import");
+        assert_eq!(imported.report.textures, 1);
+        assert_eq!(imported.report.uv_corners, 6);
+        assert_eq!(imported.report.materials, 2);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+        let slots = doc["materials"].as_array().expect("x3d materials");
+        let paint = slots.iter().find(|slot| slot["name"] == "paint").expect("x3d paint material");
+        assert_eq!(paint["doubleSided"], true);
+        assert_eq!(paint["texture"], 0);
+        let factor = paint["baseColorFactor"].as_array().expect("x3d factor");
+        for (actual, expected) in factor.iter().zip([0.2, 0.4, 0.8, 0.75]) {
+            assert!((actual.as_f64().expect("number") - expected).abs() < 2e-3, "{factor:?}");
+        }
+        let roughness = paint["roughnessFactor"].as_f64().expect("x3d roughness");
+        assert!((roughness - 0.6).abs() < 1e-3, "{roughness}");
+    }
+
+    #[test]
     fn static_export_rejects_empty_scenes_and_unknown_formats() {
         let empty = new_document().expect("new");
         let error = export_static_typed(&empty, StaticExportFormat::Usda).expect_err("empty scene is refused");
@@ -5396,5 +5467,6 @@ def Xform "World"
         assert_eq!(StaticExportFormat::parse("dae").expect("dae").name(), "dae");
         assert_eq!(StaticExportFormat::parse("gltf").expect("gltf").name(), "gltf");
         assert_eq!(StaticExportFormat::parse("3mf").expect("3mf").name(), "3mf");
+        assert_eq!(StaticExportFormat::parse("x3d").expect("x3d").name(), "x3d");
     }
 }

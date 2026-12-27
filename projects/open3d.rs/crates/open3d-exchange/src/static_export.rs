@@ -34,6 +34,8 @@ pub enum StaticExportFormat {
     Gltf,
     /// 3D Manufacturing Format OPC package with colours, textures and UVs.
     ThreeMf,
+    /// X3D XML scene with indexed face sets, materials, textures and normals.
+    X3d,
     /// ASCII Universal Scene Description layer plus sidecar resources.
     Usda,
     /// Universal Scene Description ZIP package with the layer and textures.
@@ -51,10 +53,11 @@ impl StaticExportFormat {
             "dae" => Ok(Self::Dae),
             "gltf" => Ok(Self::Gltf),
             "3mf" => Ok(Self::ThreeMf),
+            "x3d" => Ok(Self::X3d),
             "usda" => Ok(Self::Usda),
             "usdz" => Ok(Self::Usdz),
             other => Err(Error::invalid_input(format!(
-                "static export format `{other}` is not `stl`, `ply`, `off`, `obj`, `dae`, `gltf`, `3mf`, `usda` or `usdz`"
+                "static export format `{other}` is not `stl`, `ply`, `off`, `obj`, `dae`, `gltf`, `3mf`, `x3d`, `usda` or `usdz`"
             ))),
         }
     }
@@ -69,6 +72,7 @@ impl StaticExportFormat {
             Self::Dae => "dae",
             Self::Gltf => "gltf",
             Self::ThreeMf => "3mf",
+            Self::X3d => "x3d",
             Self::Usda => "usda",
             Self::Usdz => "usdz",
         }
@@ -567,6 +571,105 @@ fn gather_losses(
                     "geometry",
                     format!("{} polygon(s) with more than three corners fan-triangulated for 3MF triangles", scene.triangulated_polygons),
                 );
+            }
+            if unused > 0 {
+                push(
+                    "unused-materials-omitted",
+                    "materials",
+                    format!("{unused} material slot(s) not referenced by any visible face were omitted"),
+                );
+            }
+        }
+        StaticExportFormat::X3d => {
+            let mut texture_omitted = any_non_diffuse_texture;
+            let mut uvs_omitted = false;
+            let mut normals_omitted = false;
+            for material_index in &scene.used_materials {
+                let slot = &materials[*material_index as usize];
+                let parts: Vec<&ScenePart> = scene.parts.iter().filter(|part| part.material == *material_index).collect();
+                let any_complete_uvs = parts
+                    .iter()
+                    .any(|part| part.polygons.iter().all(|polygon| polygon.uvs.iter().all(Option::is_some)));
+                if slot.texture.is_some() && !any_complete_uvs {
+                    texture_omitted = true;
+                }
+            }
+            for part in &scene.parts {
+                let total: usize = part.polygons.iter().map(|polygon| polygon.indices.len()).sum();
+                let uv_present: usize = part
+                    .polygons
+                    .iter()
+                    .map(|polygon| polygon.uvs.iter().filter(|uv| uv.is_some()).count())
+                    .sum();
+                if uv_present > 0 && uv_present < total {
+                    uvs_omitted = true;
+                }
+                let normal_present: usize = part
+                    .polygons
+                    .iter()
+                    .map(|polygon| polygon.normals.iter().filter(|normal| normal.is_some()).count())
+                    .sum();
+                if normal_present > 0 && normal_present < total {
+                    normals_omitted = true;
+                }
+            }
+            let any_x3d_reduced = materials.iter().any(|slot| {
+                slot.metallic_factor.is_some()
+                    || slot.normal_texture.is_some()
+                    || slot.metallic_roughness_texture.is_some()
+                    || slot.normal_scale.is_some()
+                    || slot.emission.is_some()
+                    || slot.toon_layers.is_some()
+                    || slot.mtoon.is_some()
+            });
+            if any_x3d_reduced {
+                push(
+                    "material-shading-reduced",
+                    "materials",
+                    "X3D Material carries base colour, opacity and shininess-derived roughness only; metallic, normal and metallic-roughness maps, emission and toon layers are omitted"
+                        .to_owned(),
+                );
+            }
+            if texture_omitted {
+                push(
+                    "textures-omitted",
+                    "textures",
+                    "only referenced base-colour textures on shapes with complete corner UVs are written as ImageTexture; normal, metallic-roughness, emission and toon textures are omitted"
+                        .to_owned(),
+                );
+            }
+            if any_uv_transform {
+                push("uv-transform-baked", "uvs", "material UV scale and offset were baked into exported texture coordinates".to_owned());
+            }
+            if any_alpha_mode || any_base_alpha {
+                push(
+                    "alpha-mode-simplified",
+                    "materials",
+                    "alpha mode and cutoff are omitted; opacity is written as X3D Material transparency".to_owned(),
+                );
+            }
+            if uvs_omitted {
+                push("uvs-omitted", "uvs", "shapes mixing mapped and unmapped corner UVs omit UVs for that shape".to_owned());
+            }
+            if normals_omitted {
+                push("normals-omitted", "normals", "shapes mixing mapped and unmapped corner normals omit normals for that shape".to_owned());
+            }
+            if scene.multi_material_objects > 0 {
+                push(
+                    "object-split-by-material",
+                    "objects",
+                    format!("{} placement(s) with more than one material were split into one Shape per material", scene.multi_material_objects),
+                );
+            }
+            if scene.triangulated_polygons > 0 {
+                push(
+                    "polygons-preserved",
+                    "geometry",
+                    format!("{} n-gon polygon(s) written as IndexedFaceSet polygons without triangulation", scene.triangulated_polygons),
+                );
+            }
+            if materials.iter().any(|slot| !x3d_clean_identifier(&slot.name)) || scene.parts.iter().any(|part| !x3d_clean_identifier(&part.object_name)) {
+                push("names-sanitized", "names", "material and object names were sanitized to valid X3D DEF identifiers".to_owned());
             }
             if unused > 0 {
                 push(
@@ -1749,6 +1852,181 @@ fn write_threemf(scene: &ExportScene, document: &MeshDocument) -> Result<Vec<u8>
     writer.into_bytes().map_err(|error| Error::invalid_input(format!("3mf: {error}")))
 }
 
+// ---------- X3D ----------
+
+fn x3d_clean_identifier(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed != raw {
+        return false;
+    }
+    let mut characters = trimmed.chars();
+    let first = characters.next().unwrap_or('\0');
+    (first.is_ascii_alphabetic() || first == '_') && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+fn write_x3d(scene: &ExportScene, document: &MeshDocument) -> Result<(Vec<u8>, BTreeMap<String, Vec<u8>>), Error> {
+    use std::fmt::Write as _;
+    let materials = document.materials();
+    let mut used_names = BTreeSet::new();
+    let mut material_defs: BTreeMap<u16, String> = BTreeMap::new();
+    for material_index in &scene.used_materials {
+        let slot = &materials[*material_index as usize];
+        let identifier = sanitize_ident(&slot.name, "material", &mut used_names);
+        material_defs.insert(*material_index, identifier);
+    }
+    let mut texture_paths: BTreeMap<u16, String> = BTreeMap::new();
+    let mut resources: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut used_files = BTreeSet::new();
+    for material_index in &scene.used_materials {
+        let slot = &materials[*material_index as usize];
+        let Some(texture_index) = slot.texture else { continue };
+        let texture = document
+            .textures()
+            .get(texture_index as usize)
+            .ok_or_else(|| Error::invalid_input(format!("x3d: material `{}` references missing texture {texture_index}", slot.name)))?;
+        let file = sanitize_file_name(&texture.name, &mut used_files);
+        let path = format!("textures/{file}");
+        resources.insert(path.clone(), texture.bytes.clone());
+        texture_paths.insert(*material_index, path);
+    }
+
+    let mut xml = String::new();
+    writeln!(xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>").ok();
+    writeln!(
+        xml,
+        "<X3D profile=\"Immersive\" version=\"3.3\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema-instance\" xsd:noNamespaceSchemaLocation=\"https://www.web3d.org/specifications/x3d-3.3.xsd\">"
+    )
+    .ok();
+    writeln!(xml, "  <head>").ok();
+    writeln!(xml, "    <meta name=\"generator\" content=\"Open3D native X3D exporter\"/>").ok();
+    writeln!(xml, "  </head>").ok();
+    writeln!(xml, "  <Scene>").ok();
+    let mut emitted_materials: BTreeSet<u16> = BTreeSet::new();
+    for part in &scene.parts {
+        let slot = &materials[part.material as usize];
+        let shape_def = sanitize_ident(&part.object_name, "shape", &mut used_names);
+        let material_def = material_defs
+            .get(&part.material)
+            .ok_or_else(|| Error::invalid_input("x3d: part material has no identifier"))?;
+        let polygons: Vec<&ExportPolygon> = part.polygons.iter().filter(|polygon| polygon.indices.len() >= 3).collect();
+        let all_uvs = !polygons.is_empty() && polygons.iter().all(|polygon| polygon.uvs.iter().all(Option::is_some));
+        let all_normals = !polygons.is_empty() && polygons.iter().all(|polygon| polygon.normals.iter().all(Option::is_some));
+        let write_texture = slot.texture.is_some() && all_uvs && texture_paths.contains_key(&part.material);
+
+        writeln!(xml, "    <Shape DEF=\"{shape_def}\">").ok();
+        writeln!(xml, "      <Appearance>").ok();
+        if emitted_materials.insert(part.material) {
+            let base = slot.linear_base_color();
+            let transparency = (1.0 - base[3].clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            let roughness = slot.roughness_factor.unwrap_or(1.0).clamp(0.04, 1.0);
+            let shininess = ((1.0 - roughness) / 0.9).clamp(0.0, 1.0);
+            writeln!(
+                xml,
+                "        <Material DEF=\"{material_def}\" diffuseColor=\"{} {} {}\" transparency=\"{}\" shininess=\"{}\"/>",
+                usd_float(base[0].clamp(0.0, 1.0)),
+                usd_float(base[1].clamp(0.0, 1.0)),
+                usd_float(base[2].clamp(0.0, 1.0)),
+                usd_float(transparency),
+                usd_float(shininess)
+            )
+            .ok();
+        } else {
+            writeln!(xml, "        <Material USE=\"{material_def}\"/>").ok();
+        }
+        if write_texture
+            && let Some(path) = texture_paths.get(&part.material)
+        {
+            writeln!(xml, "        <ImageTexture url=\"{}\"/>", xml_escape_attr(path)).ok();
+        }
+        writeln!(xml, "      </Appearance>").ok();
+        let mut coord_index = String::new();
+        for polygon in &polygons {
+            for index in &polygon.indices {
+                if !coord_index.is_empty() {
+                    coord_index.push(' ');
+                }
+                write!(coord_index, "{index}").ok();
+            }
+            coord_index.push_str(" -1");
+        }
+        let mut points = String::new();
+        for position in &part.positions {
+            for value in [position[0] / 1000.0, position[1] / 1000.0, position[2] / 1000.0] {
+                if !points.is_empty() {
+                    points.push(' ');
+                }
+                points.push_str(&usd_float(value));
+            }
+        }
+        let mut normal_vectors = String::new();
+        let mut normal_index = String::new();
+        if all_normals {
+            let mut cursor = 0usize;
+            for polygon in &polygons {
+                for normal in &polygon.normals {
+                    let normal = normal.ok_or_else(|| Error::invalid_input("x3d: mapped corner normal is missing"))?;
+                    for value in normal {
+                        if !normal_vectors.is_empty() {
+                            normal_vectors.push(' ');
+                        }
+                        normal_vectors.push_str(&usd_float(value));
+                    }
+                    if !normal_index.is_empty() {
+                        normal_index.push(' ');
+                    }
+                    write!(normal_index, "{cursor}").ok();
+                    cursor += 1;
+                }
+                normal_index.push(' ');
+                normal_index.push_str("-1");
+            }
+        }
+        let mut uv_points = String::new();
+        let mut uv_index = String::new();
+        if all_uvs {
+            let mut cursor = 0usize;
+            for polygon in &polygons {
+                for uv in &polygon.uvs {
+                    let uv = uv.ok_or_else(|| Error::invalid_input("x3d: mapped corner UV is missing"))?;
+                    for value in uv {
+                        if !uv_points.is_empty() {
+                            uv_points.push(' ');
+                        }
+                        uv_points.push_str(&usd_float(value));
+                    }
+                    if !uv_index.is_empty() {
+                        uv_index.push(' ');
+                    }
+                    write!(uv_index, "{cursor}").ok();
+                    cursor += 1;
+                }
+                uv_index.push(' ');
+                uv_index.push_str("-1");
+            }
+        }
+        let mut face_set_attrs = format!("solid=\"false\" normalPerVertex=\"false\" coordIndex=\"{}\"", coord_index.trim());
+        if all_normals {
+            write!(face_set_attrs, " normalIndex=\"{}\"", normal_index.trim()).ok();
+        }
+        if all_uvs {
+            write!(face_set_attrs, " texCoordIndex=\"{}\"", uv_index.trim()).ok();
+        }
+        writeln!(xml, "      <IndexedFaceSet {face_set_attrs}>").ok();
+        writeln!(xml, "        <Coordinate point=\"{}\"/>", points.trim()).ok();
+        if all_normals {
+            writeln!(xml, "        <Normal vector=\"{}\"/>", normal_vectors.trim()).ok();
+        }
+        if all_uvs {
+            writeln!(xml, "        <TextureCoordinate point=\"{}\"/>", uv_points.trim()).ok();
+        }
+        writeln!(xml, "      </IndexedFaceSet>").ok();
+        writeln!(xml, "    </Shape>").ok();
+    }
+    writeln!(xml, "  </Scene>").ok();
+    writeln!(xml, "</X3D>").ok();
+    Ok((xml.into_bytes(), resources))
+}
+
 // ---------- USDA / USDZ ----------
 
 fn usd_float(value: f32) -> String {
@@ -1986,6 +2264,7 @@ pub fn export_static_document(document: &MeshDocument, format: StaticExportForma
         StaticExportFormat::Dae => write_dae(&scene, document)?,
         StaticExportFormat::Gltf => write_gltf(&scene, document)?,
         StaticExportFormat::ThreeMf => (write_threemf(&scene, document)?, BTreeMap::new()),
+        StaticExportFormat::X3d => write_x3d(&scene, document)?,
         StaticExportFormat::Usda => write_usda(&scene, document)?,
         StaticExportFormat::Usdz => {
             let (usda, resources) = write_usda(&scene, document)?;

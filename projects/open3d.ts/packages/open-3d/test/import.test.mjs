@@ -2117,6 +2117,21 @@ test('static exports roundtrip through public import and report losses', async (
         min: [30, 10, 5], max: [50, 30, 5],
     });
 
+    const x3d = textured.current().exportStaticReport('x3d');
+    assert.equal(x3d.format, 'x3d');
+    const x3dText = Buffer.from(x3d.data).toString('utf8');
+    assert.ok(x3dText.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+    assert.ok(x3dText.includes('<IndexedFaceSet '));
+    assert.ok(Object.keys(x3d.resources).some((path) => path.startsWith('textures/') && path.endsWith('.png')), 'X3D returns sidecar textures');
+    const fromX3d = await importAsset({ format: 'x3d', source: x3d.data, resources: x3d.resources, strict: true });
+    assert.equal(fromX3d.report.textures, 1);
+    assert.equal(fromX3d.report.uvCorners, 6);
+    assert.equal(fromX3d.report.faces, 2);
+    assert.equal(fromX3d.report.warnings.length, 0);
+    assert.deepEqual(Project.open(fromX3d.project.current().text).current().summary().worldBounds, {
+        min: [30, 10, 5], max: [50, 30, 5],
+    });
+
     const usda = textured.current().exportStaticReport('usda');
     assert.ok(Buffer.from(usda.data).toString('utf8').startsWith('#usda 1.0'));
     assert.ok(Object.keys(usda.resources).some((path) => path.endsWith('.png')), 'USDA returns sidecar textures');
