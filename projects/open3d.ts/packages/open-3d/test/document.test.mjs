@@ -28,6 +28,36 @@ import {
     serializePreset,
 } from '../dist/index.js';
 
+test('hair cards use the local scalp definition and reject stale bindings atomically', () => {
+    const project = Project.create();
+    project.edit([{ kind: 'add-boxy', name: 'unrelated', size: [10, 20, 30] }]);
+    const scalp = { kind: 'add-mesh', name: 'scalp', positions: [[0, 0, 0], [100, 0, 0], [0, 80, 0]], faces: [[0, 1, 2]] };
+    const card = {
+        kind: 'add-hair-card', name: 'fringe', definition: 0, face: 0, triangle: [0, 1, 2], barycentric: [0.2, 0.3, 0.5],
+        guide: [[0, 12, 0], [0, 32, 0], [0, 60, 0]], widthAxis: [1, 0, 0], widths: [10, 2], twistDegrees: 0, steps: 8,
+    };
+    const patch = defineModel({
+        key: 'test/rooted-fringe',
+        build(m) {
+            const { results } = m.edit([scalp, card, { kind: 'place', name: 'card', definition: 1 }]);
+            assert.equal(results[1].kind, 'add-hair-card');
+            assert.equal(results[1].preview.uvCorners, 48);
+            assert.equal(results[1].definition, 1);
+            return {};
+        },
+    });
+    project.placeModel(patch, { key: 'sample' });
+    const saved = project.save();
+    const reopened = Project.open(Buffer.from(saved).toString('utf8'));
+    const summary = reopened.current().summary();
+    assert.equal(summary.objects[0].definition, 2);
+    assert.equal(summary.previews[2].uvCorners, 48);
+    assert.ok(Math.abs(summary.objects[0].worldBounds.min[0] - 25) < 1e-4);
+    assert.ok(Math.abs(summary.objects[0].worldBounds.max[1] - 100) < 1e-4);
+    assert.throws(() => reopened.edit([scalp, { ...card, name: 'bad', definition: 1, triangle: [2, 1, 0] }]), /scalp triangle/);
+    assert.deepEqual(reopened.save(), saved);
+});
+
 /** A document with one 100 mm crate placed at the origin. */
 function crate() {
     const document = createDocument();

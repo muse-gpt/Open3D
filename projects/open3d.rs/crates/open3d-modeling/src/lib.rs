@@ -12,6 +12,7 @@ pub mod doc;
 pub mod face_control;
 pub mod garment;
 pub mod garment_geometry;
+pub mod hair;
 pub mod local_chain;
 pub mod model;
 pub mod styling;

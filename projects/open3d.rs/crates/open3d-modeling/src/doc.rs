@@ -449,6 +449,13 @@ fn run_modeling_neutral(document: &mut MeshDocument, command: &ModelingCommand) 
             let id = document.add_definition(name, mesh)?;
             Ok(ModelingResult::AddEllipsoid(definition_result(document, id)?))
         }
+        ModelingCommand::AddHairCard { name, definition, card } => {
+            let scalp = document.definition_mesh(DefinitionId(*definition))
+                .ok_or_else(|| Error::invalid_input("hair card: missing scalp definition"))?;
+            let mesh = card.evaluate(scalp)?;
+            let id = document.add_definition(name, mesh)?;
+            Ok(ModelingResult::AddHairCard(definition_result(document, id)?))
+        }
         ModelingCommand::AddStrand { name, p0, p1, p2, p3, steps, width, thickness, taper_start, taper_end, up } => {
             let mesh = media_mesh::surface::strand(
                 [*p0, *p1, *p2, *p3],

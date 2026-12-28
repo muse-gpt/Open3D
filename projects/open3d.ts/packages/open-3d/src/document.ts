@@ -256,6 +256,26 @@ export type Command =
           readonly columns?: number;
       }
     | {
+          /** Bake a static ribbon in a scalp control cage's local space, without creating a placement. */
+          readonly kind: 'add-hair-card';
+          readonly name: string;
+          /** Source scalp definition. Regenerate the card after changes to the scalp. */
+          readonly definition: number;
+          readonly face: number;
+          /** Ordered scalp triangle vertex ids and corresponding nonnegative root weights (sum = 1). */
+          readonly triangle: readonly [number, number, number];
+          readonly barycentric: Vec3;
+          /** Cubic handles and tip as offsets from the root in mm. X follows AB, Z is the face normal. */
+          readonly guide: readonly [Vec3, Vec3, Vec3];
+          /** Root width direction in the same frame, independent of the camera. */
+          readonly widthAxis: Vec3;
+          /** Full widths at the root and tip in mm. V follows cumulative sampled length. */
+          readonly widths: readonly [number, number];
+          readonly twistDegrees: number;
+          /** 2–512 segments. */
+          readonly steps: number;
+      }
+    | {
           readonly kind: 'add-strand';
           readonly name: string;
           readonly p0: Vec3;
@@ -674,6 +694,7 @@ export type DefinitionResultKind =
     | 'add-ellipsoid-shell'
     | 'add-ellipsoid'
     | 'add-strand'
+    | 'add-hair-card'
     | 'bridge'
     | 'clear-uvs'
     | 'set-weights'
@@ -1974,6 +1995,7 @@ export interface CommandResultMap {
     'add-ellipsoid-shell': DefinitionResult;
     'add-ellipsoid': DefinitionResult;
     'add-strand': DefinitionResult;
+    'add-hair-card': DefinitionResult;
     'add-bezier-tube': BezierTubeResult;
     'bridge': DefinitionResult;
     'mark-seams': SeamResult;

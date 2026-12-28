@@ -199,6 +199,7 @@ const DEFINITION_COMMAND_KINDS = new Set([
     'add-ellipsoid-shell',
     'add-ellipsoid',
     'add-strand',
+    'add-hair-card',
     'add-bezier-tube',
 ]);
 

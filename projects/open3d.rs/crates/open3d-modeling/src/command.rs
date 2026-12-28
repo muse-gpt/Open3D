@@ -10,6 +10,7 @@ use geometry::Vec3;
 use open3d_types::{Bounds, Trs};
 
 use crate::doc::MeshSummary;
+pub use crate::hair::HairCard;
 pub use open3d_document::style::{
     CornerRef, FilterMode, MaterialStyle, MaterialStylePatch, OutlinePatch, OutlineStyle, OutlineSeams, ShadingClass, SurfaceRegion,
     SurfaceResponse, TextureBinding, TextureBindingPatch, TextureUsageStyle, WrapMode,
@@ -136,6 +137,15 @@ pub enum ModelingCommand {
         rows: Option<u32>,
         /// Longitude segments; defaults to sixteen.
         columns: Option<u32>,
+    },
+    /// Bakes one rooted hair card in the scalp definition's local space.
+    AddHairCard {
+        /// New card definition name.
+        name: String,
+        /// Scalp control cage definition, not an object placement.
+        definition: u32,
+        /// Root, shape and sampling in the triangle frame.
+        card: HairCard,
     },
     /// Adds a tapered strand along a cubic Bezier centreline.
     AddStrand {
@@ -1435,6 +1445,8 @@ pub enum ModelingResult {
     AddEllipsoid(DefinitionResult),
     /// A strand definition was added.
     AddStrand(DefinitionResult),
+    /// A rooted hair card was baked into a new definition.
+    AddHairCard(DefinitionResult),
     /// A Bezier tube definition was added.
     AddBezierTube(BezierTubeResult),
     /// A ruled billow patch definition was added.

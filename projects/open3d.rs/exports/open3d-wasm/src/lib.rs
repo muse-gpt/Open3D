@@ -1107,6 +1107,18 @@ enum CommandDto {
         rows: Option<u32>,
         columns: Option<u32>,
     },
+    AddHairCard {
+        name: String,
+        definition: u32,
+        face: u32,
+        triangle: [u32; 3],
+        barycentric: [f32; 3],
+        guide: [[f32; 3]; 3],
+        width_axis: [f32; 3],
+        widths: [f32; 2],
+        twist_degrees: f32,
+        steps: u32,
+    },
     AddStrand {
         name: String,
         p0: [f32; 3],
@@ -1694,6 +1706,10 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand, String> {
         }
         CommandDto::AddEllipsoid { name, center, radii, rows, columns } => {
             CoreCommand::Modeling(ModelingCommand::AddEllipsoid { name, center, radii, rows, columns })
+        }
+        CommandDto::AddHairCard { name, definition, face, triangle, barycentric, guide, width_axis, widths, twist_degrees, steps } => {
+            let card = open3d::command::HairCard { face, triangle, barycentric, guide, width_axis, widths, twist_degrees, steps };
+            CoreCommand::Modeling(ModelingCommand::AddHairCard { name, definition, card })
         }
         CommandDto::AddStrand { name, p0, p1, p2, p3, steps, width, thickness, taper_start, taper_end, up } => {
             CoreCommand::Modeling(ModelingCommand::AddStrand { name, p0, p1, p2, p3, steps, width, thickness, taper_start, taper_end, up })
@@ -4156,6 +4172,7 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
         CommandResult::Modeling(ModelingResult::AddEllipsoidPatch(r)) => return definition_result_dto("add-ellipsoid-patch", r),
         CommandResult::Modeling(ModelingResult::AddEllipsoidShell(r)) => return definition_result_dto("add-ellipsoid-shell", r),
         CommandResult::Modeling(ModelingResult::AddEllipsoid(r)) => return definition_result_dto("add-ellipsoid", r),
+        CommandResult::Modeling(ModelingResult::AddHairCard(r)) => return definition_result_dto("add-hair-card", r),
         CommandResult::Modeling(ModelingResult::AddStrand(r)) => return definition_result_dto("add-strand", r),
         CommandResult::Modeling(ModelingResult::Bridge(r)) => return definition_result_dto("bridge", r),
         CommandResult::Modeling(ModelingResult::ClearUvs(r)) => return definition_result_dto("clear-uvs", r),
