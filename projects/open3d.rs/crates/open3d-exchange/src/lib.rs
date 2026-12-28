@@ -5352,7 +5352,13 @@ def Xform "World"
         let texture = document.add_texture("panel", "image/png", pmx_png_stub()).expect("texture");
         let paint = document.add_material("paint", "#ffffff").expect("material");
         document.assign_texture(paint, Some(texture)).expect("bind texture");
+        document
+            .set_material_surface(paint, media_mesh::MaterialAlphaMode::Opaque, 0.5, true)
+            .expect("double-sided paint");
         let solid = document.add_material("solid", "#cc3344").expect("solid material");
+        document
+            .set_material_surface(solid, media_mesh::MaterialAlphaMode::Opaque, 0.5, false)
+            .expect("single-sided solid");
         let mut mesh = Mesh::new();
         let textured: Vec<_> = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 20.0, 0.0], [0.0, 20.0, 0.0]]
             .iter()
@@ -5386,6 +5392,7 @@ def Xform "World"
         assert!(codes.contains(&"normals-omitted"), "{codes:?}");
         assert!(codes.contains(&"polygons-triangulated"), "{codes:?}");
         assert!(codes.contains(&"unused-materials-omitted"), "{codes:?}");
+        assert!(codes.contains(&"double-sided-simplified"), "{codes:?}");
         let imported = import_asset_with_strictness(AssetFormat::ThreeMf, &package.bytes, &BTreeMap::new(), true, None)
             .expect("3mf roundtrip");
         let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("3mf json");
@@ -5479,6 +5486,122 @@ def Xform "World"
         }
         let roughness = paint["roughnessFactor"].as_f64().expect("x3d roughness");
         assert!((roughness - 0.6).abs() < 1e-3, "{roughness}");
+    }
+
+    #[test]
+    fn static_export_preserves_single_sided_material_roundtrip() {
+        use media_mesh::{Mesh, MeshDocument};
+        let mut document = MeshDocument::new();
+        let texture = document.add_texture("panel", "image/png", pmx_png_stub()).expect("texture");
+        let material = document.add_material("single", "#ffffff").expect("material");
+        document.assign_texture(material, Some(texture)).expect("bind texture");
+        document
+            .set_material_surface(material, media_mesh::MaterialAlphaMode::Opaque, 0.5, false)
+            .expect("single-sided surface");
+        let mut mesh = Mesh::new();
+        let ids: Vec<_> = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 20.0, 0.0], [0.0, 20.0, 0.0]]
+            .iter()
+            .map(|point| mesh.add_vertex(*point))
+            .collect();
+        let face = mesh.add_face(&ids).expect("face");
+        for (corner, uv) in [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].into_iter().enumerate() {
+            mesh.set_corner_uv(face, corner, uv).expect("uv");
+        }
+        mesh.set_material(face, material).expect("face material");
+        let definition = document.add_definition("panel", mesh).expect("definition");
+        document
+            .add_object("panel-a", definition, geometry::Affine3::IDENTITY)
+            .expect("placement");
+
+        let usda = export_static_document(&document, StaticExportFormat::Usda).expect("usda export");
+        let text = String::from_utf8(usda.bytes.clone()).expect("usda text");
+        assert!(text.contains("uniform bool doubleSided = 0"), "{text}");
+        let imported =
+            import_asset_with_resources(AssetFormat::Usda, &usda.bytes, &usda.resources).expect("usda roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("usda json");
+        let single = doc["materials"]
+            .as_array()
+            .expect("materials")
+            .iter()
+            .find(|slot| slot["name"] == "single")
+            .expect("usda single material");
+        assert_eq!(single["doubleSided"], false);
+
+        let usdz = export_static_document(&document, StaticExportFormat::Usdz).expect("usdz export");
+        let imported = import_asset_with_strictness(AssetFormat::Usdz, &usdz.bytes, &BTreeMap::new(), true, None)
+            .expect("usdz roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("usdz json");
+        let single = doc["materials"]
+            .as_array()
+            .expect("materials")
+            .iter()
+            .find(|slot| slot["name"] == "single")
+            .expect("usdz single material");
+        assert_eq!(single["doubleSided"], false);
+
+        let x3d = export_static_document(&document, StaticExportFormat::X3d).expect("x3d export");
+        let text = String::from_utf8(x3d.bytes.clone()).expect("x3d text");
+        assert!(text.contains("solid=\"true\""), "{text}");
+        let imported =
+            import_asset_with_strictness(AssetFormat::X3d, &x3d.bytes, &x3d.resources, true, None).expect("x3d roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("x3d json");
+        let single = doc["materials"]
+            .as_array()
+            .expect("materials")
+            .iter()
+            .find(|slot| slot["name"] == "single")
+            .expect("x3d single material");
+        assert_eq!(single["doubleSided"], false);
+
+        let package = export_static_document(&document, StaticExportFormat::ThreeMf).expect("3mf export");
+        let codes: Vec<&str> = package.losses.iter().map(|loss| loss.code.as_str()).collect();
+        assert!(!codes.contains(&"double-sided-simplified"), "{codes:?}");
+        let imported = import_asset_with_strictness(AssetFormat::ThreeMf, &package.bytes, &BTreeMap::new(), true, None)
+            .expect("3mf roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("3mf json");
+        let single = doc["materials"]
+            .as_array()
+            .expect("materials")
+            .iter()
+            .find(|slot| slot["texture"] == 0)
+            .expect("3mf textured material");
+        assert_eq!(single["doubleSided"], false);
+
+        let obj = export_static_document(&document, StaticExportFormat::Obj).expect("obj export");
+        let imported =
+            import_asset_with_resources(AssetFormat::Obj, &obj.bytes, &obj.resources).expect("obj roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("obj json");
+        let single = doc["materials"]
+            .as_array()
+            .expect("materials")
+            .iter()
+            .find(|slot| slot["name"] == "single")
+            .expect("obj single material");
+        assert_eq!(single["doubleSided"], false);
+
+        let dae = export_static_document(&document, StaticExportFormat::Dae).expect("dae export");
+        let imported =
+            import_asset_with_resources(AssetFormat::Collada, &dae.bytes, &dae.resources).expect("dae roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("dae json");
+        let single = doc["materials"]
+            .as_array()
+            .expect("materials")
+            .iter()
+            .find(|slot| slot["name"] == "single")
+            .expect("dae single material");
+        assert_eq!(single["doubleSided"], false);
+
+        let gltf = export_static_document(&document, StaticExportFormat::Gltf).expect("gltf export");
+        let imported =
+            import_asset_with_resources(AssetFormat::Gltf, &gltf.bytes, &gltf.resources).expect("gltf roundtrip");
+        let doc: serde_json::Value = serde_json::from_str(&imported.document).expect("gltf json");
+        let single = doc["materials"]
+            .as_array()
+            .expect("materials")
+            .iter()
+            .find(|slot| slot["name"] == "single")
+            .expect("gltf single material");
+        assert_eq!(single["doubleSided"], false);
     }
 
     #[test]

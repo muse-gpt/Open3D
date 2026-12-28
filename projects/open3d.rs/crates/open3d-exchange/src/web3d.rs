@@ -28,12 +28,20 @@ struct WebMaterial {
     diffuse: [f32; 3],
     transparency: f32,
     shininess: f32,
+    double_sided: bool,
     texture_urls: Vec<String>,
 }
 
 impl Default for WebMaterial {
     fn default() -> Self {
-        Self { name: String::new(), diffuse: [0.8, 0.8, 0.8], transparency: 0.0, shininess: 0.0, texture_urls: Vec::new() }
+        Self {
+            name: String::new(),
+            diffuse: [0.8, 0.8, 0.8],
+            transparency: 0.0,
+            shininess: 0.0,
+            double_sided: true,
+            texture_urls: Vec::new(),
+        }
     }
 }
 
@@ -689,11 +697,12 @@ fn build_web_document(scene: WebScene, resources: &BTreeMap<String, Vec<u8>>, st
                 chosen = Some(urls[0].clone());
             }
             let key = format!(
-                "{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}|{}|{}",
                 shape.material.name,
                 shape.material.diffuse.iter().map(|value| value.to_bits()).collect::<Vec<_>>().iter().map(|bits| bits.to_string()).collect::<Vec<_>>().join(","),
                 shape.material.transparency.to_bits(),
                 shape.material.shininess.to_bits(),
+                shape.material.double_sided,
                 urls.join("\u{1f}"),
                 chosen.clone().unwrap_or_default()
             );
@@ -716,7 +725,7 @@ fn build_web_document(scene: WebScene, resources: &BTreeMap<String, Vec<u8>>, st
                         name: &base_name,
                         base_linear: linear,
                         roughness,
-                        double_sided: true,
+                        double_sided: shape.material.double_sided,
                         texture_uri: chosen.as_deref(),
                     },
                 )?;
@@ -951,6 +960,16 @@ fn parse_bool_attr(element: &XmlElement, name: &str, default: bool) -> bool {
     }
 }
 
+/// X3D `solid="true"` culls back faces; explicit `solid="false"` renders both
+/// sides. Missing `solid` keeps the adapter's legacy double-sided default.
+fn x3d_geometry_double_sided(geometry: &XmlElement, tag: &str) -> bool {
+    if matches!(tag, "indexedfaceset" | "indextriangleset" | "indexedtriangleset") {
+        !parse_bool_attr(geometry, "solid", false)
+    } else {
+        true
+    }
+}
+
 fn parse_mfstring(raw: &str) -> Vec<String> {
     let mut result = Vec::new();
     let mut chars = raw.chars().peekable();
@@ -1129,6 +1148,7 @@ impl<'a, 'b> X3dBuilder<'a, 'b> {
         let geometry = resolve_x3d_use(geometry, self.defs, self.strict)?;
         let (mut material, uv_transform) = self.parse_appearance(appearance)?;
         let geometry_tag = local_name(&geometry.name).to_ascii_lowercase();
+        material.double_sided = x3d_geometry_double_sided(geometry, &geometry_tag);
         let mesh = match self.parse_geometry(geometry, &geometry_tag)? {
             Some(mesh) => mesh,
             None => {

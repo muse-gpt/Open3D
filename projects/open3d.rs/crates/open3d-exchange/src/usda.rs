@@ -761,6 +761,15 @@ fn value_has_asset(value: &UsdVal) -> bool {
     }
 }
 
+fn bool_of(value: &UsdVal) -> Option<bool> {
+    match value {
+        UsdVal::Scalar(number) => Some(*number != 0.0),
+        UsdVal::Str(text) if text.eq_ignore_ascii_case("true") || text == "1" => Some(true),
+        UsdVal::Str(text) if text.eq_ignore_ascii_case("false") || text == "0" => Some(false),
+        _ => None,
+    }
+}
+
 fn scalar_of(value: &UsdVal) -> Option<f64> {
     match value {
         UsdVal::Scalar(number) => Some(*number),
@@ -1342,9 +1351,11 @@ impl<'a> BuildState<'a> {
         name: &str,
         base_linear: [f32; 4],
         roughness: f32,
+        double_sided: bool,
         texture: Option<&str>,
         mesh_path: &str,
     ) -> Result<Option<u16>, Error> {
+        let key = format!("{key}|doubleSided:{double_sided}");
         if let Some(slot) = self.material_slots.get(&key) {
             return Ok(Some(*slot));
         }
@@ -1365,7 +1376,7 @@ impl<'a> BuildState<'a> {
                 name,
                 base_linear,
                 roughness,
-                double_sided: true,
+                double_sided,
                 texture_uri: texture.filter(|uri| !uri.trim().is_empty()),
             },
         )?;
@@ -1373,9 +1384,9 @@ impl<'a> BuildState<'a> {
         Ok(Some(slot))
     }
 
-    fn display_slot(&mut self, color: [f32; 3]) -> Result<u16, Error> {
+    fn display_slot(&mut self, color: [f32; 3], double_sided: bool) -> Result<u16, Error> {
         let key = format!(
-            "display:{:.4}:{:.4}:{:.4}",
+            "display:{:.4}:{:.4}:{:.4}:{double_sided}",
             color[0].clamp(0.0, 1.0),
             color[1].clamp(0.0, 1.0),
             color[2].clamp(0.0, 1.0)
@@ -1395,7 +1406,7 @@ impl<'a> BuildState<'a> {
                 name: &name,
                 base_linear: [color[0].clamp(0.0, 1.0), color[1].clamp(0.0, 1.0), color[2].clamp(0.0, 1.0), 1.0],
                 roughness: 0.7,
-                double_sided: true,
+                double_sided,
                 texture_uri: None,
             },
         )?;
@@ -1540,7 +1551,14 @@ fn build_mesh_prim(
     let _ = prop_interpolation(prim, "primvars:st");
     let _ = prop_interpolation(prim, "normals");
 
-    // Material binding and display colours.
+    // Material binding and display colours. Missing `doubleSided` keeps the
+    // adapter's legacy double-sided default; our exporter always writes it.
+    let double_sided = prim
+        .props
+        .get("doubleSided")
+        .and_then(|prop| prop.value.as_ref())
+        .and_then(bool_of)
+        .unwrap_or(true);
     let direct_binding = prim
         .props
         .get("material:binding")
@@ -1549,7 +1567,7 @@ fn build_mesh_prim(
     let display_colors = if inherited_binding.is_none() { parse_display_colors(prim) } else { None };
     let display_slot = if inherited_binding.is_none() {
         match display_colors.as_ref().and_then(|colors| colors.first()) {
-            Some(color) => Some(state.display_slot(*color)?),
+            Some(color) => Some(state.display_slot(*color, double_sided)?),
             None => None,
         }
     } else {
@@ -1579,6 +1597,7 @@ fn build_mesh_prim(
                 &material.name,
                 material.diffuse,
                 material.roughness,
+                double_sided,
                 texture.as_deref(),
                 &prim.path,
             )?;
@@ -1593,7 +1612,7 @@ fn build_mesh_prim(
     let mut face_slots: Vec<Option<u16>> = Vec::new();
     if let Some(colors) = &display_per_face {
         for color in colors {
-            face_slots.push(Some(state.display_slot(*color)?));
+            face_slots.push(Some(state.display_slot(*color, double_sided)?));
         }
     }
 

@@ -88,6 +88,7 @@ pub(crate) fn import_threemf_asset(bytes: &[u8], strict: bool) -> Result<(MeshDo
                     name: object.name.clone(),
                     transform: identity_transform(),
                     default_property: object.default_property.clone(),
+                    double_sided: object.double_sided.unwrap_or(true),
                 });
             }
         }
@@ -100,15 +101,7 @@ pub(crate) fn import_threemf_asset(bytes: &[u8], strict: bool) -> Result<(MeshDo
     let mut document = MeshDocument::new();
     let mut material_slots: MaterialCache = MaterialCache::default();
     let materials_active = !parsed.groups.is_empty();
-    let mut fallback_slot: Option<u16> = None;
-    if materials_active {
-        fallback_slot = Some(add_static_material(
-            &mut document,
-            &mut report,
-            &images,
-            &StaticMaterialSpec { name: "3mf_default", base_linear: [0.72, 0.72, 0.72, 1.0], roughness: 0.75, double_sided: true, texture_uri: None },
-        )?);
-    }
+    let mut fallback_slots: BTreeMap<bool, u16> = BTreeMap::new();
 
     let mut used_definitions: BTreeSet<String> = BTreeSet::new();
     let mut used_objects: BTreeSet<String> = BTreeSet::new();
@@ -120,6 +113,28 @@ pub(crate) fn import_threemf_asset(bytes: &[u8], strict: bool) -> Result<(MeshDo
             .ok_or_else(|| Error::invalid_input(format!("3mf: build references unknown object `{}`", placement.object_id)))?;
         let Some(mesh_def) = &object.mesh else { continue };
         let label = if placement.name.trim().is_empty() { format!("object_{}", object.id) } else { placement.name.trim().to_string() };
+        let fallback_slot = if materials_active {
+            if let Some(slot) = fallback_slots.get(&placement.double_sided) {
+                Some(*slot)
+            } else {
+                let slot = add_static_material(
+                    &mut document,
+                    &mut report,
+                    &images,
+                    &StaticMaterialSpec {
+                        name: "3mf_default",
+                        base_linear: [0.72, 0.72, 0.72, 1.0],
+                        roughness: 0.75,
+                        double_sided: placement.double_sided,
+                        texture_uri: None,
+                    },
+                )?;
+                fallback_slots.insert(placement.double_sided, slot);
+                Some(slot)
+            }
+        } else {
+            None
+        };
         let mut mesh = Mesh::new();
         let transform = placement.transform;
         let flip_winding = linear_determinant(&transform) < 0.0;
@@ -167,7 +182,7 @@ pub(crate) fn import_threemf_asset(bytes: &[u8], strict: bool) -> Result<(MeshDo
                         let color = colors.get(resolved[0]).copied().ok_or_else(|| {
                             Error::invalid_input(format!("3mf: object `{label}` triangle {triangle_index} property index {} is out of range", resolved[0]))
                         })?;
-                        Some(material_slots.color_slot(&mut document, &mut report, &images, color)?)
+                        Some(material_slots.color_slot(&mut document, &mut report, &images, color, placement.double_sided)?)
                     }
                     Some(PropertyGroup::Texture { texture_path, coords, texture_id }) => {
                         let path = match texture_path {
@@ -203,7 +218,7 @@ pub(crate) fn import_threemf_asset(bytes: &[u8], strict: bool) -> Result<(MeshDo
                                 }
                                 report.warnings.push(format!("3mf: texture `{path}` is missing from the package"));
                             }
-                            Some(material_slots.texture_slot(&mut document, &mut report, &images, &path)?)
+                            Some(material_slots.texture_slot(&mut document, &mut report, &images, &path, placement.double_sided)?)
                         } else {
                             fallback_slot
                         }
@@ -341,6 +356,7 @@ struct ObjectDef {
     mesh: Option<MeshDef>,
     components: Vec<ComponentRef>,
     default_property: Option<(String, [usize; 3])>,
+    double_sided: Option<bool>,
 }
 
 struct MeshDef {
@@ -367,13 +383,20 @@ enum PropertyGroup {
 
 #[derive(Default)]
 struct MaterialCache {
-    colors: BTreeMap<[u8; 4], u16>,
-    textures: BTreeMap<String, u16>,
+    colors: BTreeMap<([u8; 4], bool), u16>,
+    textures: BTreeMap<(String, bool), u16>,
 }
 
 impl MaterialCache {
-    fn color_slot(&mut self, document: &mut MeshDocument, report: &mut ImportReport, images: &BTreeMap<String, Vec<u8>>, color: [u8; 4]) -> Result<u16, Error> {
-        if let Some(slot) = self.colors.get(&color) {
+    fn color_slot(
+        &mut self,
+        document: &mut MeshDocument,
+        report: &mut ImportReport,
+        images: &BTreeMap<String, Vec<u8>>,
+        color: [u8; 4],
+        double_sided: bool,
+    ) -> Result<u16, Error> {
+        if let Some(slot) = self.colors.get(&(color, double_sided)) {
             return Ok(*slot);
         }
         let linear = srgb_rgba_to_linear([color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0], color[3] as f32 / 255.0);
@@ -382,14 +405,21 @@ impl MaterialCache {
             document,
             report,
             images,
-            &StaticMaterialSpec { name: &name, base_linear: linear, roughness: 0.75, double_sided: true, texture_uri: None },
+            &StaticMaterialSpec { name: &name, base_linear: linear, roughness: 0.75, double_sided, texture_uri: None },
         )?;
-        self.colors.insert(color, slot);
+        self.colors.insert((color, double_sided), slot);
         Ok(slot)
     }
 
-    fn texture_slot(&mut self, document: &mut MeshDocument, report: &mut ImportReport, images: &BTreeMap<String, Vec<u8>>, path: &str) -> Result<u16, Error> {
-        if let Some(slot) = self.textures.get(path) {
+    fn texture_slot(
+        &mut self,
+        document: &mut MeshDocument,
+        report: &mut ImportReport,
+        images: &BTreeMap<String, Vec<u8>>,
+        path: &str,
+        double_sided: bool,
+    ) -> Result<u16, Error> {
+        if let Some(slot) = self.textures.get(&(path.to_string(), double_sided)) {
             return Ok(*slot);
         }
         let clean_path = path.trim_start_matches('/').to_string();
@@ -402,12 +432,12 @@ impl MaterialCache {
                 name: &format!("3mf_{basename}"),
                 base_linear: [1.0, 1.0, 1.0, 1.0],
                 roughness: 0.7,
-                double_sided: true,
+                double_sided,
                 texture_uri: Some(&clean_path),
             },
         )?;
-        self.textures.insert(path.to_string(), slot);
-        self.textures.insert(clean_path, slot);
+        self.textures.insert((path.to_string(), double_sided), slot);
+        self.textures.insert((clean_path, double_sided), slot);
         Ok(slot)
     }
 }
@@ -417,6 +447,7 @@ struct Placement {
     name: String,
     transform: Transform,
     default_property: Option<(String, [usize; 3])>,
+    double_sided: bool,
 }
 
 type Transform = [f32; 12];
@@ -525,9 +556,32 @@ fn parse_object(element: &XmlElement, report: &mut ImportReport) -> Result<Objec
         }
         None => None,
     };
-    let mut object = ObjectDef { id, name, mesh: None, components: Vec::new(), default_property };
+    let mut object = ObjectDef {
+        id,
+        name,
+        mesh: None,
+        components: Vec::new(),
+        default_property,
+        double_sided: None,
+    };
     for child in element_children(element) {
         match local_name(&child.name) {
+            "metadatagroup" => {
+                for metadata in element_children(child) {
+                    if !local_name(&metadata.name).eq_ignore_ascii_case("metadata") {
+                        continue;
+                    }
+                    if !attr(metadata, "name").is_some_and(|name| name.eq_ignore_ascii_case("open3d:doubleSided")) {
+                        continue;
+                    }
+                    let value = element_text(metadata);
+                    object.double_sided = match value.trim().to_ascii_lowercase().as_str() {
+                        "0" | "false" => Some(false),
+                        "1" | "true" => Some(true),
+                        _ => None,
+                    };
+                }
+            }
             "mesh" => {
                 object.mesh = Some(parse_mesh(child, report)?);
             }
@@ -692,6 +746,7 @@ fn instantiate(
             name: object.name.clone(),
             transform,
             default_property: effective_property.clone(),
+            double_sided: object.double_sided.unwrap_or(true),
         });
     }
     for component in &object.components {
@@ -719,6 +774,30 @@ fn parse_hex_color(text: &str) -> Result<[u8; 4], Error> {
 
 fn local_name(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
+}
+
+fn element_text(element: &XmlElement) -> String {
+    fn collect(value: &XmlValue, out: &mut String) {
+        match value {
+            XmlValue::Text(text) | XmlValue::CData(text) => out.push_str(text),
+            XmlValue::Element(child) => {
+                for value in &child.children {
+                    collect(value, out);
+                }
+            }
+            XmlValue::Fragment(values) => {
+                for value in values {
+                    collect(value, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    for value in &element.children {
+        collect(value, &mut out);
+    }
+    out
 }
 
 fn attr<'a>(element: &'a XmlElement, name: &str) -> Option<&'a str> {

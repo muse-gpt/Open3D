@@ -579,6 +579,25 @@ fn gather_losses(
                     format!("{unused} material slot(s) not referenced by any visible face were omitted"),
                 );
             }
+            let mut object_flags: BTreeMap<&str, Option<bool>> = BTreeMap::new();
+            for part in &scene.parts {
+                let value = materials[part.material as usize].double_sided;
+                object_flags
+                    .entry(part.object_name.as_str())
+                    .and_modify(|existing| {
+                        if *existing != Some(value) {
+                            *existing = None;
+                        }
+                    })
+                    .or_insert(Some(value));
+            }
+            if object_flags.values().any(|flag| flag.is_none()) {
+                push(
+                    "double-sided-simplified",
+                    "materials",
+                    "3MF object mixes single- and double-sided materials; its object metadata can only carry one flag, so mixed faces import double-sided".to_owned(),
+                );
+            }
         }
         StaticExportFormat::X3d => {
             let mut texture_omitted = any_non_diffuse_texture;
@@ -1639,6 +1658,17 @@ struct ThreeMfTexture {
     coords: Vec<[f32; 2]>,
 }
 
+fn threemf_object_double_sided(parts: &[&ScenePart], document: &MeshDocument) -> Option<bool> {
+    let first = parts.first()?;
+    let materials = document.materials();
+    let expected = materials[first.material as usize].double_sided;
+    if parts.iter().all(|part| materials[part.material as usize].double_sided == expected) {
+        Some(expected)
+    } else {
+        None
+    }
+}
+
 fn write_threemf(scene: &ExportScene, document: &MeshDocument) -> Result<Vec<u8>, Error> {
     use std::fmt::Write as _;
     let materials = document.materials();
@@ -1762,6 +1792,14 @@ fn write_threemf(scene: &ExportScene, document: &MeshDocument) -> Result<Vec<u8>
             xml_escape_attr(object_name)
         )
         .ok();
+        if let Some(double_sided) = threemf_object_double_sided(parts, document) {
+            writeln!(
+                model,
+                "      <metadatagroup><metadata name=\"open3d:doubleSided\">{}</metadata></metadatagroup>",
+                if double_sided { 1 } else { 0 }
+            )
+            .ok();
+        }
         writeln!(model, "      <mesh>").ok();
         writeln!(model, "        <vertices>").ok();
         for part in parts {
@@ -2019,7 +2057,8 @@ fn write_x3d(scene: &ExportScene, document: &MeshDocument) -> Result<(Vec<u8>, B
                 uv_index.push_str("-1");
             }
         }
-        let mut face_set_attrs = format!("solid=\"false\" normalPerVertex=\"false\" coordIndex=\"{}\"", coord_index.trim());
+        let solid = if slot.double_sided { "false" } else { "true" };
+        let mut face_set_attrs = format!("solid=\"{solid}\" normalPerVertex=\"false\" coordIndex=\"{}\"", coord_index.trim());
         if all_normals {
             write!(face_set_attrs, " normalIndex=\"{}\"", normal_index.trim()).ok();
         }
@@ -2206,9 +2245,8 @@ fn write_usda(
             writeln!(out, "        )").ok();
         }
         writeln!(out, "        uniform token subdivisionScheme = \"none\"").ok();
-        if document.materials()[part.material as usize].double_sided {
-            writeln!(out, "        uniform bool doubleSided = 1").ok();
-        }
+        let double_sided = if document.materials()[part.material as usize].double_sided { 1 } else { 0 };
+        writeln!(out, "        uniform bool doubleSided = {double_sided}").ok();
         writeln!(out, "        rel material:binding = </World/Looks/{material_name}>").ok();
         writeln!(out, "    }}").ok();
     }
