@@ -5094,6 +5094,32 @@ def Xform "World"
     }
 
     #[test]
+    fn stl_export_skips_zero_area_triangles_and_reports_loss() {
+        use media_mesh::{Mesh, MeshDocument};
+        let mut document = MeshDocument::new();
+        let mut mesh = Mesh::new();
+        let points = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 2.0, 0.0], [2.0, 2.0, 0.0]];
+        let ids: Vec<_> = points.iter().map(|point| mesh.add_vertex(*point)).collect();
+        mesh.add_face(&[ids[0], ids[1], ids[2]]).expect("collinear face");
+        mesh.add_face(&[ids[0], ids[3], ids[4]]).expect("solid face");
+        let definition = document.add_definition("mixed", mesh).expect("definition");
+        document.add_object("mixed-a", definition, geometry::Affine3::translate([0.0, 0.0, 0.0])).expect("placement");
+        let stl = export_static_document(&document, StaticExportFormat::Stl).expect("stl export");
+        let triangles = u32::from_le_bytes([stl.bytes[80], stl.bytes[81], stl.bytes[82], stl.bytes[83]]);
+        assert_eq!(triangles, 1, "collinear facet omitted");
+        assert_eq!(stl.bytes.len(), 84 + 50);
+        let loss = stl
+            .losses
+            .iter()
+            .find(|loss| loss.code == "degenerate-triangles-omitted")
+            .expect("degenerate loss");
+        assert!(loss.detail.contains("1 zero-area"), "{}", loss.detail);
+        let imported = import_asset(AssetFormat::Stl, &stl.bytes).expect("stl roundtrip");
+        assert_eq!(imported.report.faces, 1);
+        assert!(imported.report.warnings.is_empty(), "{:?}", imported.report.warnings);
+    }
+
+    #[test]
     fn usda_and_usdz_exports_roundtrip_materials_uvs_and_textures() {
         use media_mesh::{Mesh, MeshDocument};
         let mut document = MeshDocument::new();

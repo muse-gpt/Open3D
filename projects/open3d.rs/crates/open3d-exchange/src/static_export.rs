@@ -726,13 +726,26 @@ fn gather_losses(
 
 // ---------- STL ----------
 
-fn write_stl(scene: &ExportScene) -> Result<Vec<u8>, Error> {
-    let triangle_count: usize = scene
-        .parts
-        .iter()
-        .flat_map(|part| part.polygons.iter())
-        .map(|polygon| polygon.indices.len().saturating_sub(2))
-        .sum();
+fn write_stl(scene: &ExportScene) -> Result<(Vec<u8>, usize), Error> {
+    let mut triangle_count = 0usize;
+    let mut skipped = 0usize;
+    for part in &scene.parts {
+        for polygon in &part.polygons {
+            if polygon.indices.len() < 3 {
+                continue;
+            }
+            let first = part.positions[polygon.indices[0] as usize];
+            for tip in 1..polygon.indices.len() - 1 {
+                let second = part.positions[polygon.indices[tip] as usize];
+                let third = part.positions[polygon.indices[tip + 1] as usize];
+                if triangle_normal(first, second, third).is_some() {
+                    triangle_count += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+        }
+    }
     let count = u32::try_from(triangle_count).map_err(|_| Error::invalid_input("stl: too many triangles"))?;
     let mut bytes = Vec::with_capacity(84 + triangle_count * 50);
     let mut header = [0u8; 80];
@@ -749,7 +762,9 @@ fn write_stl(scene: &ExportScene) -> Result<Vec<u8>, Error> {
             for tip in 1..polygon.indices.len() - 1 {
                 let second = part.positions[polygon.indices[tip] as usize];
                 let third = part.positions[polygon.indices[tip + 1] as usize];
-                let normal = triangle_normal(first, second, third);
+                let Some(normal) = triangle_normal(first, second, third) else {
+                    continue;
+                };
                 for value in normal {
                     bytes.extend_from_slice(&value.to_le_bytes());
                 }
@@ -762,18 +777,18 @@ fn write_stl(scene: &ExportScene) -> Result<Vec<u8>, Error> {
             }
         }
     }
-    Ok(bytes)
+    Ok((bytes, skipped))
 }
 
-fn triangle_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+fn triangle_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<[f32; 3]> {
     let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
     let cross = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     let length = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
     if length > 1.0e-12 {
-        [cross[0] / length, cross[1] / length, cross[2] / length]
+        Some([cross[0] / length, cross[1] / length, cross[2] / length])
     } else {
-        [0.0, 0.0, 0.0]
+        None
     }
 }
 
@@ -2255,9 +2270,19 @@ fn write_usda(
 pub fn export_static_document(document: &MeshDocument, format: StaticExportFormat) -> Result<StaticExport, Error> {
     let scene = build_scene(document)?;
     let referenced_texture_used = scene.parts.iter().any(|part| document.materials()[part.material as usize].texture.is_some());
-    let losses = gather_losses(document, format, &scene, referenced_texture_used);
+    let mut losses = gather_losses(document, format, &scene, referenced_texture_used);
     let (bytes, resources) = match format {
-        StaticExportFormat::Stl => (write_stl(&scene)?, BTreeMap::new()),
+        StaticExportFormat::Stl => {
+            let (bytes, skipped) = write_stl(&scene)?;
+            if skipped > 0 {
+                losses.push(StaticExportLoss {
+                    code: "degenerate-triangles-omitted".to_owned(),
+                    target: "geometry".to_owned(),
+                    detail: format!("{skipped} zero-area triangle(s) omitted because STL facets require a non-zero unit normal"),
+                });
+            }
+            (bytes, BTreeMap::new())
+        }
         StaticExportFormat::Ply => (write_ply(&scene, document)?, BTreeMap::new()),
         StaticExportFormat::Off => (write_off(&scene, document)?, BTreeMap::new()),
         StaticExportFormat::Obj => write_obj(&scene, document)?,
