@@ -5,7 +5,7 @@
                 <div class="home-hero__copy reveal">
                     <p class="home-hero__status">
                         <span class="status-dot status-dot--on"></span>
-                        In development · 0.0.1 on npm
+                        In development · 0.0.2 on npm
                     </p>
                     <h1>Models, rigs and clips in one millimetre-scale document.</h1>
                     <p class="home-hero__sub">
@@ -24,7 +24,7 @@
                         </Link>
                     </div>
                     <p class="home-hero__note">
-                        <code>@wae/open-3d</code>{{ ' ' }}0.0.1 is published on npm for Windows,
+                        <code>@wae/open-3d</code>{{ ' ' }}0.0.2 is published on npm for Windows,
                         macOS and Linux. The matching native package is installed
                         automatically; build from source for the full workspace.
                     </p>
@@ -443,7 +443,7 @@
                         </li>
                         <li>
                             <b>Early npm release.</b>{{ ' ' }}<code>@wae/open-3d</code>{{ ' ' }}and its
-                            platform packages are published at <code>0.0.1</code>{{ ' ' }}through npm
+                            platform packages are published at <code>0.0.2</code>{{ ' ' }}through npm
                             Trusted Publishing with provenance. Prebuilt native addons cover
                             Windows x64, macOS x64 and arm64, Linux x64 and arm64, and the
                             WebAssembly runtime ships as <code>@wae/open-3d-unknown-wasm32</code>.

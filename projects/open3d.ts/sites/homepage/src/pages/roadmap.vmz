@@ -5,7 +5,7 @@
                 <p class="kicker">Roadmap</p>
                 <h1>What is finished, what is next, and what stays out.</h1>
                 <p class="lead">
-                    Open3D is in development with an early 0.0.1 npm release. This page
+                    Open3D is in development with an early 0.0.2 npm release. This page
                     records capability status against the public source tree; it is not a
                     date-based release promise.
                 </p>
@@ -60,7 +60,7 @@
                                 acceptance tests and TypeScript CI on Ubuntu and Windows.
                             </li>
                             <li>
-                                <b>npm release.</b>{{ ' ' }}<code>@wae/open-3d</code>{{ ' ' }}0.0.1,
+                                <b>npm release.</b>{{ ' ' }}<code>@wae/open-3d</code>{{ ' ' }}0.0.2,
                                 five native platform packages and
                                 <code>@wae/open-3d-unknown-wasm32</code>{{ ' ' }}are published with
                                 npm Trusted Publishing and provenance.
@@ -305,7 +305,7 @@ export default class RoadmapPage {
             {
                 gate: "npm registry publication",
                 state: "available",
-                evidence: "@wae/open-3d 0.0.1, five native platform packages and @wae/open-3d-unknown-wasm32 are published through npm Trusted Publishing.",
+                evidence: "@wae/open-3d 0.0.2, five native platform packages and @wae/open-3d-unknown-wasm32 are published through npm Trusted Publishing.",
             },
             {
                 gate: "Cross-platform native builds",
