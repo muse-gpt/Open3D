@@ -387,6 +387,22 @@ pub enum ConstructionOperation {
         /// Pocket depth inward from the opened face in millimetres.
         depth: LinearExpression,
     },
+    /// A circular blind pocket cut into one face of the preceding box.
+    CutCylinderBlind {
+        /// Axis normal to the pocketed face: `x`, `y` or `z`.
+        axis: String,
+        /// Which box face is opened: `min` or `max`.
+        side: String,
+        /// Circle centre in the plane perpendicular to `axis` (x/y, y/z or z/x).
+        center: [LinearExpression; 2],
+        /// Circle radius in millimetres.
+        radius: LinearExpression,
+        /// Pocket depth inward from the opened face in millimetres.
+        depth: LinearExpression,
+        /// Circular polygonal approximation segment count; defaults to 64.
+        #[serde(default = "default_segments_circle")]
+        segments: u32,
+    },
     /// A circular through-cut inside the preceding box along one axis.
     CutCylinderThrough {
         /// Box-local axis perpendicular to the circular opening.
@@ -462,6 +478,11 @@ impl ConstructionOperation {
             Self::CutBoxBlind { min, max, depth, .. } => {
                 expressions.extend(min.iter());
                 expressions.extend(max.iter());
+                expressions.push(depth);
+            }
+            Self::CutCylinderBlind { center, radius, depth, .. } => {
+                expressions.extend(center.iter());
+                expressions.push(radius);
                 expressions.push(depth);
             }
             Self::Chamfer { width, .. } => expressions.push(width),

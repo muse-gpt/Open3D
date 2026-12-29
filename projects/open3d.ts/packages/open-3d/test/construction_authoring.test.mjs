@@ -372,3 +372,27 @@ test('a blind rectangular pocket persists per face and refuses a through-depth c
     assert.equal(project.revision, revision);
     assert.ok(!Buffer.from(project.save()).toString('utf8').includes('"depth":10'));
 });
+
+test('a circular blind pocket persists through the public command and refuses a through depth', () => {
+    const project = Project.create();
+    const definition = (depth) => defineConstruction({
+        name: 'round-pocket-plate',
+        parameters: [],
+        operations: [
+            { kind: 'box', size: [constant(100), constant(80), constant(10)] },
+            {
+                kind: 'cutCylinderBlind', axis: 'z', side: 'max',
+                center: [constant(5), constant(-5)], radius: constant(10), depth: constant(depth), segments: 64,
+            },
+        ],
+    });
+    const built = project.edit([definition(4)]);
+    assert.equal(built.results[0].kind, 'construction-define');
+    assert.equal(built.results[0].preview.bounds.max[2], 5);
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.ok(saved.includes('"cutCylinderBlind"'));
+    assert.ok(saved.includes('"side":"max"'));
+    const revision = project.revision;
+    assert.throws(() => project.edit([definition(10)]), /less than box thickness/);
+    assert.equal(project.revision, revision);
+});

@@ -1666,6 +1666,15 @@ export type ConstructionOperation =
           readonly depth: LinearExpression;
       }
     | {
+          readonly kind: 'cutCylinderBlind';
+          readonly axis: 'x' | 'y' | 'z';
+          readonly side: 'min' | 'max';
+          readonly center?: readonly [LinearExpression, LinearExpression];
+          readonly radius: LinearExpression;
+          readonly depth: LinearExpression;
+          readonly segments?: number;
+      }
+    | {
           readonly kind: 'cutCylinderThrough';
           readonly axis: 'x' | 'y' | 'z';
           readonly center?: readonly [LinearExpression, LinearExpression];
