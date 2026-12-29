@@ -42,6 +42,8 @@ export type {
     BoneSegment,
     Bounds,
     ChangeSet,
+    ObjectStyleChange,
+    StylingChange,
     CheckFinding,
     CheckReport,
     CheckRequest,
@@ -138,8 +140,8 @@ export type {
     WorldPointResult,
 } from './document.js';
 export { ModelDocument, RenderImage, composeQuaternions, createDocument, quaternionFromAxisAngle } from './document.js';
-export type { ProjectCommit, Snapshot } from './project.js';
-export { Project } from './project.js';
+export type { ProjectCommit, ProjectCredential, Snapshot } from './project.js';
+export { Project, sameCredential } from './project.js';
 export type {
     ImportAssetRequest,
     ImportFormat,
@@ -191,7 +193,26 @@ export type {
     TranslationTrack,
     WeightKey,
 } from './rig.js';
-export { deformSkin, poseSkeleton, sampleClip, solveTwoBone } from './rig.js';
+export { evaluateDeformLibrary } from './deform_library.js';
+export type {
+    DeformEvaluation,
+    DeformJointLimit,
+    DeformLibrary,
+    DeformParameter,
+    DeformScope,
+    DeformScopeDeltas,
+    DeformSetting,
+    EvaluatedDeformParameter,
+} from './deform_library.js';
+export { deformSkin, deformSkinWithCorrectives, poseSkeleton, sampleClip, solveTwoBone } from './rig.js';
+export type {
+    CorrectedDeformOptions,
+    CorrectedDeformResult,
+    PoseCorrective,
+    PoseCorrectiveKey,
+    PoseCorrectiveSpace,
+    PoseCorrectiveWeight,
+} from './rig.js';
 export type {
     ModelAttachOptions,
     ModelBuildOutput,
@@ -213,7 +234,29 @@ export type {
 } from './model.js';
 export { attachModel, defineModel, detachModel, modelInspect, modelInstances, modelPlace, param, reconfigureModel, replaceModel } from './model.js';
 export type { GarmentAnchor, GarmentBody, GarmentFamily, GarmentFitRegion, GarmentFitRequest, GarmentFitted, GarmentFittedMesh, GarmentMeshFitRequest, GarmentMeshSource, GarmentMeshVertex, GarmentPattern, GarmentRefitRequest, GarmentRegion, GarmentScale } from './garment.js';
-export { fitGarment, fitGarmentMesh, refitGarment } from './garment.js';
+export { evaluateHairEngine } from './hair_engine.js';
+export type {
+    HairEngineRequest,
+    HairEngineResult,
+    HairMotionProxy,
+    HairRibbonMesh,
+    HairScalpMesh,
+    HairStrandRoot,
+    HairStrandSample,
+} from './hair_engine.js';
+export { evaluateGarmentRules, fitGarment, fitGarmentMesh, refitGarment } from './garment.js';
+export type {
+    GarmentConstraintReading,
+    GarmentFastener,
+    GarmentFastenerPlacement,
+    GarmentProjectionGuard,
+    GarmentRegionConstraint,
+    GarmentRules,
+    GarmentRulesRequest,
+    GarmentRulesResult,
+} from './garment.js';
+export { skinGarmentMesh } from './garment_skin.js';
+export type { GarmentSkin, GarmentSkinBone, GarmentSkinWeight, SkinnedGarmentMesh } from './garment_skin.js';
 export type { SyntheticBodyMesh, SyntheticBodyOptions } from './garment-fixtures.js';
 export {
     SYNTHETIC_HUMANOID_FAMILY,
@@ -226,7 +269,7 @@ export {
 } from './garment-fixtures.js';
 export type { ExpressionCalibration, ExpressionCalibrationChannel, ExpressionChannelName, ExpressionEmotion, ExpressionForbidden, ExpressionPolicy, ExpressionResolveRequest, ExpressionResolvedChannel, ExpressionValue } from './expression.js';
 export { resolveExpressions } from './expression.js';
-export type { WardrobeApplyRequest, WardrobeCapability, WardrobeCatalog, WardrobeChange, WardrobeCommit, WardrobeDiagnostic, WardrobeEntry, WardrobeEvaluateRequest, WardrobeEvidence, WardrobeFit, WardrobeGarment, WardrobeInteraction, WardrobeMigration, WardrobeNumberEntry, WardrobeOutfit, WardrobeProjectParam, WardrobeProjectPlan, WardrobeProjectRequest, WardrobeProjectVisibility, WardrobeReport, WardrobeStatus } from './wardrobe.js';
+export type { WardrobeApplyRequest, WardrobeCapability, WardrobeCatalog, WardrobeChange, WardrobeCommit, WardrobeDiagnostic, WardrobeEntry, WardrobeEvaluateRequest, WardrobeEvidence, WardrobeFit, WardrobeGarment, WardrobeInteraction, WardrobeMigration, WardrobeNumberEntry, WardrobeOutfit, WardrobeProjectParam, WardrobeProjectPlan, WardrobeProjectRequest, WardrobeProjectVisibility, WardrobeReport, WardrobeStatus, WardrobeTargetDeclaration } from './wardrobe.js';
 export { applyOutfit, evaluateOutfit, planProjectOutfit } from './wardrobe.js';
 export type { LocalChain, LocalChainApplyResult, LocalChainJoint, LocalChainKey, LocalChainMainJoint, LocalChainOperation, LocalChainResolved, LocalChainResolvedJoint, LocalChainState, LocalChainTrack } from './local_chain.js';
 export { LocalChainSession, applyLocalChain, createLocalChainState, resolveLocalChains } from './local_chain.js';

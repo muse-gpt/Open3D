@@ -3457,6 +3457,65 @@ def Xform "World"
     }
 
     #[test]
+    fn usda_composes_sublayers_and_refuses_missing_ones_in_strict_mode() {
+        let parent = r#"#usda 1.0
+(
+    subLayers = [
+        @child.usda@
+    ]
+)
+
+def Mesh "Local"
+{
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+}
+"#;
+        let child = r#"#usda 1.0
+
+def Mesh "Child"
+{
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+}
+"#;
+        let names = |document: &str| -> Vec<String> {
+            let doc: serde_json::Value = serde_json::from_str(document).expect("usda doc json");
+            doc["definitions"]
+                .as_array()
+                .expect("definitions")
+                .iter()
+                .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
+                .collect()
+        };
+        // Each layer alone reads only its own mesh.
+        let solo = import_asset_with_resources(AssetFormat::Usda, parent.as_bytes(), &BTreeMap::new()).expect("parent alone");
+        assert_eq!(names(&solo.document), vec!["Local".to_owned()]);
+        let solo_child = import_asset_with_resources(AssetFormat::Usda, child.as_bytes(), &BTreeMap::new()).expect("child alone");
+        assert_eq!(names(&solo_child.document), vec!["Child".to_owned()]);
+
+        // Declared but missing sub-layer: strict refuses with the asset name; non-strict warns.
+        let missing = import_asset_with_strictness(AssetFormat::Usda, parent.as_bytes(), &BTreeMap::new(), true, None)
+            .expect_err("strict usda refuses a missing sub-layer");
+        assert!(missing.message.contains("child.usda"), "{}", missing.message);
+        let warned = import_asset_with_resources(AssetFormat::Usda, parent.as_bytes(), &BTreeMap::new()).expect("soft missing");
+        assert!(warned.report.warnings.iter().any(|warning| warning.contains("child.usda")), "{:?}", warned.report.warnings);
+
+        // Provided sub-layer: both meshes are composed and nothing is warning.
+        let mut resources = BTreeMap::new();
+        resources.insert("child.usda".to_owned(), child.as_bytes().to_vec());
+        let composed = import_asset_with_strictness(AssetFormat::Usda, parent.as_bytes(), &resources, true, None)
+            .expect("composed sub-layer");
+        assert_eq!(composed.report.faces, 2, "{:?}", composed.report);
+        assert!(composed.report.warnings.is_empty(), "{:?}", composed.report.warnings);
+        let mut composed_names = names(&composed.document);
+        composed_names.sort();
+        assert_eq!(composed_names, vec!["Child".to_owned(), "Local".to_owned()]);
+    }
+
+    #[test]
     fn dxf_reads_3dface_polyface_units_layers_and_truecolor() {
         let text = r#"0
 SECTION

@@ -526,6 +526,210 @@ impl MaterialStylePatch {
         style.validate()?;
         Ok(style)
     }
+
+    /// Whether this patch sets no field at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.class.is_none()
+            && self.bands.is_none()
+            && self.band_gains.is_none()
+            && self.shadow_tint.is_none()
+            && self.rim_color.is_none()
+            && self.rim_strength.is_none()
+            && self.rim_power.is_none()
+            && self.specular_color.is_none()
+            && self.specular_strength.is_none()
+            && self.specular_power.is_none()
+            && self.emission.is_none()
+            && self.emission_strength.is_none()
+            && self.backlight.is_none()
+            && self.backlight_color.is_none()
+            && self.transparency_cutoff.is_none()
+            && self.mask_floor.is_none()
+            && self.double_sided.is_none()
+            && self.face_shadow.is_none()
+            && self.face_softness.is_none()
+            && self.face_protect.is_none()
+            && self.bang_strength.is_none()
+            && self.hair_aniso.is_none()
+            && self.hair_secondary.is_none()
+            && self.hair_offset.is_none()
+            && self.hair_root.is_none()
+            && self.hair_tip.is_none()
+            && self.hair_transmission.is_none()
+            && self.eye_secondary.is_none()
+            && self.physical_specular.is_none()
+            && self.narrow_roughness.is_none()
+            && self.narrow_weight.is_none()
+            && self.wetness.is_none()
+            && self.surface.is_none()
+    }
+
+    /// Folds `newer` over this patch field by field; every field `newer` sets
+    /// replaces the matching field and absent fields keep what was already set.
+    pub fn overlay_newer(&mut self, newer: &Self) {
+        macro_rules! take {
+            ($($field:ident),* $(,)?) => {
+                $(if let Some(value) = newer.$field.clone() { self.$field = Some(value); })*
+            };
+        }
+        take!(
+            class,
+            bands,
+            band_gains,
+            shadow_tint,
+            rim_color,
+            rim_strength,
+            rim_power,
+            specular_color,
+            specular_strength,
+            specular_power,
+            emission,
+            emission_strength,
+            backlight,
+            backlight_color,
+            transparency_cutoff,
+            mask_floor,
+            double_sided,
+            face_shadow,
+            face_softness,
+            face_protect,
+            bang_strength,
+            hair_aniso,
+            hair_secondary,
+            hair_offset,
+            hair_root,
+            hair_tip,
+            hair_transmission,
+            eye_secondary,
+            physical_specular,
+            narrow_roughness,
+            narrow_weight,
+            wetness,
+            surface,
+        );
+    }
+
+    /// The sparse patch that reproduces `full` when applied over `base`.
+    ///
+    /// Used to migrate legacy documents that froze every field of an object
+    /// override: only the fields that actually differ from the slot's base
+    /// response become overrides, so later base edits flow through again.
+    #[must_use]
+    pub fn diff_from(full: &MaterialStyle, base: &MaterialStyle) -> Self {
+        let mut patch = Self::default();
+        if full.class != base.class {
+            patch.class = Some(full.class);
+        }
+        if full.bands != base.bands {
+            patch.bands = Some(full.bands.clone());
+        }
+        if full.band_gains != base.band_gains {
+            patch.band_gains = Some(full.band_gains.clone());
+        }
+        if full.shadow_tint != base.shadow_tint {
+            patch.shadow_tint = Some(full.shadow_tint);
+        }
+        if full.rim_color != base.rim_color {
+            patch.rim_color = Some(full.rim_color);
+        }
+        if full.rim_strength != base.rim_strength {
+            patch.rim_strength = Some(full.rim_strength);
+        }
+        if full.rim_power != base.rim_power {
+            patch.rim_power = Some(full.rim_power);
+        }
+        if full.specular_color != base.specular_color {
+            patch.specular_color = Some(full.specular_color);
+        }
+        if full.specular_strength != base.specular_strength {
+            patch.specular_strength = Some(full.specular_strength);
+        }
+        if full.specular_power != base.specular_power {
+            patch.specular_power = Some(full.specular_power);
+        }
+        if full.emission != base.emission {
+            patch.emission = Some(full.emission);
+        }
+        if full.emission_strength != base.emission_strength {
+            patch.emission_strength = Some(full.emission_strength);
+        }
+        if full.backlight != base.backlight {
+            patch.backlight = Some(full.backlight);
+        }
+        if full.backlight_color != base.backlight_color {
+            patch.backlight_color = Some(full.backlight_color);
+        }
+        if full.transparency_cutoff != base.transparency_cutoff {
+            patch.transparency_cutoff = Some(full.transparency_cutoff);
+        }
+        if full.mask_floor != base.mask_floor {
+            patch.mask_floor = Some(full.mask_floor);
+        }
+        if full.double_sided != base.double_sided {
+            patch.double_sided = Some(full.double_sided);
+        }
+        if full.face_shadow != base.face_shadow {
+            patch.face_shadow = Some(full.face_shadow);
+        }
+        if full.face_softness != base.face_softness {
+            patch.face_softness = Some(full.face_softness);
+        }
+        if full.face_protect != base.face_protect {
+            patch.face_protect = Some(full.face_protect);
+        }
+        if full.bang_strength != base.bang_strength {
+            patch.bang_strength = Some(full.bang_strength);
+        }
+        if full.hair_aniso != base.hair_aniso {
+            patch.hair_aniso = Some(full.hair_aniso);
+        }
+        if full.hair_secondary != base.hair_secondary {
+            patch.hair_secondary = Some(full.hair_secondary);
+        }
+        if full.hair_offset != base.hair_offset {
+            patch.hair_offset = Some(full.hair_offset);
+        }
+        if full.hair_root != base.hair_root {
+            patch.hair_root = Some(full.hair_root);
+        }
+        if full.hair_tip != base.hair_tip {
+            patch.hair_tip = Some(full.hair_tip);
+        }
+        if full.hair_transmission != base.hair_transmission {
+            patch.hair_transmission = Some(full.hair_transmission);
+        }
+        if full.eye_secondary != base.eye_secondary {
+            patch.eye_secondary = Some(full.eye_secondary);
+        }
+        if full.physical_specular != base.physical_specular {
+            patch.physical_specular = Some(full.physical_specular);
+        }
+        if full.narrow_roughness != base.narrow_roughness {
+            patch.narrow_roughness = Some(full.narrow_roughness);
+        }
+        if full.narrow_weight != base.narrow_weight {
+            patch.narrow_weight = Some(full.narrow_weight);
+        }
+        if full.wetness != base.wetness {
+            patch.wetness = Some(full.wetness);
+        }
+        if full.surface != base.surface {
+            patch.surface = full.surface.clone();
+        }
+        patch
+    }
+}
+
+/// One object/slot material override: only the fields the author set.
+///
+/// The stored patch is layered field by field over the slot's base material
+/// and shared surface at evaluation time, so a later edit to the shared slot
+/// still reaches this object for every field the override never set.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjectStyleOverride {
+    /// Field-level overrides; absent fields inherit from the slot base.
+    pub patch: MaterialStylePatch,
 }
 
 fn evaluate_ramp(bands: &[f32], gains: &[f32], facing: f32) -> f32 {
@@ -1129,8 +1333,9 @@ pub struct Styling {
     pub group_outlines: Vec<GroupOutline>,
     /// Authored normals keyed by definition id.
     pub normals: BTreeMap<u32, DefinitionNormals>,
-    /// Per-object material style overrides keyed by object id, then slot.
-    pub object_styles: BTreeMap<u32, BTreeMap<u16, MaterialStyle>>,
+    /// Per-object material style overrides keyed by object id, then slot; each
+    /// entry stores only the fields that object overrides.
+    pub object_styles: BTreeMap<u32, BTreeMap<u16, ObjectStyleOverride>>,
     /// Optional exposure/tone-mapping display settings.
     pub display: Option<DisplayStyle>,
     /// Shared named surface definitions referenced by materials.
@@ -1161,7 +1366,12 @@ impl Styling {
     /// The style of one slot, falling back to the neutral classic ramp.
     #[must_use]
     pub fn style_for(&self, slot: u16) -> MaterialStyle {
-        let mut style = self.materials.get(&slot).cloned().unwrap_or_default();
+        let style = self.materials.get(&slot).cloned().unwrap_or_default();
+        self.with_surface(style)
+    }
+
+    /// Applies the shared surface named by the style, if any.
+    fn with_surface(&self, mut style: MaterialStyle) -> MaterialStyle {
         if let Some(name) = style.surface.as_ref() {
             if let Some(surface) = self.surfaces.get(name) {
                 style.physical_specular = surface.physical_specular;
@@ -1170,6 +1380,32 @@ impl Styling {
             }
         }
         style
+    }
+
+    /// Resolves the single effective material of one object/slot pair.
+    ///
+    /// The slot's base material (with its shared surface answer) is computed
+    /// first, then the object's sparse override layers only the fields it set.
+    /// Every consumer — CPU raster, GPU batches, change reports — reads the
+    /// effective material through here or through [`Self::effective_material`].
+    #[must_use]
+    pub fn effective_style_for(&self, object: u32, slot: u16) -> MaterialStyle {
+        let base = self.style_for(slot);
+        let Some(override_) = self.object_override(object, slot) else {
+            return base;
+        };
+        let merged = override_.patch.apply(Some(&base)).map(|style| self.with_surface(style)).unwrap_or(base);
+        merged
+    }
+
+    /// Effective material of one object/slot, or `None` when neither the slot
+    /// nor the object carries any styling (the neutral classic response).
+    #[must_use]
+    pub fn effective_material(&self, object: u32, slot: u16) -> Option<MaterialStyle> {
+        if self.object_override(object, slot).is_none() && !self.materials.contains_key(&slot) {
+            return None;
+        }
+        Some(self.effective_style_for(object, slot))
     }
 
     /// The shared surface one definition renders through.
@@ -1296,15 +1532,39 @@ impl Styling {
         Ok(removed)
     }
 
-    /// Per-object material override, if one was contributed.
+    /// The sparse object/slot override record, if one was contributed.
     #[must_use]
-    pub fn object_style(&self, object: u32, slot: u16) -> Option<&MaterialStyle> {
+    pub fn object_override(&self, object: u32, slot: u16) -> Option<&ObjectStyleOverride> {
         self.object_styles.get(&object).and_then(|slots| slots.get(&slot))
     }
 
-    /// Replace one object/slot material override.
-    pub fn set_object_style(&mut self, object: u32, slot: u16, style: MaterialStyle) {
-        self.object_styles.entry(object).or_default().insert(slot, style);
+    /// Effective material of one object/slot when that object carries an
+    /// override (the slot base with the override layered on top).
+    #[must_use]
+    pub fn object_style(&self, object: u32, slot: u16) -> Option<MaterialStyle> {
+        self.object_override(object, slot)?;
+        Some(self.effective_style_for(object, slot))
+    }
+
+    /// Stores one sparse object/slot override; an empty patch removes the entry.
+    pub fn set_object_override(&mut self, object: u32, slot: u16, override_: ObjectStyleOverride) {
+        if override_.patch.is_empty() {
+            self.clear_object_override(object, slot);
+            return;
+        }
+        self.object_styles.entry(object).or_default().insert(slot, override_);
+    }
+
+    /// Removes one object/slot override so the object inherits the slot again.
+    pub fn clear_object_override(&mut self, object: u32, slot: u16) -> bool {
+        let Some(slots) = self.object_styles.get_mut(&object) else {
+            return false;
+        };
+        let removed = slots.remove(&slot).is_some();
+        if slots.is_empty() {
+            self.object_styles.remove(&object);
+        }
+        removed
     }
 
     /// The global outline, falling back to the default.
@@ -1347,24 +1607,26 @@ impl Styling {
         Ok(style)
     }
 
-    /// Applies a material style patch to one instance/tuple slot and returns the resolved style.
+    /// Records a sparse material style patch on one instance/slot and returns
+    /// the resulting effective material.
+    ///
+    /// Only fields present in the patch become overrides; previously overridden
+    /// fields stay, untouched fields keep inheriting from the slot base.
     ///
     /// # Errors
     /// The patch is invalid, the style is invalid, or a narrow peak lacks its mask binding.
     pub fn apply_object_style(&mut self, object: u32, slot: u16, patch: &MaterialStylePatch) -> Result<MaterialStyle, Error> {
-        let base = self
-            .object_style(object, slot)
-            .cloned()
-            .unwrap_or_else(|| self.materials.get(&slot).cloned().unwrap_or_default());
-        let style = patch.apply(Some(&base))?;
-        style.validate()?;
-        if style.narrow_weight > 0.0 && self.binding(slot, TextureUsageStyle::Mask).is_none() {
+        let mut merged = self.object_override(object, slot).map(|entry| entry.patch.clone()).unwrap_or_default();
+        merged.overlay_newer(patch);
+        let base = self.style_for(slot);
+        let resolved = self.with_surface(merged.apply(Some(&base))?);
+        if resolved.narrow_weight > 0.0 && self.binding(slot, TextureUsageStyle::Mask).is_none() {
             return Err(Error::invalid_input(format!(
                 "styling: object {object} slot {slot} narrowWeight needs a mask texture binding (usage mask)"
             )));
         }
-        self.set_object_style(object, slot, style.clone());
-        Ok(style)
+        self.set_object_override(object, slot, ObjectStyleOverride { patch: merged });
+        Ok(resolved)
     }
 
     /// Assigns or clears a texture binding and its sampler settings.
@@ -1499,7 +1761,7 @@ impl Styling {
             for (object, slots) in &self.object_styles {
                 let mut entry = Map::new();
                 for (slot, style) in slots {
-                    entry.insert(slot.to_string(), material_style_to_json(style));
+                    entry.insert(slot.to_string(), material_style_patch_to_json(&style.patch));
                 }
                 objects.insert(object.to_string(), Value::Object(entry));
             }
@@ -1645,15 +1907,27 @@ impl Styling {
                 styling.normals.insert(definition, definition_normals_from_json(entry)?);
             }
         }
+        let mut legacy_object_styles: Vec<(u32, u16, MaterialStyle)> = Vec::new();
         if let Some(objects) = object.get("objectMaterials") {
             for (object, entry) in expect_object(objects, "styling.objectMaterials")? {
                 let object = parse_definition(object)?;
                 let mut slots = BTreeMap::new();
-                for (slot, style) in expect_object(entry, "styling.objectMaterials.object")? {
+                for (slot, value) in expect_object(entry, "styling.objectMaterials.object")? {
                     let slot = parse_slot(slot)?;
-                    let style = material_style_from_json(style)?;
-                    style.validate()?;
-                    slots.insert(slot, style);
+                    if is_legacy_frozen_object_style(value) {
+                        // Legacy documents froze all fields of an object override.
+                        // Keep the value and later reduce it to only the fields
+                        // that actually differ from the slot's base response.
+                        let style = material_style_from_json(value)?;
+                        style.validate()?;
+                        legacy_object_styles.push((object, slot, style));
+                        continue;
+                    }
+                    let patch = material_style_patch_from_json(value)?;
+                    if patch.is_empty() {
+                        continue;
+                    }
+                    slots.insert(slot, ObjectStyleOverride { patch });
                 }
                 if !slots.is_empty() {
                     styling.object_styles.insert(object, slots);
@@ -1847,6 +2121,20 @@ impl Styling {
                 );
             }
         }
+        for (object, slot, full) in legacy_object_styles {
+            let base = styling.style_for(slot);
+            let patch = MaterialStylePatch::diff_from(&full, &base);
+            if patch.is_empty() {
+                continue;
+            }
+            let resolved = styling.with_surface(patch.apply(Some(&base))?);
+            if resolved.narrow_weight > 0.0 && styling.binding(slot, TextureUsageStyle::Mask).is_none() {
+                return Err(Error::invalid_input(format!(
+                    "styling: object {object} slot {slot} narrowWeight needs a mask texture binding (usage mask)"
+                )));
+            }
+            styling.set_object_override(object, slot, ObjectStyleOverride { patch });
+        }
         Ok(styling)
     }
 }
@@ -1876,6 +2164,13 @@ fn optional_number(object: &Map<String, Value>, key: &str, default: f32, what: &
     match object.get(key) {
         Some(value) if !value.is_null() => number(value, what),
         _ => Ok(default),
+    }
+}
+
+fn optional_number_opt(object: &Map<String, Value>, key: &str, what: &str) -> Result<Option<f32>, Error> {
+    match object.get(key) {
+        Some(value) if !value.is_null() => number(value, what).map(Some),
+        _ => Ok(None),
     }
 }
 
@@ -2045,6 +2340,174 @@ fn material_style_from_json(value: &Value) -> Result<MaterialStyle, Error> {
         },
     };
     Ok(style)
+}
+
+/// Whether a stored object material record is one of the legacy frozen
+/// overrides that wrote every material field, rather than a sparse patch.
+fn is_legacy_frozen_object_style(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() >= 12 && object.contains_key("class") && object.contains_key("bands") && object.contains_key("bandGains")
+    })
+}
+
+/// Serialises a sparse material patch: only set fields are written.
+fn material_style_patch_to_json(patch: &MaterialStylePatch) -> Value {
+    let mut object = Map::new();
+    if let Some(value) = patch.class {
+        object.insert("class".into(), Value::String(value.name().to_owned()));
+    }
+    if let Some(value) = &patch.bands {
+        object.insert("bands".into(), float_vec(value));
+    }
+    if let Some(value) = &patch.band_gains {
+        object.insert("bandGains".into(), float_vec(value));
+    }
+    if let Some(value) = patch.shadow_tint {
+        object.insert("shadowTint".into(), float_array(value));
+    }
+    if let Some(value) = patch.rim_color {
+        object.insert("rimColor".into(), float_array(value));
+    }
+    if let Some(value) = patch.rim_strength {
+        object.insert("rimStrength".into(), json!(value));
+    }
+    if let Some(value) = patch.rim_power {
+        object.insert("rimPower".into(), json!(value));
+    }
+    if let Some(value) = patch.specular_color {
+        object.insert("specularColor".into(), float_array(value));
+    }
+    if let Some(value) = patch.specular_strength {
+        object.insert("specularStrength".into(), json!(value));
+    }
+    if let Some(value) = patch.specular_power {
+        object.insert("specularPower".into(), json!(value));
+    }
+    if let Some(value) = patch.emission {
+        object.insert("emission".into(), float_array(value));
+    }
+    if let Some(value) = patch.emission_strength {
+        object.insert("emissionStrength".into(), json!(value));
+    }
+    if let Some(value) = patch.backlight {
+        object.insert("backlight".into(), json!(value));
+    }
+    if let Some(value) = patch.backlight_color {
+        object.insert("backlightColor".into(), float_array(value));
+    }
+    if let Some(value) = patch.transparency_cutoff {
+        object.insert("transparencyCutoff".into(), json!(value));
+    }
+    if let Some(value) = patch.mask_floor {
+        object.insert("maskFloor".into(), json!(value));
+    }
+    if let Some(value) = patch.double_sided {
+        object.insert("doubleSided".into(), Value::Bool(value));
+    }
+    if let Some(value) = patch.face_shadow {
+        object.insert("faceShadow".into(), json!(value));
+    }
+    if let Some(value) = patch.face_softness {
+        object.insert("faceSoftness".into(), json!(value));
+    }
+    if let Some(value) = patch.face_protect {
+        object.insert("faceProtect".into(), json!(value));
+    }
+    if let Some(value) = patch.bang_strength {
+        object.insert("bangStrength".into(), json!(value));
+    }
+    if let Some(value) = patch.hair_aniso {
+        object.insert("hairAniso".into(), json!(value));
+    }
+    if let Some(value) = patch.hair_secondary {
+        object.insert("hairSecondary".into(), json!(value));
+    }
+    if let Some(value) = patch.hair_offset {
+        object.insert("hairOffset".into(), json!(value));
+    }
+    if let Some(value) = patch.hair_root {
+        object.insert("hairRoot".into(), json!(value));
+    }
+    if let Some(value) = patch.hair_tip {
+        object.insert("hairTip".into(), json!(value));
+    }
+    if let Some(value) = patch.hair_transmission {
+        object.insert("hairTransmission".into(), json!(value));
+    }
+    if let Some(value) = patch.eye_secondary {
+        object.insert("eyeSecondary".into(), Value::Bool(value));
+    }
+    if let Some(value) = patch.physical_specular {
+        object.insert("physicalSpecular".into(), Value::Bool(value));
+    }
+    if let Some(value) = patch.narrow_roughness {
+        object.insert("narrowRoughness".into(), json!(value));
+    }
+    if let Some(value) = patch.narrow_weight {
+        object.insert("narrowWeight".into(), json!(value));
+    }
+    if let Some(value) = patch.wetness {
+        object.insert("wetness".into(), json!(value));
+    }
+    if let Some(value) = &patch.surface {
+        object.insert("surface".into(), Value::String(value.clone()));
+    }
+    Value::Object(object)
+}
+
+/// Parses a sparse object material patch; absent fields stay inheriting.
+fn material_style_patch_from_json(value: &Value) -> Result<MaterialStylePatch, Error> {
+    let object = expect_object(value, "styling.objectMaterials.slot")?;
+    let optional_bool = |key: &str| -> Result<Option<bool>, Error> {
+        match object.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(value)) => Ok(Some(*value)),
+            Some(_) => Err(Error::invalid_input(format!("styling: {key} must be a boolean"))),
+        }
+    };
+    Ok(MaterialStylePatch {
+        class: match object.get("class") {
+            Some(Value::String(name)) => Some(ShadingClass::parse(name)?),
+            Some(Value::Null) | None => None,
+            Some(_) => return Err(Error::invalid_input("styling: shading class must be a string")),
+        },
+        bands: optional_floats(object, "bands", "bands")?,
+        band_gains: optional_floats(object, "bandGains", "bandGains")?,
+        shadow_tint: optional_numbers::<3>(object, "shadowTint", "shadowTint")?,
+        rim_color: optional_numbers::<3>(object, "rimColor", "rimColor")?,
+        rim_strength: optional_number_opt(object, "rimStrength", "rimStrength")?,
+        rim_power: optional_number_opt(object, "rimPower", "rimPower")?,
+        specular_color: optional_numbers::<3>(object, "specularColor", "specularColor")?,
+        specular_strength: optional_number_opt(object, "specularStrength", "specularStrength")?,
+        specular_power: optional_number_opt(object, "specularPower", "specularPower")?,
+        emission: optional_numbers::<3>(object, "emission", "emission")?,
+        emission_strength: optional_number_opt(object, "emissionStrength", "emissionStrength")?,
+        backlight: optional_number_opt(object, "backlight", "backlight")?,
+        backlight_color: optional_numbers::<3>(object, "backlightColor", "backlightColor")?,
+        transparency_cutoff: optional_number_opt(object, "transparencyCutoff", "transparencyCutoff")?,
+        mask_floor: optional_number_opt(object, "maskFloor", "maskFloor")?,
+        double_sided: optional_bool("doubleSided")?,
+        face_shadow: optional_number_opt(object, "faceShadow", "faceShadow")?,
+        face_softness: optional_number_opt(object, "faceSoftness", "faceSoftness")?,
+        face_protect: optional_number_opt(object, "faceProtect", "faceProtect")?,
+        bang_strength: optional_number_opt(object, "bangStrength", "bangStrength")?,
+        hair_aniso: optional_number_opt(object, "hairAniso", "hairAniso")?,
+        hair_secondary: optional_number_opt(object, "hairSecondary", "hairSecondary")?,
+        hair_offset: optional_number_opt(object, "hairOffset", "hairOffset")?,
+        hair_root: optional_number_opt(object, "hairRoot", "hairRoot")?,
+        hair_tip: optional_number_opt(object, "hairTip", "hairTip")?,
+        hair_transmission: optional_number_opt(object, "hairTransmission", "hairTransmission")?,
+        eye_secondary: optional_bool("eyeSecondary")?,
+        physical_specular: optional_bool("physicalSpecular")?,
+        narrow_roughness: optional_number_opt(object, "narrowRoughness", "narrowRoughness")?,
+        narrow_weight: optional_number_opt(object, "narrowWeight", "narrowWeight")?,
+        wetness: optional_number_opt(object, "wetness", "wetness")?,
+        surface: match object.get("surface") {
+            Some(Value::String(name)) => Some(name.clone()),
+            Some(Value::Null) | None => None,
+            Some(_) => return Err(Error::invalid_input("styling: surface must be a string")),
+        },
+    })
 }
 
 fn texture_binding_to_json(binding: &TextureBinding) -> Value {

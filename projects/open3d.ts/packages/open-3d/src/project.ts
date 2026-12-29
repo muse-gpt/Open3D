@@ -1,20 +1,55 @@
 /**
  * One editing session over a modelling document.
  *
- * A project owns the revision counter. Every accepted batch and every undo or
- * redo produces a new revision, and a caller that hands back a base the project
- * has moved past is refused as `stale_revision`. Undo swaps the body back but
- * claims a newer revision, so an old base stays refused instead of silently
- * matching restored content.
- *
- * History is session state and is never saved: `save()` writes the document
- * only, so a re-opened project starts with an empty undo branch.
+ * The authoritative document, history, live transactions, credentials and
+ * snapshots live in the resident Rust `ProjectSession` reached through N-API.
+ * This class is the TypeScript author facade: it forwards edits and produces
+ * read-only `ModelDocument` views from the session's canonical text, so a
+ * closed session, a rolled-back candidate or a stale credential is refused by
+ * the same owner that holds the document.
  */
-import { ModelDocument } from './document.js';
-import type { ChangeSet, CheckReport, CheckRequest, Command, CommandResults, EditOptions, EvaluateRequest, Evaluation, RenderImage, RenderOptions } from './document.js';
+import { ModelDocument, RenderImage } from './document.js';
+import type { ChangeSet, CheckReport, CheckRequest, Command, CommandResults, EditOptions, EvaluateRequest, Evaluation, RenderOptions } from './document.js';
 import { attachModel, detachModel, modelInspect, modelInstances, modelPlace, reconfigureModel, replaceModel, resetModelRegistry } from './model.js';
 import type { ModelAttachOptions, ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions, ModelReconfigureOptions, ModelReplaceOptions, ParamValues } from './model.js';
 import { native } from './native.js';
+import type { NativeSessionAnswer, NativeSessionCounters, NativeSessionCredential, NativeSessionSnapshot } from './native.js';
+
+/** Nine actual work counters for the resident layered evaluation caches. */
+export type SessionCounters = NativeSessionCounters;
+
+/**
+ * Identity of one project state.
+ *
+ * A plan, preview or draft remembers the credential it was made under. It
+ * names the project instance, the session generation, the monotonic state
+ * serial, the document revision and the live candidate (if any). The serial
+ * only ever increases, so a revision number that reappears after a rollback
+ * can never make an expired plan valid again.
+ */
+export interface ProjectCredential {
+    /** Identity of the project instance that issued this credential. */
+    readonly project: string;
+    /** Session generation; closing the project moves it. */
+    readonly generation: number;
+    /** Monotonic state serial; never decreases and never repeats. */
+    readonly serial: number;
+    /** Document revision this state carries. */
+    readonly revision: number;
+    /** Live transaction candidate that produced the state, or null for a committed state. */
+    readonly candidate: string | null;
+}
+
+/** Whether two credentials name exactly the same project state. */
+export function sameCredential(left: ProjectCredential, right: ProjectCredential): boolean {
+    return (
+        left.project === right.project &&
+        left.generation === right.generation &&
+        left.serial === right.serial &&
+        left.revision === right.revision &&
+        left.candidate === right.candidate
+    );
+}
 
 /** The outcome of one accepted batch, or of one undo or redo step. */
 export interface ProjectCommit<C extends readonly Command[] = readonly Command[]> {
@@ -25,6 +60,8 @@ export interface ProjectCommit<C extends readonly Command[] = readonly Command[]
     readonly revision: number;
     /** The full invalidation set relative to the previous revision. */
     readonly changed: ChangeSet;
+    /** Opaque identity of the state this step produced. */
+    readonly credential: ProjectCredential;
 }
 
 /** One project state pinned at one revision. */
@@ -32,60 +69,98 @@ export interface Snapshot {
     readonly revision: number;
     /** Canonical document text at that revision. */
     readonly text: string;
-    /** A document instance for this pinned state. */
+    /** A document instance for this pinned state; refused after dispose, close or a rolled-back candidate. */
     read(): ModelDocument;
     /** Releases the snapshot; later reads are refused. */
     dispose(): void;
 }
 
-export class Project {
-    private readonly history: ModelDocument[];
-    private cursor: number;
-    private document: ModelDocument;
-    private closed = false;
-    private liveTransaction: { cursor: number; document: ModelDocument; history: ModelDocument[] } | null = null;
+function viewCredential(credential: NativeSessionCredential): ProjectCredential {
+    return Object.freeze({
+        project: credential.project,
+        generation: credential.generation,
+        serial: credential.serial,
+        revision: credential.revision,
+        candidate: credential.candidate,
+    });
+}
 
-    private constructor(document: ModelDocument) {
-        this.document = document;
-        this.history = [document];
-        this.cursor = 0;
+function nativeCredential(credential: ProjectCredential): NativeSessionCredential {
+    return {
+        project: credential.project,
+        generation: credential.generation,
+        serial: credential.serial,
+        revision: credential.revision,
+        candidate: credential.candidate,
+    };
+}
+
+export class Project {
+    /** Identity of this project instance; reopening a saved project yields a new identity. */
+    readonly identity: string;
+    private readonly handle: InstanceType<typeof native.ProjectSession>;
+
+    private constructor(documentText: string | null) {
+        this.handle = new native.ProjectSession(documentText ?? undefined);
+        this.identity = this.handle.credential().project;
     }
 
     /** A new project: one neutral material, no geometry, no history. */
     static create(): Project {
-        return new Project(ModelDocument.create());
+        return new Project(null);
     }
 
     /** Re-opens a saved document; the undo branch starts empty. */
     static open(text: string): Project {
-        return new Project(ModelDocument.open(text));
+        return new Project(text);
     }
 
-    /** Current revision, which every call may name as its base. */
+    /** Current revision of the state the author sees; a bare base may name it unless a rollback made it ambiguous. */
     get revision(): number {
-        this.ensureOpen();
-        return this.document.revision;
+        return this.handle.revision();
+    }
+
+    /** Opaque identity of the state the author sees (the live candidate while one is open). */
+    get credential(): ProjectCredential {
+        return viewCredential(this.handle.credential());
     }
 
     get canUndo(): boolean {
-        this.ensureOpen();
-        return this.cursor > 0;
+        return this.handle.canUndo();
     }
 
     get canRedo(): boolean {
-        this.ensureOpen();
-        return this.cursor + 1 < this.history.length;
+        return this.handle.canRedo();
     }
 
-    /** The document at the current revision. */
+    /** The committed document: formal saves, exports and observations read this, never a draft. */
+    committed(): ModelDocument {
+        return ModelDocument.open(this.handle.committedText());
+    }
+
+    /** The document at the current view (the live candidate while a transaction is open). */
     current(): ModelDocument {
-        this.ensureOpen();
-        return this.document;
+        return ModelDocument.open(this.handle.currentText());
     }
 
-    /** Renders the current revision; the project stays editable afterwards. */
+    /** Actual work counters of the resident layered caches. */
+    get counters(): SessionCounters {
+        return this.handle.counters();
+    }
+
+    /**
+     * Renders the current revision; CPU observations use the resident layered
+     * cache (prepared subject + visibility frame) and GPU observations stay on
+     * the hardware batch entry point. The project stays editable afterwards.
+     */
     render(options: RenderOptions): RenderImage {
-        return this.current().render(options);
+        if (options.observation?.backend === 'gpu') return this.current().render(options);
+        return RenderImage.from(this.handle.render(options) as Parameters<typeof RenderImage.from>[0]);
+    }
+
+    /** Picks one pixel from the resident visibility frame. */
+    pick(request: unknown): unknown {
+        return this.handle.pick(request);
     }
 
     /** Evaluates the current revision at one instant; the project stays editable. */
@@ -192,25 +267,27 @@ export class Project {
     }
 
     /**
-     * Applies a batch as one transaction.
+     * Applies a batch as one transaction owned by the resident Rust session.
      *
      * The base defaults to the current revision, so an edit always states what
      * it was written against. A refused batch leaves the project, its revision
      * and its history untouched, and an accepted batch clears the redo branch.
      */
     edit<const C extends readonly Command[]>(commands: C, options: EditOptions = {}): ProjectCommit<C> {
-        this.ensureOpen();
         if (options.signal?.aborted) {
             throw new Error('cancelled: the edit was aborted before it started');
         }
-        const base = options.base ?? this.document.revision;
-        this.ensureBase(base);
-        const commit = this.document.edit(commands, { base });
-        this.document = commit.document;
-        this.history.length = this.cursor + 1;
-        this.history.push(commit.document);
-        this.cursor = this.history.length - 1;
-        return { document: commit.document, results: commit.results, revision: commit.document.revision, changed: commit.changed };
+        let answer: NativeSessionAnswer;
+        if (options.base === undefined) {
+            answer = this.handle.apply(commands);
+        } else if (typeof options.base === 'number') {
+            answer = this.handle.apply(commands, options.base);
+        } else if (options.base !== null && typeof options.base === 'object') {
+            answer = this.handle.applyCredential(commands, nativeCredential(options.base));
+        } else {
+            throw new Error('invalid_input: `base` must be a revision number or a project credential');
+        }
+        return this.commitFrom<C>(answer);
     }
 
     /**
@@ -218,65 +295,54 @@ export class Project {
      *
      * Every accepted batch inside the callback collapses into a single history
      * entry at the final document, so one undo restores the state before the
-     * group. A throw restores the document, revision and history untouched.
+     * group. A throw rolls the candidate back and advances the serial so a base
+     * or preview from the discarded attempt stays refused.
      */
     transaction<T>(run: () => T): T {
-        this.ensureOpen();
-        const startCursor = this.cursor;
-        const startDocument = this.document;
-        const startHistory = [...this.history];
+        if (this.handle.hasCandidate()) {
+            const checkpoint = this.handle.snapshotCandidate();
+            try {
+                return run();
+            } catch (error) {
+                this.handle.restoreCandidate(checkpoint.id);
+                resetModelRegistry(this);
+                throw error;
+            } finally {
+                this.handle.disposeSnapshot(checkpoint.id);
+            }
+        }
+        this.handle.beginTransaction();
         try {
             const result = run();
-            if (this.document === startDocument) return result;
-            const finalDocument = this.document;
-            this.history.length = startCursor + 1;
-            this.history.push(finalDocument);
-            this.cursor = this.history.length - 1;
+            this.handle.commitTransaction();
             return result;
-        }
-        catch (error) {
-            this.history.length = 0;
-            this.history.push(...startHistory);
-            this.cursor = startCursor;
-            this.document = startDocument;
+        } catch (error) {
+            this.handle.rollbackTransaction();
             resetModelRegistry(this);
             throw error;
         }
     }
 
     /**
-     * Opens a live transaction that stays across several calls and collapses
-     * into one undo entry when {@link commitTransaction} runs.
+     * Opens an isolated candidate that stays across several calls.
+     *
+     * Committed state, save bytes, snapshots and formal exports never see the
+     * draft: only {@link current} and {@link revision} view it, and
+     * {@link commitTransaction} publishes it as one undo step. Rolling back
+     * discards the candidate and invalidates every handle bound to it.
      */
     beginTransaction(): void {
-        this.ensureOpen();
-        if (this.liveTransaction) throw new Error('invalid_input: a live transaction is already open');
-        this.liveTransaction = { cursor: this.cursor, document: this.document, history: [...this.history] };
+        this.handle.beginTransaction();
     }
 
-    /** Collapses every edit since {@link beginTransaction} into one undo step. */
+    /** Publishes the live candidate as one undo step; committed state never changed before this. */
     commitTransaction(): void {
-        this.ensureOpen();
-        const start = this.liveTransaction;
-        if (!start) throw new Error('invalid_input: there is no open live transaction');
-        this.liveTransaction = null;
-        if (this.document === start.document) return;
-        const finalDocument = this.document;
-        this.history.length = start.cursor + 1;
-        this.history.push(finalDocument);
-        this.cursor = this.history.length - 1;
+        this.handle.commitTransaction();
     }
 
-    /** Restores the state before {@link beginTransaction} and drops its edits. */
+    /** Discards the live candidate; committed state was never touched and the candidate handles die. */
     rollbackTransaction(): void {
-        this.ensureOpen();
-        const start = this.liveTransaction;
-        if (!start) return;
-        this.liveTransaction = null;
-        this.history.length = 0;
-        this.history.push(...start.history);
-        this.cursor = start.cursor;
-        this.document = start.document;
+        this.handle.rollbackTransaction();
         resetModelRegistry(this);
     }
 
@@ -287,81 +353,80 @@ export class Project {
      * restored one, computed the same way as a forward edit, so a host can
      * refresh only what the undo moved.
      */
-    undo(base?: number): ProjectCommit {
-        this.ensureOpen();
-        this.ensureBase(base);
-        if (this.cursor === 0) {
-            throw new Error('invalid_input: there is no batch to undo');
-        }
-        this.cursor -= 1;
-        return this.restore(this.cursor);
+    undo(base?: number | ProjectCredential): ProjectCommit {
+        const answer = base === undefined
+            ? this.handle.undo()
+            : typeof base === 'number'
+                ? this.handle.undo(base)
+                : base !== null && typeof base === 'object'
+                    ? this.handle.undoCredential(nativeCredential(base))
+                    : (() => { throw new Error('invalid_input: `base` must be a revision number or a project credential'); })();
+        resetModelRegistry(this);
+        return this.commitFrom(answer);
     }
 
     /** Steps forward one undone batch and claims a newer revision. */
-    redo(base?: number): ProjectCommit {
-        this.ensureOpen();
-        this.ensureBase(base);
-        if (this.cursor + 1 >= this.history.length) {
-            throw new Error('invalid_input: there is no undone batch to redo');
-        }
-        this.cursor += 1;
-        return this.restore(this.cursor);
+    redo(base?: number | ProjectCredential): ProjectCommit {
+        const answer = base === undefined
+            ? this.handle.redo()
+            : typeof base === 'number'
+                ? this.handle.redo(base)
+                : base !== null && typeof base === 'object'
+                    ? this.handle.redoCredential(nativeCredential(base))
+                    : (() => { throw new Error('invalid_input: `base` must be a revision number or a project credential'); })();
+        resetModelRegistry(this);
+        return this.commitFrom(answer);
     }
 
-    /** Pins the current revision; the project may keep editing afterwards. */
+    /**
+     * Pins the committed revision.
+     *
+     * The snapshot belongs to the resident session: closing the project refuses
+     * later reads, and a live transaction never leaks its draft into it.
+     */
     snapshot(): Snapshot {
-        this.ensureOpen();
-        const text = this.document.text;
-        const revision = this.document.revision;
-        let disposed = false;
+        return this.pin(this.handle.snapshot());
+    }
+
+    /** Pins the open live transaction candidate; rolling it back refuses later reads. */
+    snapshotCandidate(): Snapshot {
+        return this.pin(this.handle.snapshotCandidate());
+    }
+
+    /** UTF-8 bytes of the committed document; history and live drafts are never saved. */
+    save(): Uint8Array {
+        return new TextEncoder().encode(this.handle.save());
+    }
+
+    /** Refuses every later call; undo history, live candidates and outstanding reads are dropped. */
+    close(): void {
+        this.handle.close();
+    }
+
+    private commitFrom<C extends readonly Command[] = readonly Command[]>(answer: NativeSessionAnswer): ProjectCommit<C> {
         return {
-            revision,
-            text,
-            read: () => {
-                if (disposed) {
-                    throw new Error('closed: the snapshot was disposed');
-                }
-                return ModelDocument.open(text);
-            },
-            dispose: () => {
-                disposed = true;
-            },
+            document: ModelDocument.open(answer.document),
+            results: answer.results as unknown as CommandResults<C>,
+            revision: answer.revision,
+            changed: answer.changed as ChangeSet,
+            credential: viewCredential(answer.credential),
         };
     }
 
-    /** UTF-8 bytes of the document at the current revision; history is not saved. */
-    save(): Uint8Array {
-        this.ensureOpen();
-        return new TextEncoder().encode(this.document.text);
-    }
-
-    /** Refuses every later call; undo history is dropped. */
-    close(): void {
-        this.closed = true;
-        this.liveTransaction = null;
-        this.history.length = 0;
-    }
-
-    private restore(index: number): ProjectCommit {
-        const target = this.history[index];
-        const revision = this.document.revision + 1;
-        const text = native.docStamp(target.text, { revision });
-        const previous = this.document;
-        const restored = ModelDocument.open(text);
-        this.document = restored;
-        resetModelRegistry(this);
-        return { document: restored, results: [], revision: restored.revision, changed: restored.changesSince(previous) };
-    }
-
-    private ensureBase(base: number | undefined): void {
-        if (base !== undefined && base !== this.document.revision) {
-            throw new Error(`stale_revision: the project is at revision ${this.document.revision}, the call was based on ${base}`);
-        }
-    }
-
-    private ensureOpen(): void {
-        if (this.closed) {
-            throw new Error('closed: the project was closed');
-        }
+    private pin(dto: NativeSessionSnapshot): Snapshot {
+        let disposed = false;
+        return {
+            revision: dto.revision,
+            text: dto.text,
+            read: () => {
+                if (disposed) throw new Error('closed: the snapshot was disposed');
+                return ModelDocument.open(this.handle.snapshotText(dto.id));
+            },
+            dispose: () => {
+                if (disposed) return;
+                disposed = true;
+                this.handle.disposeSnapshot(dto.id);
+            },
+        };
     }
 }

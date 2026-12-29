@@ -53,6 +53,94 @@ const reopened = Project.open(project.current().text);
 assert.equal(reopened.revision, revision, 'a saved document reopens at its revision');
 reopened.close();
 
+// Default published addon must really render on hardware D3D12 and report
+// object-level material overrides in the pixels, not only in the document.
+assert.equal(build.gpuD3d12, true, 'the published addon carries the hardware D3D12 channel');
+const gpuProject = Project.create();
+gpuProject.edit([
+    { kind: 'add-boxy', name: 'tile', size: [100, 100, 100] },
+    { kind: 'place', name: 'left', definition: 0, transform: { translation: [-150, 0, 0] } },
+    { kind: 'place', name: 'right', definition: 0, transform: { translation: [150, 0, 0] } },
+]);
+const gpuCamera = { eye: [0, 0, 5000], target: [0, 0, 0], projection: { kind: 'orthographic', verticalSize: 400 } };
+const hardwareHdr = (project) => project.render({
+    camera: gpuCamera,
+    width: 96,
+    height: 96,
+    observation: { backend: 'gpu', look: { version: 2, kind: 'korean' }, diagnostic: 'linear-hdr' },
+});
+const baseline = hardwareHdr(gpuProject);
+assert.ok(baseline.gpu && typeof baseline.gpu.adapter === 'string' && baseline.gpu.adapter.length > 0, 'the observation ran on hardware D3D12');
+assert.ok(baseline.gpu.readbackBytes > 0, 'the GPU frame was read back');
+assert.ok(baseline.linearRgba16f && baseline.linearRgba16f.length === 96 * 96 * 8, 'linear-hdr readback is one float16 RGBA quad per pixel');
+const repeat = hardwareHdr(gpuProject);
+assert.equal(Buffer.compare(Buffer.from(baseline.linearRgba16f), Buffer.from(repeat.linearRgba16f)), 0, 'a repeated GPU request reads back identical pixels');
+const halfDifference = (left, right) => {
+    const counts = [0, 0];
+    for (let pixel = 0; pixel < 96 * 96; pixel += 1) {
+        const at = pixel * 8;
+        if (left.readUInt32LE(at) !== right.readUInt32LE(at) || left.readUInt32LE(at + 4) !== right.readUInt32LE(at + 4)) {
+            counts[Math.floor((pixel % 96) / 48)] += 1;
+        }
+    }
+    return counts;
+};
+gpuProject.edit([{ kind: 'set-object-material-style', object: 1, slot: 0, style: { class: 'metal', rimStrength: 0.9 } }]);
+const objectStyled = hardwareHdr(gpuProject);
+assert.ok(objectStyled.gpu, 'the styled observation ran on hardware D3D12');
+const [objectLeft, objectRight] = halfDifference(Buffer.from(baseline.linearRgba16f), Buffer.from(objectStyled.linearRgba16f));
+assert.equal(objectLeft, 0, 'the untouched placement keeps its pixels under an object override');
+assert.ok(objectRight > 0, 'the object-level override changes the pixels of that placement');
+gpuProject.edit([{ kind: 'set-material-style', slot: 0, style: { class: 'hair' } }]);
+const slotStyled = hardwareHdr(gpuProject);
+assert.ok(slotStyled.gpu, 'the slot observation ran on hardware D3D12');
+const [slotLeft, slotRight] = halfDifference(Buffer.from(objectStyled.linearRgba16f), Buffer.from(slotStyled.linearRgba16f));
+assert.ok(slotLeft > 0, 'a shared slot edit reaches the placement without an override');
+assert.equal(slotRight, 0, 'an object class override keeps winning over the shared slot class');
+gpuProject.close();
+
+// One single-slot placement: an object override and the equivalent slot edit
+// must produce byte-identical GPU frames at the same camera and parameters.
+const singleHdr = (project) => project.render({
+    camera: gpuCamera,
+    width: 96,
+    height: 96,
+    observation: { backend: 'gpu', look: { version: 2, kind: 'korean' }, diagnostic: 'linear-hdr' },
+});
+const singleBaseProject = Project.create();
+singleBaseProject.edit([
+    { kind: 'add-boxy', name: 'tile', size: [100, 100, 100] },
+    { kind: 'place', name: 'solo', definition: 0 },
+]);
+const singleBase = singleHdr(singleBaseProject);
+const singleObjectProject = Project.open(singleBaseProject.current().text);
+singleObjectProject.edit([{ kind: 'set-object-material-style', object: 0, slot: 0, style: { class: 'metal', rimStrength: 0.9 } }]);
+const singleObject = singleHdr(singleObjectProject);
+const singleSlotProject = Project.open(singleBaseProject.current().text);
+singleSlotProject.edit([{ kind: 'set-material-style', slot: 0, style: { class: 'metal', rimStrength: 0.9 } }]);
+const singleSlot = singleHdr(singleSlotProject);
+assert.notEqual(Buffer.compare(Buffer.from(singleBase.linearRgba16f), Buffer.from(singleObject.linearRgba16f)), 0, 'an equivalent object override changes the GPU frame');
+assert.equal(Buffer.compare(Buffer.from(singleObject.linearRgba16f), Buffer.from(singleSlot.linearRgba16f)), 0, 'object-level and slot-level equivalent edits produce identical GPU pixels on a single-slot placement');
+const toonProbe = singleObjectProject.render({
+    camera: gpuCamera,
+    width: 96,
+    height: 96,
+    observation: { backend: 'gpu', look: { version: 2, kind: 'toon' }, diagnostic: 'linear-hdr' },
+});
+const semiProbe = singleObjectProject.render({
+    camera: gpuCamera,
+    width: 96,
+    height: 96,
+    observation: { backend: 'gpu', look: { version: 2, kind: 'semiRealistic' }, diagnostic: 'linear-hdr' },
+});
+const koreanAgain = singleHdr(singleObjectProject);
+assert.equal(Buffer.compare(Buffer.from(singleObject.linearRgba16f), Buffer.from(koreanAgain.linearRgba16f)), 0, 'switching korean -> toon -> semiRealistic -> korean restores identical pixels');
+assert.notEqual(Buffer.compare(Buffer.from(singleObject.linearRgba16f), Buffer.from(toonProbe.linearRgba16f)), 0, 'toon and korean looks remain distinct');
+assert.notEqual(Buffer.compare(Buffer.from(toonProbe.linearRgba16f), Buffer.from(semiProbe.linearRgba16f)), 0, 'toon and semiRealistic looks remain distinct');
+singleBaseProject.close();
+singleObjectProject.close();
+singleSlotProject.close();
+
 const rigProject = Project.create();
 const base = rigProject.edit([
     { kind: 'add-boxy', name: 'arm', size: [100, 100, 100] },

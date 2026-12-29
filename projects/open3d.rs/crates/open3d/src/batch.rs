@@ -7,6 +7,7 @@
 
 use media_mesh::MeshDocument;
 use media_types::Error;
+use open3d_document::change::{ChangeReport, StylingChange};
 use open3d_document::style::Styling;
 use open3d_document::{decode_styled, encode_styled_full};
 
@@ -52,6 +53,10 @@ pub struct ApplyResult {
     pub revision: u32,
     /// Everything the batch changed relative to the input document.
     pub changes: media_mesh::ChangeSet,
+    /// Styling and identity scope of the same batch.
+    pub styling: StylingChange,
+    /// Whether neutral definition/use identities changed.
+    pub semantics: bool,
 }
 
 /// Runs a typed batch of commands and returns the new text, answers, revision and change set.
@@ -76,7 +81,11 @@ pub fn apply_commands(document: &str, commands: &[Command], base: Option<u32>) -
     let mut document = decoded.document;
     let mut styling = decoded.styling;
     let semantics = decoded.semantics;
-    let before = document.clone();
+    let before = StyledBefore {
+        document: document.clone(),
+        styling: styling.clone(),
+        semantics: semantics.clone(),
+    };
     document.begin_edit(base)?;
     let mut results = Vec::with_capacity(commands.len());
     for (index, command) in commands.iter().enumerate() {
@@ -86,8 +95,14 @@ pub fn apply_commands(document: &str, commands: &[Command], base: Option<u32>) -
     }
     open3d_modeling::model::validate_models(&document)?;
     document.validate()?;
-    let changes = document.changes_since(&before);
+    let report = ChangeReport::between(&before.document, &before.styling, &before.semantics, &document, &styling, &semantics);
     let revision = document.revision;
     let text = encode_styled_full(&document, &styling, &semantics)?;
-    Ok(ApplyResult { document: text, results, revision, changes })
+    Ok(ApplyResult { document: text, results, revision, changes: report.changes, styling: report.styling, semantics: report.semantics })
+}
+
+struct StyledBefore {
+    document: MeshDocument,
+    styling: Styling,
+    semantics: open3d_document::SceneSemantics,
 }

@@ -79,6 +79,8 @@ struct Layer {
     prims: Vec<UsdPrim>,
     meters_per_unit: f64,
     up_axis: String,
+    /// `subLayers` asset declarations in strength order (strongest first).
+    sub_layers: Vec<String>,
     warnings: ParseWarnings,
 }
 
@@ -741,7 +743,18 @@ impl Parser {
             Some(_) => return Err(Error::invalid_input("usda: upAxis must be a token")),
             None => "Y".to_string(),
         };
-        Ok(Layer { prims, meters_per_unit, up_axis, warnings: std::mem::take(&mut self.warnings) })
+        let sub_layers = match layer_meta.get("subLayers") {
+            Some(UsdVal::List(items)) | Some(UsdVal::Tuple(items)) => items
+                .iter()
+                .filter_map(|item| match item {
+                    UsdVal::Asset(uri) | UsdVal::Str(uri) => Some(uri.clone()),
+                    _ => None,
+                })
+                .collect(),
+            Some(UsdVal::Asset(uri)) => vec![uri.clone()],
+            _ => Vec::new(),
+        };
+        Ok(Layer { prims, meters_per_unit, up_axis, sub_layers, warnings: std::mem::take(&mut self.warnings) })
     }
 }
 
@@ -1781,13 +1794,8 @@ fn visit_prim(
     Ok(())
 }
 
-/// Imports one ASCII USDA scene into an editable document.
-pub(crate) fn import_usda_asset(
-    bytes: &[u8],
-    resources: &BTreeMap<String, Vec<u8>>,
-    strict: bool,
-    root: Option<&Path>,
-) -> Result<(MeshDocument, ImportReport), Error> {
+/// Parses one ASCII USDA layer text into its metadata, prims and sublayer declarations.
+fn parse_usda_layer(bytes: &[u8]) -> Result<Layer, Error> {
     if bytes.starts_with(b"PXR-USDC") {
         return Err(Error::invalid_input("usda: binary USDC files are not supported; export ASCII USDA"));
     }
@@ -1809,13 +1817,97 @@ pub(crate) fn import_usda_asset(
     };
     let tokens = lex(body)?;
     let mut parser = Parser::new(tokens);
-    let layer = parser.parse_layer()?;
+    parser.parse_layer()
+}
+
+/// Merges weaker-layer prims under stronger-layer prims by prim path.
+///
+/// A prim already defined by a stronger layer keeps its own type and authored
+/// properties; the weaker layer only contributes children the stronger layer
+/// does not define.
+fn merge_layer_prims(stronger: &mut Vec<UsdPrim>, weaker: Vec<UsdPrim>) {
+    for prim in weaker {
+        if let Some(existing) = stronger.iter_mut().find(|candidate| candidate.path == prim.path) {
+            merge_layer_prims(&mut existing.children, prim.children);
+        } else {
+            stronger.push(prim);
+        }
+    }
+}
+
+/// Resolves and composes `subLayers` declarations into `layer`.
+///
+/// A declared sub-layer that cannot be found or parsed is refused in strict
+/// mode and reported as a warning otherwise; it is never silently ignored.
+/// Layers whose unit or up axis differ from the root layer are not composed
+/// (strict: refused, otherwise warned), so no geometry is silently rescaled.
+fn compose_sub_layers(
+    layer: &mut Layer,
+    resources: &BTreeMap<String, Vec<u8>>,
+    strict: bool,
+    visited: &mut BTreeSet<String>,
+    report: &mut ImportReport,
+) -> Result<(), Error> {
+    let declared = std::mem::take(&mut layer.sub_layers);
+    // Weaker layers first so earlier (stronger) sub-layers and the local layer overlay them.
+    for uri in declared.into_iter().rev() {
+        let Some(bytes) = find_resource(&uri, resources) else {
+            if strict {
+                return Err(Error::invalid_input(format!(
+                    "usda: subLayer `{uri}` is declared but the file was not provided; sub-layer dependencies must be supplied"
+                )));
+            }
+            report.warnings.push(format!("usda: subLayer `{uri}` was declared but not provided and was not composed"));
+            continue;
+        };
+        if !visited.insert(uri.clone()) {
+            continue;
+        }
+        let mut child = match parse_usda_layer(bytes) {
+            Ok(child) => child,
+            Err(error) => {
+                if strict {
+                    return Err(Error::invalid_input(format!("usda: subLayer `{uri}` could not be composed: {error}")));
+                }
+                report.warnings.push(format!("usda: subLayer `{uri}` could not be composed: {error}"));
+                continue;
+            }
+        };
+        if (child.meters_per_unit - layer.meters_per_unit).abs() > f64::EPSILON
+            || !child.up_axis.eq_ignore_ascii_case(&layer.up_axis)
+        {
+            let message = format!(
+                "usda: subLayer `{uri}` uses metersPerUnit {} / upAxis {} while the root layer uses {} / {}; it was not composed",
+                child.meters_per_unit, child.up_axis, layer.meters_per_unit, layer.up_axis
+            );
+            if strict {
+                return Err(Error::invalid_input(message));
+            }
+            report.warnings.push(message);
+            continue;
+        }
+        compose_sub_layers(&mut child, resources, strict, visited, report)?;
+        merge_layer_prims(&mut layer.prims, child.prims);
+    }
+    Ok(())
+}
+
+/// Imports one ASCII USDA scene into an editable document.
+pub(crate) fn import_usda_asset(
+    bytes: &[u8],
+    resources: &BTreeMap<String, Vec<u8>>,
+    strict: bool,
+    root: Option<&Path>,
+) -> Result<(MeshDocument, ImportReport), Error> {
+    let map = resource_map(root, resources);
+    let mut report = ImportReport::default();
+    let mut layer = parse_usda_layer(bytes)?;
+    let mut visited = BTreeSet::new();
+    compose_sub_layers(&mut layer, &map, strict, &mut visited, &mut report)?;
     if layer.prims.is_empty() {
         return Err(Error::invalid_input("usda: layer contains no prims"));
     }
-    let map = resource_map(root, resources);
     let document = MeshDocument::new();
-    let mut report = ImportReport::default();
     let mut materials = BTreeMap::new();
     collect_materials(&layer.prims, &mut materials, &mut report);
 

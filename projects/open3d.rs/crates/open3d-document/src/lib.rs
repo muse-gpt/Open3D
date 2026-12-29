@@ -15,8 +15,8 @@ pub mod style;
 
 pub use contribution::{AppearanceContribution, SceneContributions};
 pub use doc::{
-    decode_document, decode_styled, diff_typed, encode_styled, encode_styled_full, new_document, stamp_typed,
+    decode_document, decode_styled, diff_report, diff_typed, encode_styled, encode_styled_full, new_document, stamp_typed,
     StyledDocument,
 };
 pub use semantics::{Open3dPart, SceneSemantics};
-pub use session::{DocumentSession, SessionCommit, Snapshot};
+pub use session::{DocumentSession, SessionCommit, SessionCredential, Snapshot};

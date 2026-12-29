@@ -244,3 +244,128 @@ test('undo and redo report the same invalidation set as forward edits', () => {
     assert.deepEqual(undoneBevel.changed.objects, []);
     assert.deepEqual(undoneBevel.changed.affected, [1, 2]);
 });
+
+test('project credentials bind identity, generation, serial and candidate across rollback and undo', () => {
+    const project = placed();
+    const first = project.credential;
+    const accepted = project.edit([{ kind: 'add-material', name: 'brass', color: '#cc9933' }], { base: first });
+    assert.equal(accepted.revision, 3);
+    assert.notEqual(accepted.credential.serial, first.serial, 'a commit consumes a new serial');
+    assert.throws(() => project.edit([{ kind: 'add-material', name: 'late', color: '#ffffff' }], { base: first }), /stale_revision/);
+
+    const other = placed();
+    assert.throws(
+        () => other.edit([{ kind: 'add-material', name: 'foreign', color: '#ffffff' }], { base: project.credential }),
+        /stale_session/,
+        'a credential from another project never names this state',
+    );
+    const before = Buffer.from(other.save());
+    assert.throws(
+        () => other.undo(project.credential),
+        /stale_session/,
+        'undo refuses a foreign credential',
+    );
+    assert.ok(before.equals(Buffer.from(other.save())), 'a refused foreign call writes nothing');
+
+    const undoBase = project.credential;
+    const undone = project.undo(undoBase);
+    assert.equal(undone.revision, 4);
+    assert.equal(project.credential.serial > undoBase.serial, true, 'undo advances the serial and never rewinds it');
+    assert.throws(() => project.redo(undoBase), /stale_revision/, 'the pre-undo credential cannot drive redo');
+});
+
+test('a live candidate never leaks into committed saves, snapshots or exports and dies on rollback', () => {
+    const project = placed();
+    const savedBefore = Buffer.from(project.save());
+    const committedText = project.committed().text;
+    const formalSnapshot = project.snapshot();
+    project.beginTransaction();
+    project.edit([{ kind: 'add-material', name: 'draft-only', color: '#123456' }]);
+    assert.ok(project.current().text.includes('draft-only'), 'the live view shows the draft candidate');
+    assert.equal(project.committed().text, committedText, 'the committed document ignores the draft');
+    assert.ok(savedBefore.equals(Buffer.from(project.save())), 'save writes only committed state');
+    assert.equal(formalSnapshot.text, committedText, 'a formal snapshot pins committed state');
+    const exported = project.committed().exportGlb({ generator: 'draft-isolation' });
+    assert.equal(exported.subarray(0, 4).toString('ascii'), 'glTF');
+    const candidateShift = project.snapshotCandidate();
+    assert.ok(candidateShift.text.includes('draft-only'));
+    assert.equal(candidateShift.read().text, candidateShift.text);
+    assert.throws(() => project.undo(), /live transaction/, 'undo is refused while a candidate is live');
+    project.rollbackTransaction();
+    assert.throws(() => candidateShift.read(), /closed/, 'a rolled-back candidate snapshot cannot be read');
+    assert.throws(() => project.snapshotCandidate(), /no live transaction/);
+    assert.ok(savedBefore.equals(Buffer.from(project.save())), 'rollback leaves committed bytes untouched');
+    assert.ok(!project.current().text.includes('draft-only'));
+
+    // The rollback publishes no history; committing a candidate adds exactly one undo step.
+    project.beginTransaction();
+    project.edit([{ kind: 'add-material', name: 'kept', color: '#abcdef' }]);
+    project.commitTransaction();
+    assert.ok(project.save().length > 0);
+    assert.ok(new TextDecoder().decode(project.save()).includes('kept'));
+    assert.equal(project.revision, 3, 'the candidate kept its one revision');
+    const back = project.undo();
+    assert.equal(back.revision, 4);
+    assert.ok(!project.current().text.includes('kept'), 'one undo removes the whole committed candidate');
+});
+
+test('closing a project invalidates snapshots and stale credentials, and a reopen is a new session', () => {
+    const project = placed();
+    const pinned = project.snapshot();
+    const credential = project.credential;
+    const text = project.committed().text;
+    project.close();
+    assert.throws(() => pinned.read(), /closed/, 'closing the project refuses later snapshot reads');
+    const reopened = Project.open(text);
+    assert.notEqual(reopened.identity, project.identity);
+    assert.throws(
+        () => reopened.edit([{ kind: 'add-material', name: 'x', color: '#ffffff' }], { base: credential }),
+        /stale_session/,
+        'a credential from the closed session never revives in the reopened one',
+    );
+    assert.equal(reopened.revision, 2);
+});
+
+test('a failed last command rolls the batch back whole with zero writes and ambiguous revisions', () => {
+    const project = hingeProject();
+    const before = project.current().text;
+    const revision = project.revision;
+    const credential = project.credential;
+    assert.throws(
+        () => project.edit([
+            { kind: 'add-material', name: 'never-kept', color: '#eeeeee' },
+            { kind: 'extrude', definition: 1, point: [0, 900, 0], distance: 5 },
+        ]),
+        /invalid_input/,
+    );
+    assert.equal(project.revision, revision, 'the failed batch publishes nothing');
+    assert.equal(project.current().text, before, 'the earlier command of the batch is rolled back');
+    assert.equal(project.credential.serial, credential.serial, 'a refused batch changes no project state');
+    const after = project.edit([{ kind: 'add-material', name: 'after', color: '#ffffff' }], { base: credential });
+    assert.equal(after.revision, revision + 1, 'the unchanged credential still names the state after a refused batch');
+});
+
+test('object material overrides report styling, clear back to inheritance and survive undo', () => {
+    const project = placed();
+    const styled = project.edit([
+        { kind: 'set-object-material-style', object: 0, slot: 0, style: { class: 'metal', rimStrength: 0.9 } },
+    ]);
+    assert.equal(styled.changed.styling?.objectStyles.length, 1, 'a styling-only edit still reports its change');
+    assert.deepEqual(styled.changed.styling?.objectStyles[0], { object: 0, slot: 0 });
+    assert.ok(styled.changed.objects.some((entry) => entry.id === 0 && entry.reasons.includes('material-override')));
+    const stored = JSON.parse(project.current().text).styling;
+    assert.deepEqual(Object.keys(stored.objectMaterials['0']['0']).sort(), ['class', 'rimStrength'], 'the override is stored sparsely, not as a frozen full style');
+    assert.equal(stored.objectMaterials['0']['0'].class, 'metal');
+    assert.ok(Math.abs(stored.objectMaterials['0']['0'].rimStrength - 0.9) < 1e-6);
+    const cleared = project.edit([{ kind: 'clear-object-material-style', object: 0, slot: 0 }]);
+    assert.equal(cleared.changed.styling?.objectStyles.length, 1, 'clearing an override is a styling change');
+    assert.equal(JSON.parse(project.current().text).styling, undefined, 'an empty styling extension is omitted');
+    const undone = project.undo();
+    assert.equal(undone.changed.styling?.objectStyles.length, 1);
+    const restored = JSON.parse(project.current().text).styling.objectMaterials;
+    assert.deepEqual(Object.keys(restored['0']['0']).sort(), ['class', 'rimStrength']);
+    assert.equal(restored['0']['0'].class, 'metal');
+    assert.ok(Math.abs(restored['0']['0'].rimStrength - 0.9) < 1e-6);
+});
+
+

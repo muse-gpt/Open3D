@@ -35,6 +35,16 @@ fn from_backend(error: impl std::fmt::Display) -> Error {
     Error::unsupported(format!("D3D12 appearance: {error}"))
 }
 
+/// Releases the GPU device and its prepared geometry uploads after device loss.
+pub(super) fn invalidate_device() {
+    DEVICE.with(|device| {
+        *device.borrow_mut() = None;
+    });
+    LAST_REST_FRAME.with(|frame| {
+        *frame.borrow_mut() = None;
+    });
+}
+
 pub(super) fn draw(source: &str, request: &RenderRequest, samples: u32, look: RenderLook) -> Result<GpuRender, Error> {
     let start = Instant::now();
     let legacy = look.kind == LookKind::Legacy;
@@ -114,7 +124,10 @@ fn prepare(document: &MeshDocument, styling: &Styling, request: &RenderRequest, 
         }
         for (slot_id, faces) in faces_by_slot {
             let slot = document.materials().get(slot_id as usize).ok_or_else(|| Error::invalid_input("GPU material slot is missing"))?;
-            let styled_slot = styling.materials.get(&slot_id);
+            // Every consumer reads the same effective material: slot base plus
+            // the object's sparse override (and shared surface) resolved once.
+            let effective = styling.effective_material(object.id.0, slot_id);
+            let styled_slot = effective.as_ref();
             let base_image = image(binding(slot_id, TextureUsageStyle::Base)?.map(|b| b.texture).or(slot.texture))?;
             let mut mask = [0; 3];
             let mut channel = 0;

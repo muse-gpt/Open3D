@@ -269,6 +269,47 @@ export function deformSkin(options: DeformOptions): DeformResult {
     return native.skeletalAnimationDeform(options);
 }
 
+/** Space in which a pose corrective's offsets are authored. */
+export type PoseCorrectiveSpace = 'bind' | 'pose';
+
+/** One angle-to-weight key of a joint-driven corrective curve. */
+export interface PoseCorrectiveKey {
+    readonly degrees: number;
+    readonly weight: number;
+}
+
+/** One joint-angle driven corrective shape, applied once in its authored space. */
+export interface PoseCorrective {
+    readonly name: string;
+    readonly joint: string;
+    readonly axis: Vec3;
+    readonly space: PoseCorrectiveSpace;
+    readonly curve: readonly PoseCorrectiveKey[];
+    readonly deltas: readonly Vec3[];
+}
+
+/** Skinning with optional joint-angle driven pose correctives. */
+export interface CorrectedDeformOptions extends DeformOptions {
+    readonly correctives?: readonly PoseCorrective[];
+}
+
+/** One evaluated corrective weight in declaration order. */
+export interface PoseCorrectiveWeight {
+    readonly name: string;
+    readonly weight: number;
+}
+
+/** Deformed positions plus the corrective weights the pose applied. */
+export interface CorrectedDeformResult {
+    readonly positions: readonly Vec3[];
+    readonly correctives: readonly PoseCorrectiveWeight[];
+}
+
+/** Deforms positions with skinning and applies joint-angle driven correctives once. */
+export function deformSkinWithCorrectives(options: CorrectedDeformOptions): CorrectedDeformResult {
+    return native.skeletalAnimationDeformWithCorrectives(options);
+}
+
 /** Solves a two-bone chain; an unreachable target keeps the bone lengths. */
 export function solveTwoBone(chain: InverseKinematicsOptions): InverseKinematicsSolution {
     return native.skeletalAnimationInverseKinematics(chain);

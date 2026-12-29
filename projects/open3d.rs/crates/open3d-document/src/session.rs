@@ -8,11 +8,12 @@
 //! only on open.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use media_mesh::{ChangeSet, DefinitionId, MeshDocument, ObjectId};
 use media_types::Error;
 
+use crate::change::{ChangeReport, StylingChange};
 use crate::doc::{decode_styled, encode_styled_full, StyledDocument};
 use crate::semantics::SceneSemantics;
 use media_semantics::{
@@ -30,6 +31,30 @@ fn closed(message: &str) -> Error {
     Error { code: "closed", message: message.to_owned(), context: Vec::new() }
 }
 
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CANDIDATE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Opaque identity of one session state.
+///
+/// Every plan, preview or draft remembers the credential it was made under.
+/// A credential names the project session, its generation, the monotonic
+/// commit serial and the document revision. Commit serials only ever increase
+/// (including undo and redo), so a numeric revision that reappears never makes
+/// an expired plan valid again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionCredential {
+    /// Identity of the owning session; a new open or a new session differs.
+    pub session: u64,
+    /// Session generation; a close/restart moves it.
+    pub generation: u32,
+    /// Monotonic commit serial; never decreases and never repeats per session.
+    pub serial: u64,
+    /// Document revision at that commit.
+    pub revision: u32,
+    /// Live transaction candidate that produced the state, or `None` for committed state.
+    pub candidate: Option<u64>,
+}
+
 /// An immutable pinned revision read from a live session.
 ///
 /// The snapshot keeps its own document alive after the session moves on. A
@@ -40,6 +65,7 @@ pub struct Snapshot {
     document: Arc<StyledDocument>,
     session_closed: Arc<AtomicBool>,
     disposed: Arc<AtomicBool>,
+    candidate_alive: Option<Arc<AtomicBool>>,
 }
 
 impl Snapshot {
@@ -86,7 +112,19 @@ impl Snapshot {
         if self.session_closed.load(Ordering::Acquire) {
             return Err(closed("the session was closed"));
         }
+        if self.candidate_alive.as_ref().is_some_and(|alive| !alive.load(Ordering::Acquire)) {
+            return Err(closed("the snapshot belongs to a live candidate that was rolled back"));
+        }
         Ok(())
+    }
+
+    /// Canonical text of the pinned revision.
+    ///
+    /// # Errors
+    /// Refused as `closed` after dispose, close or candidate rollback.
+    pub fn text(&self) -> Result<String, Error> {
+        self.check_open()?;
+        encode_styled_full(&self.document.document, &self.document.styling, &self.document.semantics)
     }
 
     /// Releases the snapshot; later reads are refused.
@@ -104,6 +142,12 @@ pub struct SessionCommit<R> {
     pub revision: u32,
     /// Full invalidation set relative to the previous revision.
     pub changes: ChangeSet,
+    /// Styling scope of the same edit.
+    pub styling: StylingChange,
+    /// Whether neutral definition/use identities changed.
+    pub semantics: bool,
+    /// Credential of the committed state this transaction produced.
+    pub credential: SessionCredential,
 }
 
 struct SessionState {
@@ -112,12 +156,23 @@ struct SessionState {
     cursor: usize,
 }
 
+struct CandidateState {
+    id: u64,
+    current: Arc<StyledDocument>,
+    serial: u64,
+    alive: Arc<AtomicBool>,
+}
+
 /// One resident editing session over a document.
 pub struct DocumentSession {
     gate: Arc<AtomicBool>,
     state: Option<SessionState>,
+    candidate: Option<CandidateState>,
     observation: ObservationSession,
     evolution: Evolution,
+    session_id: u64,
+    generation: u32,
+    serial: u64,
 }
 
 impl DocumentSession {
@@ -132,8 +187,12 @@ impl DocumentSession {
         Self {
             gate: Arc::new(AtomicBool::new(false)),
             state: Some(SessionState { history: vec![Arc::clone(&current)], current, cursor: 0 }),
+            candidate: None,
             observation: ObservationSession::new(0),
             evolution: Evolution::new(RunState::initial()),
+            session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            generation: 0,
+            serial: 0,
         }
     }
 
@@ -147,9 +206,198 @@ impl DocumentSession {
         Ok(Self {
             gate: Arc::new(AtomicBool::new(false)),
             state: Some(SessionState { history: vec![Arc::clone(&current)], current, cursor: 0 }),
+            candidate: None,
             observation: ObservationSession::new(revision),
             evolution: Evolution::new(RunState::initial()),
+            session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            generation: 0,
+            serial: 0,
         })
+    }
+
+    /// Credential of the current committed state.
+    ///
+    /// # Errors
+    /// Refused as `closed` once the session is closed.
+    pub fn credential(&self) -> Result<SessionCredential, Error> {
+        let state = self.state()?;
+        Ok(SessionCredential {
+            session: self.session_id,
+            generation: self.generation,
+            serial: self.serial,
+            revision: state.current.document.revision,
+            candidate: None,
+        })
+    }
+
+    /// Credential of the state the author currently sees (the live candidate
+    /// while one is open, otherwise the committed state).
+    ///
+    /// # Errors
+    /// Refused as `closed` once the session is closed.
+    pub fn view_credential(&self) -> Result<SessionCredential, Error> {
+        let state = self.state()?;
+        if let Some(candidate) = &self.candidate {
+            return Ok(SessionCredential {
+                session: self.session_id,
+                generation: self.generation,
+                serial: candidate.serial,
+                revision: candidate.current.document.revision,
+                candidate: Some(candidate.id),
+            });
+        }
+        Ok(SessionCredential {
+            session: self.session_id,
+            generation: self.generation,
+            serial: self.serial,
+            revision: state.current.document.revision,
+            candidate: None,
+        })
+    }
+
+    /// Checks that a plan, preview or draft still names this exact session state.
+    ///
+    /// # Errors
+    /// `stale_session` when the credential belongs to another session,
+    /// `stale_revision` when generation, commit serial, revision or candidate moved.
+    pub fn check_credential(&self, expected: &SessionCredential) -> Result<(), Error> {
+        let current = self.view_credential()?;
+        if expected.session != current.session {
+            return Err(Error {
+                code: "stale_session",
+                message: format!("the credential names session {}, the live session is {}", expected.session, current.session),
+                context: vec![
+                    ("expected_session", expected.session.to_string()),
+                    ("actual_session", current.session.to_string()),
+                ],
+            });
+        }
+        if expected.generation != current.generation
+            || expected.serial != current.serial
+            || expected.revision != current.revision
+            || expected.candidate != current.candidate
+        {
+            return Err(Error {
+                code: "stale_revision",
+                message: format!(
+                    "the credential names generation {} serial {} revision {} candidate {:?}, the session is at generation {} serial {} revision {} candidate {:?}",
+                    expected.generation,
+                    expected.serial,
+                    expected.revision,
+                    expected.candidate,
+                    current.generation,
+                    current.serial,
+                    current.revision,
+                    current.candidate
+                ),
+                context: vec![
+                    ("expected_generation", expected.generation.to_string()),
+                    ("expected_serial", expected.serial.to_string()),
+                    ("expected_revision", expected.revision.to_string()),
+                    ("expected_candidate", expected.candidate.map_or_else(|| "none".to_owned(), |id| id.to_string())),
+                    ("actual_generation", current.generation.to_string()),
+                    ("actual_serial", current.serial.to_string()),
+                    ("actual_revision", current.revision.to_string()),
+                    ("actual_candidate", current.candidate.map_or_else(|| "none".to_owned(), |id| id.to_string())),
+                ],
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether a live transaction candidate is open.
+    #[must_use]
+    pub fn has_candidate(&self) -> bool {
+        self.candidate.is_some() && self.is_open()
+    }
+
+    /// Opens an isolated live candidate over the committed state.
+    ///
+    /// # Errors
+    /// Refused as `closed` after close or `invalid_input` when a candidate is already open.
+    pub fn begin_candidate(&mut self) -> Result<SessionCredential, Error> {
+        let state = self.state()?;
+        if self.candidate.is_some() {
+            return Err(Error::invalid_input("a live transaction is already open"));
+        }
+        let id = NEXT_CANDIDATE_ID.fetch_add(1, Ordering::Relaxed);
+        self.candidate = Some(CandidateState {
+            id,
+            current: Arc::clone(&state.current),
+            serial: self.serial,
+            alive: Arc::new(AtomicBool::new(true)),
+        });
+        self.view_credential()
+    }
+
+    /// Publishes the live candidate as exactly one committed undo step.
+    ///
+    /// # Errors
+    /// Refused as `closed` after close or `invalid_input` when no candidate is open.
+    pub fn commit_candidate(&mut self) -> Result<SessionCommit<()>, Error> {
+        self.state()?;
+        let Some(candidate) = self.candidate.take() else {
+            return Err(Error::invalid_input("there is no open live transaction"));
+        };
+        let state = self.state()?;
+        if Arc::ptr_eq(&candidate.current, &state.current) {
+            let credential = self.credential()?;
+            return Ok(SessionCommit {
+                result: (),
+                revision: state.current.document.revision,
+                changes: ChangeSet::default(),
+                styling: StylingChange::default(),
+                semantics: false,
+                credential,
+            });
+        }
+        let report = ChangeReport::between(
+            &state.current.document,
+            &state.current.styling,
+            &state.current.semantics,
+            &candidate.current.document,
+            &candidate.current.styling,
+            &candidate.current.semantics,
+        );
+        let revision = candidate.current.document.revision;
+        let next = candidate.current;
+        self.serial = self.serial.max(candidate.serial).wrapping_add(1);
+        let state = self.state_mut()?;
+        state.history.truncate(state.cursor + 1);
+        state.history.push(Arc::clone(&next));
+        state.cursor = state.history.len() - 1;
+        state.current = next;
+        self.observation.advance(revision).map_err(observation_error)?;
+        let credential = self.credential()?;
+        Ok(SessionCommit { result: (), revision, changes: report.changes, styling: report.styling, semantics: report.semantics, credential })
+    }
+
+    /// Discards the live candidate and invalidates snapshots bound to it.
+    ///
+    /// # Errors
+    /// Refused as `closed` after close.
+    pub fn rollback_candidate(&mut self) -> Result<(), Error> {
+        self.state()?;
+        if let Some(candidate) = self.candidate.take() {
+            candidate.alive.store(false, Ordering::Release);
+            self.serial = self.serial.max(candidate.serial).wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Restores the live candidate to a snapshot it pinned before a grouped step.
+    ///
+    /// # Errors
+    /// Refused as `closed` after close, `invalid_input` without a live candidate
+    /// or when the snapshot is no longer readable.
+    pub fn restore_candidate(&mut self, snapshot: &Snapshot) -> Result<SessionCredential, Error> {
+        snapshot.check_open()?;
+        let Some(candidate) = self.candidate.as_mut() else {
+            return Err(Error::invalid_input("there is no open live transaction"));
+        };
+        candidate.current = Arc::clone(&snapshot.document);
+        candidate.serial = candidate.serial.wrapping_add(1);
+        self.view_credential()
     }
 
     /// Closes the session: every later operation and every outstanding snapshot
@@ -157,6 +405,11 @@ impl DocumentSession {
     pub fn close(&mut self) {
         self.gate.store(true, Ordering::Release);
         self.observation.close();
+        self.generation = self.generation.wrapping_add(1);
+        self.serial = self.serial.wrapping_add(1);
+        if let Some(candidate) = self.candidate.take() {
+            candidate.alive.store(false, Ordering::Release);
+        }
         self.state = None;
     }
 
@@ -188,7 +441,16 @@ impl DocumentSession {
         Ok(self.state()?.current.document.revision)
     }
 
-    /// Pins the current revision as an immutable snapshot.
+    /// Revision of the state the author currently sees (candidate while open).
+    ///
+    /// # Errors
+    /// Refused as `closed` once the session is closed.
+    pub fn view_revision(&self) -> Result<u32, Error> {
+        let state = self.state()?;
+        Ok(self.candidate.as_ref().map_or(state.current.document.revision, |candidate| candidate.current.document.revision))
+    }
+
+    /// Pins the current committed revision as an immutable snapshot.
     ///
     /// # Errors
     /// Refused as `closed` once the session is closed.
@@ -198,7 +460,38 @@ impl DocumentSession {
             document: Arc::clone(&state.current),
             session_closed: Arc::clone(&self.gate),
             disposed: Arc::new(AtomicBool::new(false)),
+            candidate_alive: None,
         })
+    }
+
+    /// Pins the live candidate revision; rolling it back refuses later reads.
+    ///
+    /// # Errors
+    /// Refused as `closed` after close or `invalid_input` without a live candidate.
+    pub fn snapshot_candidate(&self) -> Result<Snapshot, Error> {
+        self.state()?;
+        let Some(candidate) = &self.candidate else {
+            return Err(Error::invalid_input("there is no live transaction candidate to pin"));
+        };
+        Ok(Snapshot {
+            document: Arc::clone(&candidate.current),
+            session_closed: Arc::clone(&self.gate),
+            disposed: Arc::new(AtomicBool::new(false)),
+            candidate_alive: Some(Arc::clone(&candidate.alive)),
+        })
+    }
+
+    /// Snapshot of the current view (candidate while open, otherwise committed).
+    ///
+    /// # Errors
+    /// Refused as `closed` once the session is closed.
+    pub fn view_snapshot(&self) -> Result<Snapshot, Error> {
+        self.state()?;
+        if self.candidate.is_some() {
+            self.snapshot_candidate()
+        } else {
+            self.snapshot()
+        }
     }
 
     /// Whether an undo step is available.
@@ -254,6 +547,9 @@ impl DocumentSession {
     /// Runs one atomic transaction that may edit the document, styling and
     /// neutral definition/use identities together.
     ///
+    /// While a live candidate is open the transaction edits only that candidate
+    /// and never changes committed state, history or serials.
+    ///
     /// # Errors
     /// Same refusals as [`DocumentSession::transact`].
     pub fn transact_semantic<R>(
@@ -261,12 +557,42 @@ impl DocumentSession {
         base: Option<u32>,
         run: impl FnOnce(&mut MeshDocument, &mut Styling, &mut SceneSemantics) -> Result<R, Error>,
     ) -> Result<SessionCommit<R>, Error> {
+        if self.candidate.is_some() {
+            let (result, revision, changes, styling, semantics) = {
+                let candidate = self.candidate.as_mut().expect("checked candidate");
+                let mut working = (*candidate.current).clone();
+                working.document.begin_edit(base)?;
+                let result = run(&mut working.document, &mut working.styling, &mut working.semantics)?;
+                working.document.validate()?;
+                let report = ChangeReport::between(
+                    &candidate.current.document,
+                    &candidate.current.styling,
+                    &candidate.current.semantics,
+                    &working.document,
+                    &working.styling,
+                    &working.semantics,
+                );
+                let revision = working.document.revision;
+                candidate.current = Arc::new(working);
+                candidate.serial = candidate.serial.wrapping_add(1);
+                (result, revision, report.changes, report.styling, report.semantics)
+            };
+            let credential = self.view_credential()?;
+            return Ok(SessionCommit { result, revision, changes, styling, semantics, credential });
+        }
         let state = self.state()?;
         let mut working = (*state.current).clone();
         working.document.begin_edit(base)?;
         let result = run(&mut working.document, &mut working.styling, &mut working.semantics)?;
         working.document.validate()?;
-        let changes = working.document.changes_since(&state.current.document);
+        let report = ChangeReport::between(
+            &state.current.document,
+            &state.current.styling,
+            &state.current.semantics,
+            &working.document,
+            &working.styling,
+            &working.semantics,
+        );
         let revision = working.document.revision;
         let next = Arc::new(working);
         let state = self.state_mut()?;
@@ -275,7 +601,27 @@ impl DocumentSession {
         state.cursor = state.history.len() - 1;
         state.current = next;
         self.observation.advance(revision).map_err(observation_error)?;
-        Ok(SessionCommit { result, revision, changes })
+        self.serial = self.serial.wrapping_add(1);
+        let credential = self.view_credential()?;
+        Ok(SessionCommit { result, revision, changes: report.changes, styling: report.styling, semantics: report.semantics, credential })
+    }
+
+    /// Runs one atomic transaction that must name the exact session state it was planned against.
+    ///
+    /// Unlike a bare numeric revision, generation and commit serial are checked too,
+    /// so a plan made before an undo or rollback can never become valid again when
+    /// the revision number reappears.
+    ///
+    /// # Errors
+    /// `closed` after close, `stale_session` / `stale_revision` for a moved state,
+    /// or whatever the closure or final validation reports.
+    pub fn transact_with_credential<R>(
+        &mut self,
+        expected: &SessionCredential,
+        run: impl FnOnce(&mut MeshDocument, &mut Styling, &mut SceneSemantics) -> Result<R, Error>,
+    ) -> Result<SessionCommit<R>, Error> {
+        self.check_credential(expected)?;
+        self.transact_semantic(None, run)
     }
 
     /// Issues an observation ticket for the current session state, fixing only the observation inputs,
@@ -375,6 +721,9 @@ impl DocumentSession {
     /// `closed` after close, `stale_revision` for a stale base or when there is
     /// nothing to undo.
     pub fn undo(&mut self, base: Option<u32>) -> Result<SessionCommit<()>, Error> {
+        if self.candidate.is_some() {
+            return Err(Error::invalid_input("`undo` is unavailable inside a live transaction; commit or roll back the candidate first"));
+        }
         let state = self.state()?;
         if let Some(base) = base
             && base != state.current.document.revision
@@ -396,6 +745,9 @@ impl DocumentSession {
     /// `closed` after close, `stale_revision` for a stale base, or
     /// `invalid_input` when there is nothing to redo.
     pub fn redo(&mut self, base: Option<u32>) -> Result<SessionCommit<()>, Error> {
+        if self.candidate.is_some() {
+            return Err(Error::invalid_input("`redo` is unavailable inside a live transaction; commit or roll back the candidate first"));
+        }
         let state = self.state()?;
         if let Some(base) = base
             && base != state.current.document.revision
@@ -417,13 +769,22 @@ impl DocumentSession {
         let mut working = (*target).clone();
         let revision = state.current.document.revision + 1;
         working.document.stamp(revision)?;
-        let changes = working.document.changes_since(&state.current.document);
+        let report = ChangeReport::between(
+            &state.current.document,
+            &state.current.styling,
+            &state.current.semantics,
+            &working.document,
+            &working.styling,
+            &working.semantics,
+        );
         let next = Arc::new(working);
         let state = self.state_mut()?;
         state.cursor = cursor;
         state.current = next;
         self.observation.advance(revision).map_err(observation_error)?;
-        Ok(SessionCommit { result: (), revision, changes })
+        self.serial = self.serial.wrapping_add(1);
+        let credential = self.credential()?;
+        Ok(SessionCommit { result: (), revision, changes: report.changes, styling: report.styling, semantics: report.semantics, credential })
     }
 
     /// Encodes the current document as canonical text for an explicit save.
@@ -433,6 +794,18 @@ impl DocumentSession {
     pub fn save(&self) -> Result<String, Error> {
         let current = &self.state()?.current;
         encode_styled_full(&current.document, &current.styling, &current.semantics)
+    }
+
+    /// Encodes the state the author currently sees for preview or snapshot text.
+    ///
+    /// # Errors
+    /// Refused as `closed` after close, or the codec's error.
+    pub fn view_save(&self) -> Result<String, Error> {
+        self.state()?;
+        if let Some(candidate) = &self.candidate {
+            return encode_styled_full(&candidate.current.document, &candidate.current.styling, &candidate.current.semantics);
+        }
+        self.save()
     }
 }
 
@@ -482,5 +855,61 @@ mod tests {
         assert_eq!(session.save().expect("save").contains("\"styling\""), false, "undo restores the unstyled state");
         session.redo(Some(2)).expect("redo");
         assert!(session.save().expect("save").contains("\"styling\""), "redo restores styling");
+    }
+
+    #[test]
+    fn credentials_bind_session_generation_serial_and_revision() {
+        let mut session = DocumentSession::new();
+        let start = session.credential().expect("open session credential");
+        let first = session.transact_with_credential(&start, |_, _, _| Ok(())).expect("first commit");
+        let c1 = first.credential;
+        assert_eq!(c1.session, start.session, "the same session keeps its identity");
+        assert_eq!(c1.serial, 1, "a commit advances the monotonic serial");
+        assert_eq!(c1.revision, 1);
+
+        // The credential that was consumed can never be replayed.
+        let replay = session.transact_with_credential(&start, |_, _, _| Ok(())).expect_err("consumed credential");
+        assert_eq!(replay.code(), "stale_revision");
+        assert_eq!(session.revision().expect("still open"), 1, "a refused replay changes nothing");
+
+        // A credential from another session is refused as such.
+        let mut other = DocumentSession::new();
+        let foreign = other.transact_with_credential(&c1, |_, _, _| Ok(())).expect_err("foreign credential");
+        assert_eq!(foreign.code(), "stale_session");
+
+        // Undo restores earlier content but claims a newer serial and revision.
+        let undone = session.undo(Some(c1.revision)).expect("undo");
+        assert!(undone.credential.serial > c1.serial, "undo only moves the serial forward");
+        assert!(undone.credential.revision > c1.revision, "undo claims a fresh revision");
+        let stale = session.transact_with_credential(&c1, |_, _, _| Ok(())).expect_err("stale plan after undo");
+        assert_eq!(stale.code(), "stale_revision");
+
+        // Closing invalidates outstanding credentials.
+        let last = session.credential().expect("credential before close");
+        session.close();
+        assert_eq!(session.check_credential(&last).expect_err("closed").code(), "closed");
+    }
+
+    #[test]
+    fn candidate_edits_stay_isolated_and_commit_as_one_undo_step() {
+        let mut session = DocumentSession::new();
+        session.transact(None, |document| { document.add_material("a", "#111111")?; Ok(()) }).expect("first commit");
+        let committed = session.save().expect("save");
+        assert!(committed.contains("\"a\""));
+        let base = session.credential().expect("base credential");
+        session.begin_candidate().expect("begin candidate");
+        session.transact(None, |document| { document.add_material("b", "#222222")?; Ok(()) }).expect("candidate edit");
+        assert_eq!(session.save().expect("save"), committed, "candidate must not leak into committed save");
+        assert!(session.view_save().expect("view save").contains("\"b\""));
+        let pinned = session.snapshot_candidate().expect("candidate snapshot");
+        let committed_candidate = session.commit_candidate().expect("commit candidate");
+        assert!(committed_candidate.revision > base.revision);
+        assert!(session.save().expect("save").contains("\"b\""));
+        assert!(pinned.text().is_ok(), "committed candidate snapshot remains readable");
+        let undone = session.undo(None).expect("undo candidate commit");
+        assert!(undone.revision > committed_candidate.revision);
+        let restored = session.save().expect("save");
+        assert!(!restored.contains("\"b\""), "one undo removes the whole candidate");
+        assert!(restored.contains("\"a\""), "the committed state before the candidate survives");
     }
 }

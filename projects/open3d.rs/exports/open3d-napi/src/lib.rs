@@ -31,11 +31,11 @@ use open3d::command::{
     FaceSelection, FieldBasis, FieldMask, GaussianField, Hinge, Influence, JointRecord, JointRole, ModelingCommand, ModelingResult,
     Modifier, Morph, ProfileRow, Symmetry, TextureUsage, VertexId, VertexMove as CoreVertexMove, VertexOffset, UvSample as CoreUvSample, WeightedVertex,
 };
-use open3d::{audio, Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
+use open3d::{audio, deform_library, hair_engine, Error, change, check, clip, contract as core, doc, review, rigid, skeletal_animation};
 use std::sync::Mutex;
 
 use media_audio::output::{AudioPlayer, LoopRange, PlaybackState};
-use wae_napi::{Bytes, Nullable, NullableField, Result, function, object, register_module};
+use wae_napi::{Bytes, Nullable, NullableField, Result, class, function, object, register_module};
 
 /// Library version used by `@wae/open-3d`.
 #[function]
@@ -56,6 +56,8 @@ struct BuildInfo {
     geometry_rev: String,
     /// `debug` or `release`.
     profile: String,
+    /// Whether this binary carries the real D3D12 preview channel.
+    gpu_d3d12: bool,
 }
 
 /// Build provenance of this binary: crate version and source revision.
@@ -67,6 +69,7 @@ fn build() -> Result<BuildInfo> {
         dirty: env!("OPEN3D_SOURCE_DIRTY") == "true",
         geometry_rev: env!("OPEN3D_GEOMETRY_REV").to_owned(),
         profile: if cfg!(debug_assertions) { "debug" } else { "release" }.to_owned(),
+        gpu_d3d12: cfg!(feature = "gpu-d3d12"),
     })
 }
 
@@ -484,6 +487,49 @@ struct GarmentFittedMeshDto {
     triangles: Vec<[u32; 3]>,
 }
 
+/// One garment skin bone with bind and pose world frames.
+#[object(deny_unknown_fields)]
+struct GarmentSkinBoneDto {
+    name: String,
+    bind_origin: [f32; 3],
+    bind_axes: [[f32; 3]; 3],
+    pose_origin: [f32; 3],
+    pose_axes: [[f32; 3]; 3],
+}
+
+/// One garment vertex bone weight.
+#[object(deny_unknown_fields)]
+struct GarmentSkinWeightDto {
+    bone: String,
+    weight: f32,
+}
+
+/// Independent garment skin weights.
+#[object(deny_unknown_fields)]
+struct GarmentSkinDto {
+    bones: Vec<GarmentSkinBoneDto>,
+    weights: Vec<Vec<GarmentSkinWeightDto>>,
+}
+
+/// Garment skinning request over a fitted garment and its own weights.
+#[object(deny_unknown_fields)]
+struct GarmentSkinRequestDto {
+    fitted: GarmentFittedMeshDto,
+    skin: GarmentSkinDto,
+}
+
+/// Skinned garment geometry readback.
+#[object]
+struct SkinnedGarmentMeshDto {
+    pattern: String,
+    pattern_revision: String,
+    topology: String,
+    body_revision: String,
+    vertices: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+    weight_sums: Vec<f32>,
+}
+
 /// One calibrated face control patch in host spelling.
 #[object(deny_unknown_fields)]
 struct FaceControlPatchDto {
@@ -541,6 +587,156 @@ struct GarmentFittedDto {
     body_revision: String,
     anchors: Vec<GarmentFittedAnchorDto>,
     regions: Vec<GarmentFittedRegionDto>,
+}
+
+/// One rigid fastener pinned to a fitted anchor.
+#[object(deny_unknown_fields)]
+struct GarmentFastenerDto {
+    name: String,
+    anchor: String,
+    local_mm: [f32; 3],
+}
+
+/// One region thickness/ease constraint.
+#[object(deny_unknown_fields)]
+struct GarmentRegionConstraintDto {
+    region: String,
+    order: Option<u32>,
+    min_thickness_mm: Option<f32>,
+    max_thickness_mm: Option<f32>,
+    min_ease_mm: Option<f32>,
+    max_ease_mm: Option<f32>,
+}
+
+/// One forbidden joint projection guard.
+#[object(deny_unknown_fields)]
+struct GarmentProjectionGuardDto {
+    joint_region: String,
+    forbidden_anchors: Vec<String>,
+    radius_mm: f32,
+    reason: String,
+}
+
+/// Extra garment fitting rules over a fitted result.
+#[object(deny_unknown_fields)]
+struct GarmentRulesDto {
+    fasteners: Vec<GarmentFastenerDto>,
+    constraints: Vec<GarmentRegionConstraintDto>,
+    projection_guards: Vec<GarmentProjectionGuardDto>,
+}
+
+/// One garment rules evaluation request.
+#[object(deny_unknown_fields)]
+struct GarmentRulesRequestDto {
+    family: GarmentFamilyDto,
+    body: GarmentBodyDto,
+    pattern: GarmentPatternDto,
+    fitted: GarmentFittedDto,
+    rules: GarmentRulesDto,
+}
+
+/// One placed rigid fastener.
+#[object]
+struct GarmentFastenerPlacementDto {
+    name: String,
+    anchor: String,
+    point: [f32; 3],
+    axes_x: [f32; 3],
+    axes_y: [f32; 3],
+    axes_z: [f32; 3],
+}
+
+/// One readback of a region layer constraint.
+#[object]
+struct GarmentConstraintReadingDto {
+    region: String,
+    order: u32,
+    ease_mm: f32,
+    thickness_mm: f32,
+}
+
+/// Result of evaluating garment rules.
+#[object]
+struct GarmentRulesResultDto {
+    fasteners: Vec<GarmentFastenerPlacementDto>,
+    readings: Vec<GarmentConstraintReadingDto>,
+}
+
+/// Scalp control mesh for hair root rebinding.
+#[object(deny_unknown_fields)]
+struct HairScalpDto {
+    positions: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+}
+
+/// One persistent hair root and guide.
+#[object(deny_unknown_fields)]
+struct HairStrandRootDto {
+    name: String,
+    face: u32,
+    triangle: [u32; 3],
+    barycentric: [f32; 3],
+    guide: [[f32; 3]; 3],
+    steps: u32,
+    lock_length_mm: Option<f32>,
+    layer_offset_mm: f32,
+    width_axis: [f32; 3],
+    widths: [f32; 2],
+    twist_degrees: f32,
+    splits: u32,
+    split_spread_mm: f32,
+    region: String,
+    overlap_order: i32,
+}
+
+/// Hair engine evaluation request.
+#[object(deny_unknown_fields)]
+struct HairEngineRequestDto {
+    scalp: HairScalpDto,
+    roots: Vec<HairStrandRootDto>,
+}
+
+/// Two-bone motion proxy.
+#[object]
+struct HairMotionProxyDto {
+    root: [f32; 3],
+    mid: [f32; 3],
+    tip: [f32; 3],
+}
+
+/// One child ribbon mesh and centerline.
+#[object]
+struct HairRibbonMeshDto {
+    child_index: u32,
+    points: Vec<[f32; 3]>,
+    vertices: Vec<[f32; 3]>,
+    faces: Vec<[u32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    flow: Vec<[f32; 3]>,
+    arc_length_mm: f32,
+    proxy: HairMotionProxyDto,
+}
+
+/// One evaluated hair strand.
+#[object]
+struct HairStrandSampleDto {
+    name: String,
+    region: String,
+    face: u32,
+    triangle: [u32; 3],
+    barycentric: [f32; 3],
+    points: Vec<[f32; 3]>,
+    arc_length_mm: f32,
+    proxy: HairMotionProxyDto,
+    children: Vec<HairRibbonMeshDto>,
+}
+
+/// Hair engine evaluation result.
+#[object]
+struct HairEngineResultDto {
+    strands: Vec<HairStrandSampleDto>,
+    render_order: Vec<u32>,
 }
 
 /// One channel value entry.
@@ -865,10 +1061,23 @@ struct LocalChainResolvedDto {
     dormant_tracks: Vec<String>,
 }
 
+/// One explicit wardrobe target declaration with the field it came from.
+#[object(deny_unknown_fields)]
+struct WardrobeTargetDeclarationDto {
+    source: String,
+    value: String,
+}
+
 /// One project-bound wardrobe plan request.
+///
+/// `target` is the primary declaration; `path` and `declarations` carry every
+/// other explicit target the caller sent, so conflicting declarations are
+/// refused natively instead of being resolved by precedence.
 #[object(deny_unknown_fields)]
 struct WardrobeProjectRequestDto {
     target: String,
+    path: Option<String>,
+    declarations: Option<Vec<WardrobeTargetDeclarationDto>>,
     catalog: WardrobeCatalogDto,
     change: WardrobeChangeDto,
 }
@@ -1322,6 +1531,8 @@ enum CommandDto {
     SetModelPort { path: String, port: String, capability: String, version: Option<u32> },
     SetMaterialStyle { slot: u16, style: MaterialStylePatchDto },
     SetObjectMaterialStyle { object: u32, slot: u16, style: MaterialStylePatchDto },
+    /// Removes one object's material override so it inherits the slot again.
+    ClearObjectMaterialStyle { object: u32, slot: u16 },
     SetTextureBinding {
         slot: u16,
         usage: String,
@@ -2046,6 +2257,9 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
         CommandDto::SetObjectMaterialStyle { object, slot, style } => CoreCommand::Modeling(
             ModelingCommand::SetObjectMaterialStyle { object, slot, patch: style_patch_into_core(style)? },
         ),
+        CommandDto::ClearObjectMaterialStyle { object, slot } => {
+            CoreCommand::Modeling(ModelingCommand::ClearObjectMaterialStyle { object, slot })
+        }
         CommandDto::SetTextureBinding { slot, usage, texture, wrap_u, wrap_v, filter, channel } => {
             let usage = open3d::command::TextureUsageStyle::parse(&usage).map_err(native_error)?;
             let patch = open3d::command::TextureBindingPatch {
@@ -2188,7 +2402,7 @@ fn doc_apply(document: String, commands: Vec<CommandDto>, request: Option<ApplyR
         document: result.document,
         results: result.results.into_iter().map(command_result_dto).collect(),
         revision: result.revision,
-        changes: change_set_dto(result.changes),
+        changes: change_set_dto(result.changes, result.styling),
     })
 }
 
@@ -2335,6 +2549,16 @@ fn garment_pattern_into_core(dto: GarmentPatternDto) -> std::result::Result<open
 #[function(js_name = "wardrobeProjectPlan")]
 fn wardrobe_project_plan(document: String, request: WardrobeProjectRequestDto) -> Result<WardrobeProjectPlanDto> {
     let decoded = open3d::document::decode_document(&document).map_err(native_error)?;
+    let mut declared: Vec<(&str, &str)> = vec![("target", request.target.as_str())];
+    if let Some(path) = request.path.as_deref() {
+        declared.push(("path", path));
+    }
+    if let Some(entries) = &request.declarations {
+        for entry in entries {
+            declared.push((entry.source.as_str(), entry.value.as_str()));
+        }
+    }
+    let target = open3d::wardrobe::reconcile_project_targets(declared).map_err(native_error)?;
     let catalog = wardrobe_catalog_into_core(request.catalog).map_err(native_error)?;
     let change = open3d::wardrobe::OutfitChange {
         wear: request.change.wear,
@@ -2344,7 +2568,7 @@ fn wardrobe_project_plan(document: String, request: WardrobeProjectRequestDto) -
         lock: request.change.lock,
         unlock: request.change.unlock,
     };
-    let plan = open3d::wardrobe::plan_project_outfit(&decoded, &request.target, &catalog, &change).map_err(native_error)?;
+    let plan = open3d::wardrobe::plan_project_outfit(&decoded, &target, &catalog, &change).map_err(native_error)?;
     Ok(WardrobeProjectPlanDto {
         target: plan.target,
         accepted: plan.accepted,
@@ -2465,6 +2689,146 @@ fn garment_fit(request: GarmentFitRequestDto) -> Result<GarmentFittedDto> {
     Ok(garment_fitted_dto(fitted))
 }
 
+/// Evaluates persistent hair roots, arc-length resampling, locked lengths and motion proxies.
+#[function(js_name = "hairEngineEvaluate")]
+fn hair_engine_evaluate(request: HairEngineRequestDto) -> Result<HairEngineResultDto> {
+    let scalp = hair_engine::HairScalpMesh {
+        positions: request.scalp.positions,
+        triangles: request.scalp.triangles,
+    };
+    let roots: Vec<hair_engine::HairStrandRoot> = request
+        .roots
+        .into_iter()
+        .map(|root| hair_engine::HairStrandRoot {
+            name: root.name,
+            face: root.face,
+            triangle: root.triangle,
+            barycentric: root.barycentric,
+            guide: root.guide,
+            steps: root.steps,
+            lock_length_mm: root.lock_length_mm,
+            layer_offset_mm: root.layer_offset_mm,
+            width_axis: root.width_axis,
+            widths: root.widths,
+            twist_degrees: root.twist_degrees,
+            splits: root.splits,
+            split_spread_mm: root.split_spread_mm,
+            region: root.region,
+            overlap_order: root.overlap_order,
+        })
+        .collect();
+    let result = hair_engine::evaluate_hair_engine(&scalp, &roots).map_err(native_error)?;
+    Ok(HairEngineResultDto {
+        strands: result
+            .strands
+            .into_iter()
+            .map(|strand| HairStrandSampleDto {
+                name: strand.name,
+                region: strand.region,
+                face: strand.face,
+                triangle: strand.triangle,
+                barycentric: strand.barycentric,
+                points: strand.points,
+                arc_length_mm: strand.arc_length_mm,
+                proxy: HairMotionProxyDto {
+                    root: strand.proxy.root,
+                    mid: strand.proxy.mid,
+                    tip: strand.proxy.tip,
+                },
+                children: strand
+                    .children
+                    .into_iter()
+                    .map(|child| HairRibbonMeshDto {
+                        child_index: child.child_index,
+                        points: child.points,
+                        vertices: child.vertices,
+                        faces: child.faces,
+                        normals: child.normals,
+                        uvs: child.uvs,
+                        flow: child.flow,
+                        arc_length_mm: child.arc_length_mm,
+                        proxy: HairMotionProxyDto {
+                            root: child.proxy.root,
+                            mid: child.proxy.mid,
+                            tip: child.proxy.tip,
+                        },
+                    })
+                    .collect(),
+            })
+            .collect(),
+        render_order: result.render_order,
+    })
+}
+
+/// Evaluates rigid fasteners, region constraints and joint projection guards over a fit.
+#[function(js_name = "garmentEvaluateRules")]
+fn garment_evaluate_rules(request: GarmentRulesRequestDto) -> Result<GarmentRulesResultDto> {
+    let body = garment_body_into_core(request.body).map_err(native_error)?;
+    let pattern = garment_pattern_into_core(request.pattern).map_err(native_error)?;
+    let fitted = garment_fitted_into_core(request.fitted);
+    let rules = open3d::garment_rules::GarmentFitRules {
+        fasteners: request
+            .rules
+            .fasteners
+            .into_iter()
+            .map(|fastener| open3d::garment_rules::RigidFastener {
+                name: fastener.name,
+                anchor: fastener.anchor,
+                local_mm: fastener.local_mm,
+            })
+            .collect(),
+        constraints: request
+            .rules
+            .constraints
+            .into_iter()
+            .map(|constraint| open3d::garment_rules::GarmentRegionConstraint {
+                region: constraint.region,
+                order: constraint.order,
+                min_thickness_mm: constraint.min_thickness_mm,
+                max_thickness_mm: constraint.max_thickness_mm,
+                min_ease_mm: constraint.min_ease_mm,
+                max_ease_mm: constraint.max_ease_mm,
+            })
+            .collect(),
+        projection_guards: request
+            .rules
+            .projection_guards
+            .into_iter()
+            .map(|guard| open3d::garment_rules::JointProjectionGuard {
+                joint_region: guard.joint_region,
+                forbidden_anchors: guard.forbidden_anchors,
+                radius_mm: guard.radius_mm,
+                reason: guard.reason,
+            })
+            .collect(),
+    };
+    let result = open3d::garment_rules::evaluate_garment_rules(&body, &pattern, &fitted, &rules).map_err(native_error)?;
+    Ok(GarmentRulesResultDto {
+        fasteners: result
+            .fasteners
+            .into_iter()
+            .map(|fastener| GarmentFastenerPlacementDto {
+                name: fastener.name,
+                anchor: fastener.anchor,
+                point: fastener.point,
+                axes_x: fastener.axes[0],
+                axes_y: fastener.axes[1],
+                axes_z: fastener.axes[2],
+            })
+            .collect(),
+        readings: result
+            .readings
+            .into_iter()
+            .map(|reading| GarmentConstraintReadingDto {
+                region: reading.region,
+                order: reading.order,
+                ease_mm: reading.ease_mm,
+                thickness_mm: reading.thickness_mm,
+            })
+            .collect(),
+    })
+}
+
 /// Fits a shared garment mesh source and returns its derived world-space vertices.
 #[function(js_name = "garmentFitMesh")]
 fn garment_fit_mesh(request: GarmentMeshFitRequestDto) -> Result<GarmentFittedMeshDto> {
@@ -2497,6 +2861,57 @@ fn garment_fit_mesh(request: GarmentMeshFitRequestDto) -> Result<GarmentFittedMe
         body_revision: fitted.body_revision,
         vertices: fitted.vertices,
         triangles: fitted.triangles,
+    })
+}
+
+/// Skins a fitted garment mesh with its own bone weights and world frames.
+#[function(js_name = "garmentSkinMesh")]
+fn garment_skin_mesh(request: GarmentSkinRequestDto) -> Result<SkinnedGarmentMeshDto> {
+    let fitted = open3d::garment_geometry::FittedGarmentMesh {
+        pattern: request.fitted.pattern,
+        pattern_revision: request.fitted.pattern_revision,
+        topology: request.fitted.topology,
+        body_revision: request.fitted.body_revision,
+        vertices: request.fitted.vertices,
+        triangles: request.fitted.triangles,
+    };
+    let skin = open3d::garment_skin::GarmentSkin {
+        bones: request
+            .skin
+            .bones
+            .into_iter()
+            .map(|bone| open3d::garment_skin::GarmentSkinBone {
+                name: bone.name,
+                bind_origin: bone.bind_origin,
+                bind_axes: bone.bind_axes,
+                pose_origin: bone.pose_origin,
+                pose_axes: bone.pose_axes,
+            })
+            .collect(),
+        weights: request
+            .skin
+            .weights
+            .into_iter()
+            .map(|influences| {
+                influences
+                    .into_iter()
+                    .map(|weight| open3d::garment_skin::GarmentSkinWeight {
+                        bone: weight.bone,
+                        weight: weight.weight,
+                    })
+                    .collect()
+            })
+            .collect(),
+    };
+    let skinned = open3d::garment_skin::skin_garment_mesh(&fitted, &skin).map_err(native_error)?;
+    Ok(SkinnedGarmentMeshDto {
+        pattern: skinned.pattern,
+        pattern_revision: skinned.pattern_revision,
+        topology: skinned.topology,
+        body_revision: skinned.body_revision,
+        vertices: skinned.vertices,
+        triangles: skinned.triangles,
+        weight_sums: skinned.weight_sums,
     })
 }
 
@@ -2933,8 +3348,8 @@ fn local_chain_apply(request: LocalChainApplyRequestDto) -> Result<LocalChainApp
 /// Reports what changed between two document revisions.
 #[function(js_name = "docDiff")]
 fn doc_diff(before: String, after: String) -> Result<ChangeSetDto> {
-    let changes = doc::diff_typed(&before, &after).map_err(native_error)?;
-    Ok(change_set_dto(changes))
+    let (changes, styling) = doc::diff_report(&before, &after).map_err(native_error)?;
+    Ok(change_set_dto(changes, styling))
 }
 
 /// Gives restored content a newer revision and answers the canonical text.
@@ -3301,6 +3716,143 @@ fn skeletal_animation_deform(request: DeformRequestDto) -> Result<DeformResultDt
         .collect();
     let result = skeletal_animation::deform_typed(&skeleton, clamp, node, &request.positions, &influences).map_err(native_error)?;
     Ok(DeformResultDto { positions: result.positions })
+}
+
+/// Deforms positions with skinning and joint-angle driven pose correctives.
+#[function(js_name = "skeletalAnimationDeformWithCorrectives")]
+fn skeletal_animation_deform_with_correctives(request: DeformRequestDto) -> Result<CorrectedDeformResultDto> {
+    let skeleton = skeleton_from(request.joints, request.rotations, request.translations);
+    let clamp = request.clamp.unwrap_or(true);
+    let node = request
+        .node
+        .map(|node| doc::Trs {
+            translation: node.translation.unwrap_or([0.0; 3]),
+            rotation: node.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]),
+            scale: node.scale.unwrap_or([1.0; 3]),
+            pivot: node.pivot.unwrap_or([0.0; 3]),
+        })
+        .unwrap_or_default();
+    let influences: Vec<Vec<skeletal_animation::InfluenceDeclaration>> = request
+        .influences
+        .into_iter()
+        .map(|links| {
+            links
+                .into_iter()
+                .map(|link| skeletal_animation::InfluenceDeclaration { joint: link.joint, weight: link.weight })
+                .collect()
+        })
+        .collect();
+    let mut correctives = Vec::new();
+    for corrective in request.correctives.unwrap_or_default() {
+        let space = match corrective.space.as_str() {
+            "bind" => skeletal_animation::PoseCorrectiveSpace::Bind,
+            "pose" => skeletal_animation::PoseCorrectiveSpace::Pose,
+            other => return Err(native_error(Error::invalid_input(format!(
+                "pose corrective `{}` has unknown space `{other}`; expected bind or pose",
+                corrective.name
+            )))),
+        };
+        correctives.push(skeletal_animation::PoseCorrectiveDeclaration {
+            name: corrective.name,
+            joint: corrective.joint,
+            axis: corrective.axis,
+            space,
+            curve: corrective
+                .curve
+                .into_iter()
+                .map(|key| skeletal_animation::PoseCorrectiveKey { degrees: key.degrees, weight: key.weight })
+                .collect(),
+            deltas: corrective.deltas,
+        });
+    }
+    let result = skeletal_animation::deform_with_correctives_typed(
+        &skeleton,
+        clamp,
+        node,
+        &request.positions,
+        &influences,
+        &correctives,
+    )
+    .map_err(native_error)?;
+    Ok(CorrectedDeformResultDto {
+        positions: result.positions,
+        correctives: result
+            .correctives
+            .into_iter()
+            .map(|item| CorrectiveWeightDto { name: item.name, weight: item.weight })
+            .collect(),
+    })
+}
+
+fn deform_scope_from(value: &str) -> Result<deform_library::DeformScope> {
+    match value {
+        "body-proportion" => Ok(deform_library::DeformScope::BodyProportion),
+        "identity" => Ok(deform_library::DeformScope::Identity),
+        "expression-calibration" => Ok(deform_library::DeformScope::ExpressionCalibration),
+        "performance" => Ok(deform_library::DeformScope::Performance),
+        other => Err(native_error(Error::invalid_input(format!(
+            "unknown deform scope `{other}`; expected body-proportion, identity, expression-calibration or performance"
+        )))),
+    }
+}
+
+/// Evaluates a signed-end shape deformation library under scope separation and limits.
+#[function(js_name = "deformLibraryEvaluate")]
+fn deform_library_evaluate(library: DeformLibraryDto, settings: Vec<DeformSettingDto>) -> Result<DeformEvaluationDto> {
+    let mut parameters = Vec::new();
+    for parameter in library.parameters {
+        parameters.push(deform_library::DeformParameter {
+            name: parameter.name,
+            unit: parameter.unit,
+            scope: deform_scope_from(&parameter.scope)?,
+            range: parameter.range,
+            default: parameter.default,
+            positive: parameter.positive,
+            negative: parameter.negative,
+            source_to_render: parameter.source_to_render,
+        });
+    }
+    let typed = deform_library::DeformLibrary {
+        name: library.name,
+        render_vertex_count: library.render_vertex_count,
+        parameters,
+        joint_limits: library
+            .joint_limits
+            .unwrap_or_default()
+            .into_iter()
+            .map(|limit| deform_library::DeformJointLimit {
+                a: limit.a,
+                b: limit.b,
+                min_sum: limit.min_sum,
+                max_sum: limit.max_sum,
+            })
+            .collect(),
+        locked_vertices: library.locked_vertices.unwrap_or_default(),
+    };
+    let settings: Vec<deform_library::DeformSetting> = settings
+        .into_iter()
+        .map(|setting| deform_library::DeformSetting { name: setting.name, value: setting.value })
+        .collect();
+    let result = deform_library::evaluate_deform_library(&typed, &settings).map_err(native_error)?;
+    Ok(DeformEvaluationDto {
+        deltas: result.deltas,
+        by_scope: result
+            .by_scope
+            .into_iter()
+            .map(|scope| DeformScopeDeltasDto { scope: scope.scope.name().to_owned(), deltas: scope.deltas })
+            .collect(),
+        parameters: result
+            .parameters
+            .into_iter()
+            .map(|parameter| EvaluatedDeformParameterDto {
+                name: parameter.name,
+                scope: parameter.scope.name().to_owned(),
+                value: parameter.value,
+                active: parameter.active,
+            })
+            .collect(),
+        locked_vertices: result.locked_vertices,
+    })
 }
 
 /// Solves a two-bone chain and reports the shortfall instead of stretching.
@@ -5402,6 +5954,27 @@ struct ClipChangeDto {
     change: String,
 }
 
+/// One object/slot override that changed in a styling report.
+#[object]
+struct ObjectStyleChangeDto {
+    object: u32,
+    slot: u16,
+}
+
+/// Styling scope of one edit.
+#[object]
+struct StylingChangeDto {
+    material_slots: Vec<u16>,
+    object_styles: Vec<ObjectStyleChangeDto>,
+    surfaces: bool,
+    bindings: bool,
+    outline: bool,
+    material_outlines: bool,
+    group_outlines: bool,
+    normals: bool,
+    display: bool,
+}
+
 #[object]
 struct ChangeSetDto {
     definitions: Vec<DefinitionChangeDto>,
@@ -5413,6 +5986,7 @@ struct ChangeSetDto {
     clips: Vec<ClipChangeDto>,
     audio: Option<String>,
     models: Option<String>,
+    styling: StylingChangeDto,
 }
 
 #[object(deny_unknown_fields)]
@@ -5882,8 +6456,19 @@ fn id_delta_dto(delta: change::IdDelta) -> IdDeltaDto {
     IdDeltaDto { before: delta.before, after: delta.after, kept: delta.kept, added: delta.added, removed: delta.removed }
 }
 
-fn change_set_dto(changes: change::ChangeSet) -> ChangeSetDto {
+fn change_set_dto(changes: change::ChangeSet, styling: change::StylingChange) -> ChangeSetDto {
     ChangeSetDto {
+        styling: StylingChangeDto {
+            material_slots: styling.material_slots,
+            object_styles: styling.object_styles.into_iter().map(|entry| ObjectStyleChangeDto { object: entry.object, slot: entry.slot }).collect(),
+            surfaces: styling.surfaces,
+            bindings: styling.bindings,
+            outline: styling.outline,
+            material_outlines: styling.material_outlines,
+            group_outlines: styling.group_outlines,
+            normals: styling.normals,
+            display: styling.display,
+        },
         definitions: changes
             .definitions
             .into_iter()
@@ -6211,11 +6796,97 @@ struct DeformRequestDto {
     node: Option<TrsDto>,
     positions: Vec<[f32; 3]>,
     influences: Vec<Vec<InfluenceDto>>,
+    correctives: Option<Vec<PoseCorrectiveDto>>,
 }
 
 #[object(deny_unknown_fields)]
 struct DeformResultDto {
     positions: Vec<[f32; 3]>,
+}
+
+#[object(deny_unknown_fields)]
+struct PoseCorrectiveKeyDto {
+    degrees: f32,
+    weight: f32,
+}
+
+#[object(deny_unknown_fields)]
+struct PoseCorrectiveDto {
+    name: String,
+    joint: String,
+    axis: [f32; 3],
+    space: String,
+    curve: Vec<PoseCorrectiveKeyDto>,
+    deltas: Vec<[f32; 3]>,
+}
+
+#[object(deny_unknown_fields)]
+struct CorrectiveWeightDto {
+    name: String,
+    weight: f32,
+}
+
+#[object(deny_unknown_fields)]
+struct CorrectedDeformResultDto {
+    positions: Vec<[f32; 3]>,
+    correctives: Vec<CorrectiveWeightDto>,
+}
+
+#[object(deny_unknown_fields)]
+struct DeformParameterDto {
+    name: String,
+    unit: String,
+    scope: String,
+    range: [f32; 2],
+    default: f32,
+    positive: Vec<[f32; 3]>,
+    negative: Vec<[f32; 3]>,
+    source_to_render: Vec<u32>,
+}
+
+#[object(deny_unknown_fields)]
+struct DeformJointLimitDto {
+    a: String,
+    b: String,
+    min_sum: f32,
+    max_sum: f32,
+}
+
+#[object(deny_unknown_fields)]
+struct DeformLibraryDto {
+    name: String,
+    render_vertex_count: u32,
+    parameters: Vec<DeformParameterDto>,
+    joint_limits: Option<Vec<DeformJointLimitDto>>,
+    locked_vertices: Option<Vec<u32>>,
+}
+
+#[object(deny_unknown_fields)]
+struct DeformSettingDto {
+    name: String,
+    value: f32,
+}
+
+#[object(deny_unknown_fields)]
+struct DeformScopeDeltasDto {
+    scope: String,
+    deltas: Vec<[f32; 3]>,
+}
+
+#[object(deny_unknown_fields)]
+struct EvaluatedDeformParameterDto {
+    name: String,
+    scope: String,
+    value: f32,
+    active: bool,
+}
+
+#[object(deny_unknown_fields)]
+struct DeformEvaluationDto {
+    deltas: Vec<[f32; 3]>,
+    by_scope: Vec<DeformScopeDeltasDto>,
+    parameters: Vec<EvaluatedDeformParameterDto>,
+    locked_vertices: Vec<u32>,
 }
 
 #[object(deny_unknown_fields)]
@@ -6325,6 +6996,384 @@ fn pick_result_dto(result: review::PickResult) -> PickResultDto {
     }
 }
 
+/// Opaque credential of one resident project session state.
+#[object(deny_unknown_fields)]
+struct SessionCredentialDto {
+    /// Session identity (`session-<n>`); a reopen yields a different value.
+    project: String,
+    /// Session generation, moved on close.
+    generation: u32,
+    /// Monotonic state serial; every accepted state move consumes one.
+    serial: f64,
+    /// Document revision this state carries.
+    revision: u32,
+    /// Live transaction candidate (`candidate-<n>`) or `null` for committed state.
+    candidate: Option<String>,
+}
+
+/// Actual work counters of the resident session's layered caches.
+#[object]
+struct SessionCountersDto {
+    geometry_builds: f64,
+    assembly_evaluations: f64,
+    rig_evaluations: f64,
+    skin_evaluations: f64,
+    visibility_evaluations: f64,
+    material_resolves: f64,
+    texture_decodes: f64,
+    gpu_uploads: f64,
+    gpu_readbacks: f64,
+}
+
+fn session_counters_to_dto(counters: open3d::EvaluationCounters) -> SessionCountersDto {
+    SessionCountersDto {
+        geometry_builds: counters.geometry_builds as f64,
+        assembly_evaluations: counters.assembly_evaluations as f64,
+        rig_evaluations: counters.rig_evaluations as f64,
+        skin_evaluations: counters.skin_evaluations as f64,
+        visibility_evaluations: counters.visibility_evaluations as f64,
+        material_resolves: counters.material_resolves as f64,
+        texture_decodes: counters.texture_decodes as f64,
+        gpu_uploads: counters.gpu_uploads as f64,
+        gpu_readbacks: counters.gpu_readbacks as f64,
+    }
+}
+
+/// One accepted command batch or undo/redo step on a resident project session.
+#[object]
+struct SessionAnswer {
+    /// Canonical text of the author-visible document after the step.
+    document: String,
+    /// One typed answer per command, in command order.
+    results: Vec<CommandResultDto>,
+    /// Revision the step produced.
+    revision: u32,
+    /// Styling- and semantics-aware invalidation set of the step.
+    changed: ChangeSetDto,
+    /// Credential of the state the step produced.
+    credential: SessionCredentialDto,
+}
+
+/// Pinned snapshot handle of a resident project session.
+#[object]
+struct SessionSnapshotDto {
+    /// Opaque snapshot handle for later reads/restores.
+    id: u32,
+    /// Pinned revision.
+    revision: u32,
+    /// Canonical text at the pinned revision.
+    text: String,
+}
+
+fn session_credential_to_dto(credential: open3d::doc::SessionCredential) -> SessionCredentialDto {
+    SessionCredentialDto {
+        project: format!("session-{}", credential.session),
+        generation: credential.generation,
+        serial: credential.serial as f64,
+        revision: credential.revision,
+        candidate: credential.candidate.map(|id| format!("candidate-{id}")),
+    }
+}
+
+fn session_id_from_dto(dto: &SessionCredentialDto) -> Result<open3d::doc::SessionCredential> {
+    let session = dto
+        .project
+        .strip_prefix("session-")
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .ok_or_else(|| wae_napi::Error::new(format!("credential names unknown session `{}`", dto.project)).code("stale_session"))?;
+    if !dto.serial.is_finite() || dto.serial < 0.0 || dto.serial.fract() != 0.0 {
+        return Err(wae_napi::Error::invalid_input(format!("credential serial {} is not a non-negative integer", dto.serial)));
+    }
+    let candidate = match dto.candidate.as_deref() {
+        None => None,
+        Some(text) => Some(
+            text.strip_prefix("candidate-")
+                .and_then(|digits| digits.parse::<u64>().ok())
+                .ok_or_else(|| wae_napi::Error::new(format!("credential names unknown candidate `{text}`")).code("stale_revision"))?,
+        ),
+    };
+    Ok(open3d::doc::SessionCredential {
+        session,
+        generation: dto.generation,
+        serial: dto.serial as u64,
+        revision: dto.revision,
+        candidate,
+    })
+}
+
+/// Resident project session: one authoritative Rust document with history,
+/// candidates, snapshots, undo/redo and save bytes owned by the live session.
+struct ProjectSession {
+    inner: open3d::Project,
+    snapshots: HashMap<u32, open3d::doc::Snapshot>,
+    next_snapshot: u32,
+}
+
+impl ProjectSession {
+    fn decode_commands(&self, commands: Vec<CommandDto>) -> Result<Vec<CoreCommand>> {
+        let mut decoded = Vec::with_capacity(commands.len());
+        for command in commands {
+            decoded.push(command_into_core(command)?);
+        }
+        Ok(decoded)
+    }
+
+    fn answer(&self, results: Vec<CommandResultDto>, revision: u32, changed: ChangeSetDto) -> Result<SessionAnswer> {
+        Ok(SessionAnswer {
+            document: self.inner.view_save().map_err(native_error)?,
+            results,
+            revision,
+            changed,
+            credential: session_credential_to_dto(self.inner.credential().map_err(native_error)?),
+        })
+    }
+
+    }
+
+#[class]
+impl ProjectSession {
+    /// Opens `text` when supplied, otherwise creates an empty project session.
+    #[constructor]
+    fn new(text: Option<String>) -> Result<Self> {
+        let inner = match text {
+            Some(text) => open3d::Project::open(&text).map_err(native_error)?,
+            None => open3d::Project::new(),
+        };
+        Ok(Self { inner, snapshots: HashMap::new(), next_snapshot: 0 })
+    }
+
+    /// Credential of the author-visible state (candidate while one is open).
+    #[method]
+    fn credential(&self) -> Result<SessionCredentialDto> {
+        Ok(session_credential_to_dto(self.inner.credential().map_err(native_error)?))
+    }
+
+    /// Author-visible revision.
+    #[method]
+    fn revision(&self) -> Result<u32> {
+        self.inner.view_revision().map_err(native_error)
+    }
+
+    /// Whether a committed transaction can be undone.
+    #[method]
+    fn can_undo(&self) -> Result<bool> {
+        self.inner.can_undo().map_err(native_error)
+    }
+
+    /// Whether a committed transaction can be redone.
+    #[method]
+    fn can_redo(&self) -> Result<bool> {
+        self.inner.can_redo().map_err(native_error)
+    }
+
+    /// Whether a live transaction candidate is open.
+    #[method]
+    fn has_candidate(&self) -> Result<bool> {
+        Ok(self.inner.has_candidate())
+    }
+
+    /// Canonical author-visible text (candidate while one is open).
+    #[method]
+    fn current_text(&self) -> Result<String> {
+        self.inner.view_save().map_err(native_error)
+    }
+
+    /// Canonical committed text; candidates and undo history are never included.
+    #[method]
+    fn committed_text(&self) -> Result<String> {
+        self.inner.save().map_err(native_error)
+    }
+
+    /// Applies one batch checked against an optional bare revision.
+    #[method]
+    fn apply(&mut self, commands: Vec<CommandDto>, base: Option<u32>) -> Result<SessionAnswer> {
+        let decoded = self.decode_commands(commands)?;
+        let result = self.inner.apply(&decoded, base).map_err(native_error)?;
+        let results = result.results.into_iter().map(command_result_dto).collect();
+        self.answer(results, result.revision, change_set_dto(result.changes, result.styling))
+    }
+
+    /// Applies one batch checked against a full opaque credential.
+    #[method]
+    fn apply_credential(&mut self, commands: Vec<CommandDto>, base: SessionCredentialDto) -> Result<SessionAnswer> {
+        let expected = session_id_from_dto(&base)?;
+        self.inner.check_credential(&expected).map_err(native_error)?;
+        let decoded = self.decode_commands(commands)?;
+        let result = self.inner.apply(&decoded, None).map_err(native_error)?;
+        let results = result.results.into_iter().map(command_result_dto).collect();
+        self.answer(results, result.revision, change_set_dto(result.changes, result.styling))
+    }
+
+    /// Previews a batch on the current text without touching committed state.
+    #[method]
+    fn preview(&self, commands: Vec<CommandDto>, base: Option<u32>) -> Result<ApplyAnswer> {
+        let decoded = self.decode_commands(commands)?;
+        let text = self.inner.view_save().map_err(native_error)?;
+        let result = doc::apply_commands(&text, &decoded, base).map_err(native_error)?;
+        Ok(ApplyAnswer {
+            document: result.document,
+            results: result.results.into_iter().map(command_result_dto).collect(),
+            revision: result.revision,
+            changes: change_set_dto(result.changes, result.styling),
+        })
+    }
+
+    /// Applies a batch after confirming the supplied credential.
+    #[method]
+    fn confirm(&mut self, commands: Vec<CommandDto>, credential: SessionCredentialDto) -> Result<SessionAnswer> {
+        self.apply_credential(commands, credential)
+    }
+
+    /// Undoes one committed batch checked against an optional bare revision.
+    #[method]
+    fn undo(&mut self, base: Option<u32>) -> Result<SessionAnswer> {
+        let step = self.inner.undo(base).map_err(native_error)?;
+        self.answer(Vec::new(), step.revision, change_set_dto(step.changes, step.styling))
+    }
+
+    /// Undoes one committed batch checked against a full credential.
+    #[method]
+    fn undo_credential(&mut self, base: SessionCredentialDto) -> Result<SessionAnswer> {
+        let expected = session_id_from_dto(&base)?;
+        self.inner.check_credential(&expected).map_err(native_error)?;
+        let step = self.inner.undo(None).map_err(native_error)?;
+        self.answer(Vec::new(), step.revision, change_set_dto(step.changes, step.styling))
+    }
+
+    /// Redoes one committed batch checked against an optional bare revision.
+    #[method]
+    fn redo(&mut self, base: Option<u32>) -> Result<SessionAnswer> {
+        let step = self.inner.redo(base).map_err(native_error)?;
+        self.answer(Vec::new(), step.revision, change_set_dto(step.changes, step.styling))
+    }
+
+    /// Redoes one committed batch checked against a full credential.
+    #[method]
+    fn redo_credential(&mut self, base: SessionCredentialDto) -> Result<SessionAnswer> {
+        let expected = session_id_from_dto(&base)?;
+        self.inner.check_credential(&expected).map_err(native_error)?;
+        let step = self.inner.redo(None).map_err(native_error)?;
+        self.answer(Vec::new(), step.revision, change_set_dto(step.changes, step.styling))
+    }
+
+    /// Opens an isolated live candidate over committed state.
+    #[method]
+    fn begin_transaction(&mut self) -> Result<SessionCredentialDto> {
+        Ok(session_credential_to_dto(self.inner.begin_transaction().map_err(native_error)?))
+    }
+
+    /// Publishes the live candidate as one undo step and returns its committed credential.
+    #[method]
+    fn commit_transaction(&mut self) -> Result<SessionCredentialDto> {
+        self.inner.commit_transaction().map_err(native_error)?;
+        Ok(session_credential_to_dto(self.inner.credential().map_err(native_error)?))
+    }
+
+    /// Discards the live candidate and invalidates its snapshots.
+    #[method]
+    fn rollback_transaction(&mut self) -> Result<SessionCredentialDto> {
+        self.inner.rollback_transaction().map_err(native_error)?;
+        Ok(session_credential_to_dto(self.inner.credential().map_err(native_error)?))
+    }
+
+    /// Pins the committed revision as a native snapshot handle.
+    #[method]
+    fn snapshot(&mut self) -> Result<SessionSnapshotDto> {
+        let snapshot = self.inner.snapshot().map_err(native_error)?;
+        let revision = snapshot.revision();
+        let text = snapshot.text().map_err(native_error)?;
+        self.next_snapshot = self.next_snapshot.wrapping_add(1);
+        let id = self.next_snapshot;
+        self.snapshots.insert(id, snapshot);
+        Ok(SessionSnapshotDto { id, revision, text })
+    }
+
+    /// Pins the live candidate as a native snapshot handle.
+    #[method]
+    fn snapshot_candidate(&mut self) -> Result<SessionSnapshotDto> {
+        let snapshot = self.inner.snapshot_candidate().map_err(native_error)?;
+        let revision = snapshot.revision();
+        let text = snapshot.text().map_err(native_error)?;
+        self.next_snapshot = self.next_snapshot.wrapping_add(1);
+        let id = self.next_snapshot;
+        self.snapshots.insert(id, snapshot);
+        Ok(SessionSnapshotDto { id, revision, text })
+    }
+
+    /// Checks that a native snapshot handle is still readable and returns its text.
+    #[method]
+    fn snapshot_text(&self, id: u32) -> Result<String> {
+        let snapshot = self.snapshots.get(&id).ok_or_else(|| wae_napi::Error::invalid_input("snapshot handle is not live"))?;
+        snapshot.text().map_err(native_error)
+    }
+
+    /// Releases a native snapshot handle.
+    #[method]
+    fn dispose_snapshot(&mut self, id: u32) -> Result<()> {
+        if let Some(snapshot) = self.snapshots.remove(&id) {
+            snapshot.dispose();
+        }
+        Ok(())
+    }
+
+    /// Restores the live candidate to a snapshot it pinned earlier.
+    #[method]
+    fn restore_candidate(&mut self, snapshot_id: u32) -> Result<SessionCredentialDto> {
+        let snapshot = self
+            .snapshots
+            .get(&snapshot_id)
+            .ok_or_else(|| wae_napi::Error::invalid_input("snapshot handle is not live"))?
+            .clone();
+        Ok(session_credential_to_dto(self.inner.restore_candidate(&snapshot).map_err(native_error)?))
+    }
+
+    /// Canonical committed text for an explicit save.
+    #[method]
+    fn save(&self) -> Result<String> {
+        self.inner.save().map_err(native_error)
+    }
+
+    /// Reports what changed between two document revisions.
+    #[method]
+    fn change(&self, before: String, after: String) -> Result<ChangeSetDto> {
+        let (changes, styling) = doc::diff_report(&before, &after).map_err(native_error)?;
+        Ok(change_set_dto(changes, styling))
+    }
+
+    /// Nine actual cache/evaluation work counters for incremental evidence.
+    #[method]
+    fn counters(&self) -> Result<SessionCountersDto> {
+        Ok(session_counters_to_dto(self.inner.counters()))
+    }
+
+    /// Renders the resident author-visible revision through the layered CPU
+    /// cache; GPU observations stay on the batch-free `docRender` entry point.
+    #[method]
+    fn render(&self, request: RenderRequestDto) -> Result<RenderResultDto> {
+        if request.observation.as_ref().and_then(|value| value.backend.as_deref()).is_some_and(|backend| backend != "cpu") {
+            return Err(native_error(Error::invalid_input("resident render supports only the CPU observation backend; use docRender for GPU observations")));
+        }
+        let core = into_render_request(request)?;
+        let result = self.inner.render(&core).map_err(native_error)?;
+        Ok(render_result_dto(result))
+    }
+
+    /// Picks from the resident layered visibility frame.
+    #[method]
+    fn pick(&self, request: PickRequestDto) -> Result<PickResultDto> {
+        let core = into_pick_request(request)?;
+        let result = self.inner.pick(&core).map_err(native_error)?;
+        Ok(pick_result_dto(result))
+    }
+
+    /// Refuses later calls and invalidates snapshots and live candidates.
+    #[method]
+    fn close(&mut self) -> Result<()> {
+        self.inner.close();
+        Ok(())
+    }
+}
+
 register_module![
     version,
     build,
@@ -6338,6 +7387,9 @@ register_module![
     doc_diagnose,
     garment_fit,
     garment_fit_mesh,
+    garment_skin_mesh,
+    garment_evaluate_rules,
+    hair_engine_evaluate,
     garment_refit,
     face_validate_controls,
     expression_resolve,
@@ -6357,6 +7409,8 @@ register_module![
     doc_pick,
     skeletal_animation_pose,
     skeletal_animation_deform,
+    skeletal_animation_deform_with_correctives,
+    deform_library_evaluate,
     skeletal_animation_inverse_kinematics,
     skeletal_animation_sample,
     doc_export_glb,
@@ -6373,5 +7427,8 @@ register_module![
     audio_export_wav,
     audio_waveform,
     audio_playback_start,
-    audio_playback_control
+    audio_playback_control;
+    ProjectSession
 ];
+
+

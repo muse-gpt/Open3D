@@ -14,6 +14,8 @@ export interface BuildInfo {
     /** Revision of the neutral geometry crate this binary compiled against. */
     geometryRev: string;
     profile: 'debug' | 'release';
+    /** Whether the addon was compiled with the real hardware D3D12 channel. */
+    gpuD3d12: boolean;
 }
 
 /** The frozen basis a host must agree with before sending authoring work. */
@@ -521,6 +523,34 @@ export interface GarmentFittedMesh {
     triangles: Array<[number, number, number]>;
 }
 
+export interface GarmentSkinBone {
+    name: string;
+    bindOrigin: [number, number, number];
+    bindAxes: [[number, number, number], [number, number, number], [number, number, number]];
+    poseOrigin: [number, number, number];
+    poseAxes: [[number, number, number], [number, number, number], [number, number, number]];
+}
+
+export interface GarmentSkinWeight {
+    bone: string;
+    weight: number;
+}
+
+export interface GarmentSkin {
+    bones: GarmentSkinBone[];
+    weights: GarmentSkinWeight[][];
+}
+
+export interface SkinnedGarmentMesh {
+    pattern: string;
+    patternRevision: string;
+    topology: string;
+    bodyRevision: string;
+    vertices: Array<[number, number, number]>;
+    triangles: Array<[number, number, number]>;
+    weightSums: number[];
+}
+
 export interface FaceControlPatch {
     eyeSpacing?: number;
     eyeSize?: number;
@@ -746,8 +776,17 @@ export interface WardrobeProjectPlan {
     migrations: WardrobeMigration[];
 }
 
+/** One explicit target declaration carried by a wardrobe planning request. */
+export interface WardrobeTargetDeclaration {
+    source: string;
+    value: string;
+}
+
 export interface WardrobeProjectRequest {
     target: string;
+    /** Further explicit target declarations; every non-blank declaration must agree. */
+    path?: string;
+    declarations?: WardrobeTargetDeclaration[];
     catalog: WardrobeCatalog;
     change: WardrobeChange;
 }
@@ -831,10 +870,83 @@ export interface LocalChainResolved {
     dormantTracks: string[];
 }
 
+/** Opaque credential of one resident Rust project session state. */
+export interface NativeSessionCredential {
+    project: string;
+    generation: number;
+    serial: number;
+    revision: number;
+    candidate: string | null;
+}
+
+/** One accepted batch or undo/redo step answered by a resident project session. */
+export interface NativeSessionAnswer {
+    document: string;
+    results: Record<string, unknown>[];
+    revision: number;
+    changed: unknown;
+    credential: NativeSessionCredential;
+}
+
+/** Pinned snapshot handle answered by a resident project session. */
+export interface NativeSessionSnapshot {
+    id: number;
+    revision: number;
+    text: string;
+}
+
+/** Resident Rust project session: authoritative document, history, candidates and snapshots. */
+export interface NativeProjectSession {
+    credential(): NativeSessionCredential;
+    revision(): number;
+    canUndo(): boolean;
+    canRedo(): boolean;
+    hasCandidate(): boolean;
+    currentText(): string;
+    committedText(): string;
+    apply(commands: readonly unknown[], base?: number): NativeSessionAnswer;
+    applyCredential(commands: readonly unknown[], base: NativeSessionCredential): NativeSessionAnswer;
+    preview(commands: readonly unknown[], base?: number): ApplyEnvelope;
+    confirm(commands: readonly unknown[], credential: NativeSessionCredential): NativeSessionAnswer;
+    undo(base?: number): NativeSessionAnswer;
+    undoCredential(base: NativeSessionCredential): NativeSessionAnswer;
+    redo(base?: number): NativeSessionAnswer;
+    redoCredential(base: NativeSessionCredential): NativeSessionAnswer;
+    beginTransaction(): NativeSessionCredential;
+    commitTransaction(): NativeSessionCredential;
+    rollbackTransaction(): NativeSessionCredential;
+    snapshot(): NativeSessionSnapshot;
+    snapshotCandidate(): NativeSessionSnapshot;
+    snapshotText(id: number): string;
+    disposeSnapshot(id: number): void;
+    restoreCandidate(snapshotId: number): NativeSessionCredential;
+    save(): string;
+    change(before: string, after: string): unknown;
+    counters(): NativeSessionCounters;
+    render(request: unknown): unknown;
+    pick(request: unknown): unknown;
+    close(): void;
+}
+
+/** Actual work counters of the resident session's layered caches. */
+export interface NativeSessionCounters {
+    geometryBuilds: number;
+    assemblyEvaluations: number;
+    rigEvaluations: number;
+    skinEvaluations: number;
+    visibilityEvaluations: number;
+    materialResolves: number;
+    textureDecodes: number;
+    gpuUploads: number;
+    gpuReadbacks: number;
+}
+
 export interface NativeBinding {
     version(): string;
     build(): BuildInfo;
     contractSurface(): ContractSurface;
+    /** Resident project session constructor; omitted text creates an empty session. */
+    ProjectSession: new (text?: string) => NativeProjectSession;
     /** Canonical JSON text of a fresh document. */
     docNew(): string;
     /** Applies a batch; answers `{ document, results, revision, changes }` as an object. */
@@ -851,6 +963,53 @@ export interface NativeBinding {
     garmentRefit(request: GarmentRefitRequest): GarmentFitted;
     /** Fits a shared garment mesh source and returns its derived world-space vertices. */
     garmentFitMesh(request: GarmentMeshFitRequest): GarmentFittedMesh;
+    /** Skins a fitted garment mesh with its own bone weights and world frames. */
+    garmentSkinMesh(request: { fitted: GarmentFittedMesh; skin: GarmentSkin }): SkinnedGarmentMesh;
+    /** Evaluates rigid fasteners, region constraints and joint projection guards over a fit. */
+    garmentEvaluateRules(request: unknown): {
+        fasteners: Array<{
+            name: string;
+            anchor: string;
+            point: [number, number, number];
+            axesX: [number, number, number];
+            axesY: [number, number, number];
+            axesZ: [number, number, number];
+        }>;
+        readings: Array<{ region: string; order: number; easeMm: number; thicknessMm: number }>;
+    };
+    /** Evaluates persistent hair roots, resampling, locked lengths and motion proxies. */
+    hairEngineEvaluate(request: unknown): {
+        strands: Array<{
+            name: string;
+            region: string;
+            face: number;
+            triangle: [number, number, number];
+            barycentric: [number, number, number];
+            points: Array<[number, number, number]>;
+            arcLengthMm: number;
+            proxy: {
+                root: [number, number, number];
+                mid: [number, number, number];
+                tip: [number, number, number];
+            };
+            children: Array<{
+                childIndex: number;
+                points: Array<[number, number, number]>;
+                vertices: Array<[number, number, number]>;
+                faces: Array<[number, number, number]>;
+                normals: Array<[number, number, number]>;
+                uvs: Array<[number, number]>;
+                flow: Array<[number, number, number]>;
+                arcLengthMm: number;
+                proxy: {
+                    root: [number, number, number];
+                    mid: [number, number, number];
+                    tip: [number, number, number];
+                };
+            }>;
+        }>;
+        renderOrder: number[];
+    };
     /** Validates calibrated face controls with native f32 precision and joint zones. */
     faceValidateControls(request: FaceControlValidateRequest): boolean;
     /** Resolves expression channels through manual, automatic, emotion and calibration rules. */
@@ -924,6 +1083,22 @@ export interface NativeBinding {
     };
     /** Deforms local positions under a declared pose; answers typed positions. */
     skeletalAnimationDeform(request: unknown): { positions: Array<[number, number, number]> };
+    skeletalAnimationDeformWithCorrectives(request: unknown): {
+        positions: Array<[number, number, number]>;
+        correctives: Array<{ name: string; weight: number }>;
+    };
+    deformLibraryEvaluate(
+        library: unknown,
+        settings: readonly unknown[],
+    ): {
+        deltas: Array<[number, number, number]>;
+        byScope: Array<{
+            scope: 'body-proportion' | 'identity' | 'expression-calibration' | 'performance';
+            deltas: Array<[number, number, number]>;
+        }>;
+        parameters: Array<{ name: string; scope: 'body-proportion' | 'identity' | 'expression-calibration' | 'performance'; value: number; active: boolean }>;
+        lockedVertices: number[];
+    };
     /** Solves a two-bone chain; answers typed elbow, effector, reached and residual. */
     skeletalAnimationInverseKinematics(request: unknown): {
         elbow: [number, number, number];

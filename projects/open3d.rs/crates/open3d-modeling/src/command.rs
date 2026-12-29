@@ -738,6 +738,13 @@ pub enum ModelingCommand {
         /// Partial parameters merged over the slot/source override.
         patch: MaterialStylePatch,
     },
+    /// Removes one object's material override so the object inherits its slot again.
+    ClearObjectMaterialStyle {
+        /// Object id whose override is removed.
+        object: u32,
+        /// Material slot index.
+        slot: u16,
+    },
     /// Assigns or clears a styling texture binding and its sampler settings.
     SetTextureBinding {
         /// Material slot index.

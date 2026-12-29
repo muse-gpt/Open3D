@@ -26,11 +26,24 @@ pub struct StyledDocument {
 pub fn new_document() -> Result<String, Error> {
     MeshDocument::new().to_json()
 }
+/// Reports what changed between two revisions of a document, including the
+/// styling scope and identity differences the neutral mesh diff cannot see.
+pub fn diff_report(before: &str, after: &str) -> Result<(media_mesh::ChangeSet, crate::change::StylingChange), Error> {
+    let earlier = decode_styled(before)?;
+    let later = decode_styled(after)?;
+    let report = crate::change::ChangeReport::between(
+        &earlier.document,
+        &earlier.styling,
+        &earlier.semantics,
+        &later.document,
+        &later.styling,
+        &later.semantics,
+    );
+    Ok((report.changes, report.styling))
+}
 /// Reports what changed between two revisions of a document.
 pub fn diff_typed(before: &str, after: &str) -> Result<media_mesh::ChangeSet, Error> {
-    let earlier = decode_document(before)?;
-    let later = decode_document(after)?;
-    Ok(later.changes_since(&earlier))
+    diff_report(before, after).map(|(changes, _)| changes)
 }
 /// Gives restored content a newer revision and returns the canonical text.
 ///

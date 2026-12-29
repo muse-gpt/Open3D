@@ -29,7 +29,8 @@ import type { ModelInstanceRef, ModelParamSpec } from './model.js';
 import { native } from './native.js';
 import { applyPreset, capturePreset, listPresets, lookupPreset, parsePreset, serializePreset } from './preset.js';
 import type { ModelPreset } from './preset.js';
-import { Project } from './project.js';
+import { Project, sameCredential } from './project.js';
+import type { ProjectCredential } from './project.js';
 
 export type WorkbenchMode = 'editor' | 'viewer';
 
@@ -232,6 +233,8 @@ export class WorkbenchSession {
     private outfitPreview: {
         token: string;
         baseRevision: number;
+        /** Exact project state the preview was planned against. */
+        credential: ProjectCredential;
         root: string;
         catalogFingerprint: string;
         plan: WardrobeProjectPlan;
@@ -356,6 +359,27 @@ export class WorkbenchSession {
     }
 
     private checkRevision(request: Record<string, unknown>): void {
+        // An explicit credential binds the exact project state; a bare number
+        // only compares the revision and is refused once a rollback reused it.
+        if (request.credential !== undefined && request.credential !== null) {
+            const declared = request.credential;
+            if (typeof declared !== 'object' || Array.isArray(declared)) {
+                throw new Error('invalid_input: `credential` must be a project credential');
+            }
+            const expected = declared as Partial<ProjectCredential>;
+            const current = this.project.credential;
+            if (expected.project !== current.project) {
+                throw new Error(
+                    `stale_session: the request names project \`${String(expected.project)}\`, the live project is \`${current.project}\``,
+                );
+            }
+            if (!sameCredential(expected as ProjectCredential, current)) {
+                throw new Error(
+                    `stale_revision: the request names generation ${String(expected.generation)} serial ${String(expected.serial)} revision ${String(expected.revision)} candidate ${expected.candidate ?? 'none'}, the project is at generation ${current.generation} serial ${current.serial} revision ${current.revision} candidate ${current.candidate ?? 'none'}`,
+                );
+            }
+            return;
+        }
         const declared = request.baseRevision ?? request.revision;
         if (typeof declared === 'number' && declared !== this.project.revision) {
             throw new Error(`stale_revision: the project is at revision ${this.project.revision}, the request was for ${declared}`);
@@ -682,22 +706,27 @@ export class WorkbenchSession {
                     throw new Error('invalid_input: wardrobe.preview needs a `wardrobe` request object');
                 }
                 const record = payload as Record<string, unknown>;
-                const explicitTarget =
-                    typeof request.target === 'string'
-                        ? request.target
-                        : typeof request.path === 'string'
-                          ? request.path
-                          : typeof record.target === 'string'
-                            ? record.target
-                            : '';
                 if (!record.catalog || typeof record.catalog !== 'object' || Array.isArray(record.catalog)) {
                     throw new Error('invalid_input: wardrobe.preview needs a `catalog` object');
                 }
                 if (!record.change || typeof record.change !== 'object' || Array.isArray(record.change)) {
                     throw new Error('invalid_input: wardrobe.preview needs a `change` object');
                 }
+                // Every explicit target declaration travels to the native
+                // planner; it refuses conflicting declarations as one error
+                // instead of a precedence chain silently dropping the rest.
+                const declarations: { source: string; value: string }[] = [];
+                if (typeof request.target === 'string' && request.target.trim() !== '') {
+                    declarations.push({ source: 'request.target', value: request.target });
+                }
+                if (typeof request.path === 'string' && request.path.trim() !== '') {
+                    declarations.push({ source: 'request.path', value: request.path });
+                }
+                if (typeof record.target === 'string' && record.target.trim() !== '') {
+                    declarations.push({ source: 'wardrobe.target', value: record.target });
+                }
                 const catalog = record.catalog as WardrobeCatalog;
-                const projectRequest = JSON.parse(JSON.stringify({ target: explicitTarget, catalog, change: record.change })) as WardrobeProjectRequest;
+                const projectRequest = JSON.parse(JSON.stringify({ target: '', declarations, catalog, change: record.change })) as WardrobeProjectRequest;
                 const fingerprint = catalogFingerprint(catalog);
                 let plan;
                 try {
@@ -716,9 +745,11 @@ export class WorkbenchSession {
                         ...plan.report.hiddenRegions,
                     ]),
                 ].sort();
+                const credential = this.project.credential;
                 this.outfitPreview = {
                     token,
-                    baseRevision: this.project.revision,
+                    baseRevision: credential.revision,
+                    credential,
                     root: plan.target,
                     catalogFingerprint: fingerprint,
                     plan,
@@ -730,7 +761,7 @@ export class WorkbenchSession {
                     revision: this.project.revision,
                     preview: {
                         token,
-                        baseRevision: this.project.revision,
+                        baseRevision: credential.revision,
                         target: plan.target,
                         accepted: plan.accepted,
                         status: plan.status,
@@ -756,12 +787,14 @@ export class WorkbenchSession {
                 if (!this.outfitPreview || this.outfitPreview.token !== token) {
                     throw new Error('stale_preview: the outfit preview is no longer active');
                 }
-                if (this.outfitPreview.baseRevision !== this.project.revision) {
+                const planned = this.outfitPreview.credential;
+                const current = this.project.credential;
+                if (!sameCredential(planned, current)) {
                     throw new Error(
-                        `stale_preview: the project moved from revision ${this.outfitPreview.baseRevision} to ${this.project.revision}`,
+                        `stale_preview: the preview was planned at generation ${planned.generation} serial ${planned.serial} revision ${planned.revision} candidate ${planned.candidate ?? 'none'}, the project is at generation ${current.generation} serial ${current.serial} revision ${current.revision} candidate ${current.candidate ?? 'none'}`,
                     );
                 }
-                const { baseRevision, root, catalogFingerprint: boundFingerprint, request: projectRequest, changes } = this.outfitPreview;
+                const { credential, root, catalogFingerprint: boundFingerprint, request: projectRequest, changes } = this.outfitPreview;
                 if (catalogFingerprint(projectRequest.catalog) !== boundFingerprint) {
                     throw new Error('stale_preview: the bound catalog revisions moved since the preview was taken');
                 }
@@ -816,7 +849,7 @@ export class WorkbenchSession {
                     { kind: 'record-model', record: { ...record, params } },
                 ];
                 try {
-                    this.project.edit(commands, { base: baseRevision });
+                    this.project.edit(commands, { base: credential });
                 }
                 catch (error) {
                     throw inputError(error);
@@ -946,8 +979,9 @@ export class WorkbenchSession {
             }
             case 'project.save': {
                 this.checkSession(request);
-                const revision = this.project.revision;
-                const text = this.project.current().text;
+                const revision = this.project.committed().revision;
+                // Formal saves write the committed state only; a live candidate is never leaked to disk.
+                const text = this.project.committed().text;
                 const requested = typeof request.path === 'string' && request.path.length > 0 ? resolve(request.path) : this.projectPath;
                 if (requested === undefined) {
                     return { sessionId: this.sessionId, revision, saved: false, dirty: this.dirty, text };
@@ -991,7 +1025,8 @@ export class WorkbenchSession {
                         : `${base}.${format}`;
                 if (target === undefined) throw new Error('invalid_input: export.start needs a `path` when the session has no project file');
                 const options = (request.options ?? {}) as { generator?: string; fps?: number; clips?: readonly string[]; name?: string };
-                const document = this.project.current();
+                // Formal exports read the committed document only, never a live candidate.
+                const document = this.project.committed();
                 if (format === 'wav' && document.audioState() === null) {
                     throw new Error('invalid_input: the project has no audio timeline to export');
                 }

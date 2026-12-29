@@ -25,6 +25,7 @@ import type {
     WardrobeProjectVisibility,
     WardrobeReport,
     WardrobeStatus,
+    WardrobeTargetDeclaration,
 } from './native.js';
 
 export type {
@@ -49,6 +50,7 @@ export type {
     WardrobeProjectVisibility,
     WardrobeReport,
     WardrobeStatus,
+    WardrobeTargetDeclaration,
 };
 
 /** Evaluates one outfit over a capability catalog. */

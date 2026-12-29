@@ -273,6 +273,198 @@ pub fn deform_typed(
     Ok(DeformResult { positions: moved })
 }
 
+/// The space a pose corrective's offsets are authored in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoseCorrectiveSpace {
+    /// Offsets are added to the bind positions before the single skin pass.
+    Bind,
+    /// Offsets are added after the single skin pass, in skeleton space.
+    Pose,
+}
+
+/// One angle-to-weight key of a pose corrective curve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoseCorrectiveKey {
+    /// Driver joint turn in degrees.
+    pub degrees: f32,
+    /// Corrective weight at this turn, in `0..=1`.
+    pub weight: f32,
+}
+
+/// One joint-angle driven corrective shape.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoseCorrectiveDeclaration {
+    /// Unique corrective name; repeating it is refused so it cannot be applied twice.
+    pub name: String,
+    /// Joint whose local turn drives the curve.
+    pub joint: String,
+    /// Driver axis in the joint's own rest space.
+    pub axis: Vec3,
+    /// Space in which `deltas` are authored and applied exactly once.
+    pub space: PoseCorrectiveSpace,
+    /// Piecewise-linear curve keys, sorted by strictly increasing degrees.
+    pub curve: Vec<PoseCorrectiveKey>,
+    /// Per-vertex offsets in millimetres, in the same order as the skin positions.
+    pub deltas: Vec<Vec3>,
+}
+
+/// One evaluated corrective weight in declaration order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoseCorrectiveWeight {
+    /// Corrective name.
+    pub name: String,
+    /// Weight sampled from the driver's turn.
+    pub weight: f32,
+}
+
+/// Deformed positions plus the corrective weights the pose actually applied.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CorrectedDeformResult {
+    /// Deformed positions in the same space, in input order.
+    pub positions: Vec<Vec3>,
+    /// Evaluated weights in declaration order.
+    pub correctives: Vec<PoseCorrectiveWeight>,
+}
+
+fn signed_twist_degrees(rotation: Quat, axis: Vec3) -> Result<f32, Error> {
+    let length = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    if !length.is_finite() || length <= 1e-9 {
+        return Err(Error::invalid_input("pose corrective axis has no direction"));
+    }
+    let axis = [axis[0] / length, axis[1] / length, axis[2] / length];
+    let twist = 2.0 * (rotation.x * axis[0] + rotation.y * axis[1] + rotation.z * axis[2]).atan2(rotation.w);
+    let mut degrees = twist.to_degrees();
+    while degrees > 180.0 {
+        degrees -= 360.0;
+    }
+    while degrees <= -180.0 {
+        degrees += 360.0;
+    }
+    Ok(degrees)
+}
+
+fn sample_corrective_curve(curve: &[PoseCorrectiveKey], degrees: f32) -> Result<f32, Error> {
+    if curve.is_empty() {
+        return Err(Error::invalid_input("pose corrective curve has no keys"));
+    }
+    for (index, key) in curve.iter().enumerate() {
+        if !key.degrees.is_finite() || !key.weight.is_finite() {
+            return Err(Error::invalid_input("pose corrective key is not finite"));
+        }
+        if !(0.0..=1.0).contains(&key.weight) {
+            return Err(Error::invalid_input("pose corrective weight is outside 0..=1"));
+        }
+        if index > 0 && key.degrees <= curve[index - 1].degrees {
+            return Err(Error::invalid_input("pose corrective curve degrees must strictly increase"));
+        }
+    }
+    if degrees <= curve[0].degrees {
+        return Ok(curve[0].weight);
+    }
+    let last = curve[curve.len() - 1];
+    if degrees >= last.degrees {
+        return Ok(last.weight);
+    }
+    for pair in curve.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if degrees >= a.degrees && degrees <= b.degrees {
+            let t = (degrees - a.degrees) / (b.degrees - a.degrees);
+            return Ok(a.weight + (b.weight - a.weight) * t);
+        }
+    }
+    Ok(last.weight)
+}
+
+/// Deforms positions with skinning and applies joint-angle driven pose correctives once.
+///
+/// Bind-space offsets join the bind positions before the single skin pass; pose-space
+/// offsets join the skinned positions after it. A corrective name may appear only once
+/// in a request so one layer is never applied in both spaces.
+pub fn deform_with_correctives_typed(
+    declaration: &SkeletonDeclaration,
+    clamp: bool,
+    node: open3d_types::Trs,
+    positions: &[Vec3],
+    influences: &[Vec<InfluenceDeclaration>],
+    correctives: &[PoseCorrectiveDeclaration],
+) -> Result<CorrectedDeformResult, Error> {
+    let (skeleton, mut pose, ids) = evaluate(declaration)?;
+    if clamp {
+        pose.clamp(&skeleton);
+    }
+    let node = node.affine()?;
+    let skin = Skin::bind(&skeleton, node)?;
+    let mut resolved_input = Vec::with_capacity(influences.len());
+    for (index, links) in influences.iter().enumerate() {
+        let mut resolved = Vec::with_capacity(links.len());
+        for link in links {
+            let joint = *ids
+                .get(&link.joint)
+                .ok_or_else(|| Error::invalid_input(format!("vertex {index} names the unknown joint `{}`", link.joint)))?;
+            resolved.push(Influence { joint, weight: link.weight });
+        }
+        resolved_input.push(resolved);
+    }
+
+    let mut evaluated = Vec::with_capacity(correctives.len());
+    let mut seen = BTreeMap::new();
+    for corrective in correctives {
+        if corrective.name.is_empty() {
+            return Err(Error::invalid_input("pose corrective name is empty"));
+        }
+        if seen.insert(corrective.name.clone(), ()).is_some() {
+            return Err(Error::invalid_input(format!(
+                "pose corrective `{}` is declared more than once; apply it once in one space",
+                corrective.name
+            )));
+        }
+        let joint = *ids
+            .get(&corrective.joint)
+            .ok_or_else(|| Error::invalid_input(format!("pose corrective `{}` names the unknown joint `{}`", corrective.name, corrective.joint)))?;
+        if corrective.deltas.len() != positions.len() {
+            return Err(Error::invalid_input(format!(
+                "pose corrective `{}` has {} deltas for {} positions",
+                corrective.name,
+                corrective.deltas.len(),
+                positions.len()
+            )));
+        }
+        if corrective.deltas.iter().any(|delta| delta.iter().any(|value| !value.is_finite())) {
+            return Err(Error::invalid_input(format!("pose corrective `{}` has a non-finite delta", corrective.name)));
+        }
+        let degrees = signed_twist_degrees(pose.rotation(joint), corrective.axis)?;
+        let weight = sample_corrective_curve(&corrective.curve, degrees)?;
+        evaluated.push((corrective, weight));
+    }
+
+    let mut bind_positions = positions.to_vec();
+    for (corrective, weight) in &evaluated {
+        if corrective.space == PoseCorrectiveSpace::Bind && *weight != 0.0 {
+            for (target, delta) in bind_positions.iter_mut().zip(&corrective.deltas) {
+                for axis in 0..3 {
+                    target[axis] += delta[axis] * *weight;
+                }
+            }
+        }
+    }
+    let world = skeleton.world(&pose)?;
+    let mut moved = skin.deform(&bind_positions, &resolved_input, &world, &node)?;
+    for (corrective, weight) in &evaluated {
+        if corrective.space == PoseCorrectiveSpace::Pose && *weight != 0.0 {
+            for (target, delta) in moved.iter_mut().zip(&corrective.deltas) {
+                for axis in 0..3 {
+                    target[axis] += delta[axis] * *weight;
+                }
+            }
+        }
+    }
+    let correctives = evaluated
+        .into_iter()
+        .map(|(corrective, weight)| PoseCorrectiveWeight { name: corrective.name.clone(), weight })
+        .collect();
+    Ok(CorrectedDeformResult { positions: moved, correctives })
+}
+
 /// Solves a two-bone chain and reports what it could not reach.
 pub fn ik_typed(request: &InverseKinematicsRequest) -> Result<InverseKinematicsSolution, Error> {
     let solution = solve_two_bone(request.head, request.joint, request.end, request.target, request.pole)?;

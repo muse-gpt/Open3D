@@ -731,6 +731,43 @@ fn qualified_roots(document: &MeshDocument, catalog: &Catalog) -> Vec<RootCandid
     candidates
 }
 
+/// Reconciles every explicit wardrobe target declaration carried by one request.
+///
+/// Each entry is `(source, value)`, for example `("target", "left")` and
+/// `("path", "right")`. Blank values are ignored; the remaining values must
+/// all agree. A conflict is refused with `target_conflict` before any planning
+/// or write, naming every source and value.
+///
+/// # Errors
+/// `target_conflict` when two declarations name different targets.
+pub fn reconcile_project_targets<'a>(declared: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<String, Error> {
+    let mut chosen: Option<(&str, &str)> = None;
+    let mut listed: Vec<String> = Vec::new();
+    for (source, value) in declared {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        listed.push(format!("{source}=`{trimmed}`"));
+        match chosen {
+            None => chosen = Some((source, trimmed)),
+            Some((first_source, first)) if first != trimmed => {
+                return Err(wardrobe_error(
+                    "target_conflict",
+                    format!("wardrobe targets conflict: {first_source} names `{first}` but {source} names `{trimmed}`"),
+                    vec![
+                        ("declared", listed.join(", ")),
+                        ("expected", first.to_owned()),
+                        ("actual", trimmed.to_owned()),
+                    ],
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(chosen.map_or_else(String::new, |(_, value)| value.to_owned()))
+}
+
 /// Resolves the explicit or implicit wardrobe target to a qualified root path.
 ///
 /// An empty target resolves to the sole qualified root. Missing, ambiguous,
@@ -1246,5 +1283,22 @@ mod project_target_tests {
         assert!(migration.is_some(), "the stray part is listed as a preview migration");
         assert!(migration.unwrap().params.contains(&"$o3d/outfit.worn.ghost".to_owned()));
         assert!(!plan.migrations.iter().any(|entry| entry.record == "left"), "the root record is never a stray migration");
+    }
+
+    #[test]
+    fn conflicting_target_declarations_are_refused_before_planning() {
+        // Every conflicting pair is refused with the same stable code.
+        let conflict = reconcile_project_targets([("request.target", "left"), ("request.path", "right")]).unwrap_err();
+        assert_eq!(conflict.code(), "target_conflict");
+        assert!(conflict.message.contains("request.target names `left`"), "names the first declaration: {}", conflict.message);
+        assert!(conflict.message.contains("request.path names `right`"), "names the conflicting declaration: {}", conflict.message);
+
+        let nested = reconcile_project_targets([("wardrobe.target", "left"), ("path", "right")]).unwrap_err();
+        assert_eq!(nested.code(), "target_conflict");
+
+        // Blank declarations are ignored; agreeing declarations collapse to one target.
+        assert_eq!(reconcile_project_targets([("target", ""), ("path", "  ")]).unwrap(), "");
+        assert_eq!(reconcile_project_targets([("target", "left"), ("path", "left")]).unwrap(), "left");
+        assert_eq!(reconcile_project_targets([("target", ""), ("path", "right")]).unwrap(), "right");
     }
 }

@@ -1311,6 +1311,8 @@ enum CommandDto {
     SetModelPort { path: String, port: String, capability: String, version: Option<u32> },
     SetMaterialStyle { slot: u16, style: MaterialStylePatchDto },
     SetObjectMaterialStyle { object: u32, slot: u16, style: MaterialStylePatchDto },
+    /// Removes one object's material override so it inherits the slot again.
+    ClearObjectMaterialStyle { object: u32, slot: u16 },
     SetTextureBinding {
         slot: u16,
         usage: String,
@@ -1974,6 +1976,9 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand, String> {
         CommandDto::SetObjectMaterialStyle { object, slot, style } => CoreCommand::Modeling(
             ModelingCommand::SetObjectMaterialStyle { object, slot, patch: style_patch_into_core(style)? },
         ),
+        CommandDto::ClearObjectMaterialStyle { object, slot } => {
+            CoreCommand::Modeling(ModelingCommand::ClearObjectMaterialStyle { object, slot })
+        }
         CommandDto::SetTextureBinding { slot, usage, texture, wrap_u, wrap_v, filter, channel } => {
             let usage = texture_usage_style_into_core(usage)?;
             let patch = TextureBindingPatch {
@@ -2059,7 +2064,7 @@ fn doc_apply(document: String, commands: Vec<CommandDto>, request: Option<ApplyR
         document: result.document,
         results: result.results.into_iter().map(command_result_dto).collect(),
         revision: result.revision,
-        changes: change_set_dto(result.changes),
+        changes: change_set_dto(result.changes, result.styling),
     })
 }
 
@@ -2804,8 +2809,8 @@ fn local_chain_apply(request: LocalChainApplyRequestDto) -> Result<LocalChainApp
 /// Reports what changed between two document revisions.
 #[wasm_function(js_name = "docDiff")]
 fn doc_diff(before: String, after: String) -> Result<ChangeSetDto, String> {
-    let changes = doc::diff_typed(&before, &after).map_err(failure)?;
-    Ok(change_set_dto(changes))
+    let (changes, styling) = doc::diff_report(&before, &after).map_err(failure)?;
+    Ok(change_set_dto(changes, styling))
 }
 
 /// Stamps restored content with a newer revision.
@@ -4955,6 +4960,25 @@ struct ClipChangeDto {
 }
 
 #[wasm_object]
+struct ObjectStyleChangeDto {
+    object: u32,
+    slot: u16,
+}
+
+#[wasm_object]
+struct StylingChangeDto {
+    material_slots: Vec<u16>,
+    object_styles: Vec<ObjectStyleChangeDto>,
+    surfaces: bool,
+    bindings: bool,
+    outline: bool,
+    material_outlines: bool,
+    group_outlines: bool,
+    normals: bool,
+    display: bool,
+}
+
+#[wasm_object]
 struct ChangeSetDto {
     definitions: Vec<DefinitionChangeDto>,
     objects: Vec<ObjectChangeDto>,
@@ -4965,6 +4989,7 @@ struct ChangeSetDto {
     clips: Vec<ClipChangeDto>,
     audio: Option<String>,
     models: Option<String>,
+    styling: StylingChangeDto,
 }
 
 #[wasm_object(deny_unknown_fields)]
@@ -5316,8 +5341,19 @@ fn id_delta_dto(delta: change::IdDelta) -> IdDeltaDto {
     IdDeltaDto { before: delta.before, after: delta.after, kept: delta.kept, added: delta.added, removed: delta.removed }
 }
 
-fn change_set_dto(changes: change::ChangeSet) -> ChangeSetDto {
+fn change_set_dto(changes: change::ChangeSet, styling: change::StylingChange) -> ChangeSetDto {
     ChangeSetDto {
+        styling: StylingChangeDto {
+            material_slots: styling.material_slots,
+            object_styles: styling.object_styles.into_iter().map(|entry| ObjectStyleChangeDto { object: entry.object, slot: entry.slot }).collect(),
+            surfaces: styling.surfaces,
+            bindings: styling.bindings,
+            outline: styling.outline,
+            material_outlines: styling.material_outlines,
+            group_outlines: styling.group_outlines,
+            normals: styling.normals,
+            display: styling.display,
+        },
         definitions: changes
             .definitions
             .into_iter()

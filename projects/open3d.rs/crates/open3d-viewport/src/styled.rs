@@ -1172,7 +1172,7 @@ pub(crate) fn render_passes(
                     let base = scene.slot(buffers.materials[index]).unwrap_or(&empty_slot);
                     if let Some(style) = scene.styling.object_style(buffers.object_ids[index], buffers.materials[index]) {
                         let mut slot = base.clone();
-                        slot.style = style.clone();
+                        slot.style = style;
                         image.extend_from_slice(&shade_material(&scene, &buffers, index, &slot));
                     } else {
                         image.extend_from_slice(&shade_material(&scene, &buffers, index, base));
@@ -1190,7 +1190,7 @@ pub(crate) fn render_passes(
                     let base = scene.slot(buffers.materials[index]).unwrap_or(&empty_slot);
                     if let Some(style) = scene.styling.object_style(buffers.object_ids[index], buffers.materials[index]) {
                         let mut slot = base.clone();
-                        slot.style = style.clone();
+                        slot.style = style;
                         image.extend_from_slice(&shade_toon(&scene, &buffers, index, &slot));
                     } else {
                         image.extend_from_slice(&shade_toon(&scene, &buffers, index, base));

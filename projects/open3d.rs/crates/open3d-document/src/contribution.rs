@@ -212,19 +212,7 @@ impl SceneContributions {
                             contribution.target.as_str()
                         ))
                     })?;
-                    let base = styling
-                        .object_style(object, slot)
-                        .cloned()
-                        .unwrap_or_else(|| styling.style_for(slot));
-                    let resolved = patch.apply(Some(&base))?;
-                    resolved.validate()?;
-                    // 实例级窄峰同样需要 mask 才能按区域加权；诊断带上对象与槽。
-                    if resolved.narrow_weight > 0.0 && styling.binding(slot, crate::style::TextureUsageStyle::Mask).is_none() {
-                        return Err(Error::invalid_input(format!(
-                            "contributions: object {object} slot {slot} narrowWeight needs a mask texture binding (usage mask)"
-                        )));
-                    }
-                    styling.set_object_style(object, slot, resolved);
+                    styling.apply_object_style(object, slot, patch)?;
                 }
             }
         }

@@ -449,6 +449,13 @@ export type Command =
           readonly style: MaterialStylePatch;
       }
     | {
+          readonly kind: 'clear-object-material-style';
+          /** Target object id whose override is removed. */
+          readonly object: number;
+          /** Material slot index. */
+          readonly slot: number;
+      }
+    | {
           readonly kind: 'define-surface-region';
           /** Definition whose shared surface carries the region. */
           readonly definition: number;
@@ -1980,6 +1987,27 @@ export interface ChangeSet {
     readonly audio?: PresenceChange;
     /** Present when the persisted model instance records changed. */
     readonly models?: PresenceChange;
+    /** Styling scope of the same edit; present on reports produced by this build. */
+    readonly styling?: StylingChange;
+}
+
+/** One `(object, slot)` pair whose sparse material override changed. */
+export interface ObjectStyleChange {
+    readonly object: number;
+    readonly slot: number;
+}
+
+/** Styling scope of one edit, compared category by category. */
+export interface StylingChange {
+    readonly materialSlots: readonly number[];
+    readonly objectStyles: readonly ObjectStyleChange[];
+    readonly surfaces: boolean;
+    readonly bindings: boolean;
+    readonly outline: boolean;
+    readonly materialOutlines: boolean;
+    readonly groupOutlines: boolean;
+    readonly normals: boolean;
+    readonly display: boolean;
 }
 
 /** Which result shape each command kind answers with. */
@@ -2088,12 +2116,15 @@ export interface Commit<C extends readonly Command[] = readonly Command[]> {
 /** Options of one atomic batch. */
 export interface EditOptions {
     /**
-     * Revision the caller believes it is editing.
+     * Revision the caller believes it is editing, or the opaque project
+     * credential it was planned against (`Project.credential`).
      *
-     * The batch is refused as `stale_revision` when the document has moved on,
-     * so a host working from an outdated copy cannot overwrite unseen work.
+     * A bare number is refused as `stale_revision` when the document has moved
+     * on or when a rollback made that revision number ambiguous; a credential
+     * also binds the project identity, session generation, monotonic serial
+     * and live candidate, so an expired plan can never become valid again.
      */
-    readonly base?: number;
+    readonly base?: number | { readonly project: string; readonly generation: number; readonly serial: number; readonly revision: number; readonly candidate: string | null };
     /**
      * Cancels the batch before it starts. An aborted signal is refused as
      * `cancelled` and leaves the document and its revision untouched.
@@ -2143,10 +2174,12 @@ export class ModelDocument {
         }
         // Commands travel as decoded values and the answer keeps the canonical
         // document as text, so no host-side JSON parsing or re-stringifying is
-        // needed and Node and the browser take the same path.
-        const envelope = options.base === undefined
+        // needed and Node and the browser take the same path. A credential is
+        // validated by the owning Project; a bare document only sees its revision.
+        const base = typeof options.base === 'number' ? options.base : options.base?.revision;
+        const envelope = base === undefined
             ? native.docApply(this.text, commands)
-            : native.docApply(this.text, commands, { base: options.base });
+            : native.docApply(this.text, commands, { base });
         // The core answers positional records; stamping each answer with the
         // command kind it came from lets a caller narrow results without casts.
         const results = envelope.results.map((result, index) => ({ ...result, kind: commands[index]!.kind })) as unknown as CommandResults<C>;

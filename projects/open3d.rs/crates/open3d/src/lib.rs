@@ -9,7 +9,7 @@
 pub mod batch;
 pub mod session;
 
-pub use session::{Project, SessionApplyResult, SessionStep};
+pub use session::{EvaluationCounters, Project, SessionApplyResult, SessionStep};
 
 pub mod audio {
     //! Timeline audio tracks, assets, mixing, export and waveforms.
@@ -51,8 +51,8 @@ pub mod doc {
         check_document, check_typed, evaluate_document, evaluate_typed, CheckOptions, EvaluatedJoint, EvaluatedMorph, EvaluatedObject,
         EvaluationResult, EvaluateOptions, RenderClip, RenderPose,
     };
-    pub use open3d_document::doc::{diff_typed, new_document, stamp_typed};
-    pub use open3d_document::{DocumentSession, Snapshot};
+    pub use open3d_document::doc::{diff_report, diff_typed, new_document, stamp_typed};
+    pub use open3d_document::{DocumentSession, SessionCredential, Snapshot};
     pub use media_semantics::{
         DefinitionRef, EvolutionStep, ObservationRequest, ObservationTicket, Observed, RunState,
     };
@@ -96,6 +96,23 @@ pub mod garment {
 pub mod garment_geometry {
     //! Derived garment mesh vertices read back from the fitted envelopes.
     pub use open3d_modeling::garment_geometry::*;
+}
+pub mod garment_rules {
+    //! Rigid fasteners, region thickness/ease constraints and joint projection guards.
+    pub use open3d_modeling::garment_rules::*;
+}
+pub mod garment_skin {
+    //! Independent garment skin weights and skeletal deformation.
+    pub use open3d_modeling::garment_skin::*;
+}
+
+pub mod hair_engine {
+    //! Persistent hair roots, arc-length resampling, locked lengths and motion proxies.
+    pub use open3d_modeling::hair_engine::*;
+}
+pub mod deform_library {
+    //! Shape deformation asset library with signed ends, scope separation, limits and locked regions.
+    pub use open3d_modeling::deform_library::*;
 }
 
 pub mod wardrobe {

@@ -396,6 +396,106 @@ pub struct StyledEvaluation {
     registry: std::cell::RefCell<styled::TextureRegistry>,
 }
 
+/// Subject prepared before any camera-dependent visibility evaluation.
+///
+/// Resolves the model layer, applies pose/clip and bakes authored normal
+/// overrides once. Changing only the camera or the visibility options reuses
+/// this identity-stage result and runs the Boost visibility evaluator alone.
+#[derive(Clone, Debug)]
+pub struct PreparedSubject {
+    resolved: MeshDocument,
+    subject: MeshDocument,
+    feed: MeshDocument,
+    styled: bool,
+}
+
+/// Resolves the model layer, applies the pose or clip and bakes authored
+/// normal overrides into one reusable subject.
+pub fn prepare_styled(
+    document: &MeshDocument,
+    styling: &Styling,
+    pose: Option<&RenderPose>,
+    clip: Option<&RenderClip>,
+) -> Result<PreparedSubject, Error> {
+    let resolved = open3d_modeling::model::resolve_models(document)?;
+    let subject = subject_document(&resolved, pose, clip)?;
+    let styled = !styling.is_empty();
+    let feed = if styled {
+        let mut baked = subject.clone();
+        bake_styling_normals(&mut baked, styling)?;
+        baked
+    } else {
+        subject.clone()
+    };
+    Ok(PreparedSubject { resolved, subject, feed, styled })
+}
+
+impl PreparedSubject {
+    /// Whether the prepared subject carries a styled normal feed.
+    #[must_use]
+    pub fn is_styled(&self) -> bool {
+        self.styled
+    }
+
+    /// Rebakes only the styled normal feed from the retained subject; geometry
+    /// and skin work are untouched when styles are added or cleared.
+    pub fn refresh_styling(&mut self, document: &MeshDocument, styling: &Styling) -> Result<(), Error> {
+        self.feed = self.subject.clone();
+        self.styled = !styling.is_empty();
+        if self.styled {
+            bake_styling_normals(&mut self.feed, styling)?;
+        }
+        self.refresh_appearance(document)?;
+        Ok(())
+    }
+
+    /// Refreshes material appearance and per-object material overrides on the
+    /// prepared feed without resolving models or rebuilding geometry/skin.
+    pub fn refresh_appearance(&mut self, document: &MeshDocument) -> Result<(), Error> {
+        for (index, material) in document.materials().iter().enumerate() {
+            let slot = u16::try_from(index).map_err(|_| Error::invalid_input("material slot index exceeds u16"))?;
+            if index >= self.feed.materials().len() {
+                self.feed.add_material(&material.name, &material.color)?;
+            }
+            self.feed.update_material(slot, &material.color)?;
+            self.feed.set_material_base_factor(slot, material.base_color_factor)?;
+            self.feed.set_material_pbr_factors(slot, material.metallic_factor, material.roughness_factor, material.normal_scale)?;
+            self.feed.set_material_surface(slot, material.alpha_mode, material.alpha_cutoff, material.double_sided)?;
+        }
+        let previous: Vec<(media_mesh::ObjectId, Vec<u16>)> = self
+            .feed
+            .objects()
+            .iter()
+            .map(|object| (object.id, object.material_overrides.keys().copied().collect()))
+            .collect();
+        for (id, slots) in previous {
+            for slot in slots {
+                self.feed.set_material_override(id, slot, None)?;
+            }
+        }
+        for object in document.objects() {
+            for (&slot, &target) in &object.material_overrides {
+                self.feed.set_material_override(object.id, slot, Some(target))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs the single camera/size-dependent visibility evaluation on this
+    /// already prepared subject.
+    pub fn evaluate(&self, camera: &Camera, width: u32, height: u32, options: &ReviewOptions) -> Result<StyledEvaluation, Error> {
+        let evaluated = media_viewport::evaluate(&self.feed, camera, width, height, options, &media_viewport::StyleOverrides::inherited())?;
+        Ok(StyledEvaluation {
+            resolved: self.resolved.clone(),
+            subject: self.subject.clone(),
+            feed: self.feed.clone(),
+            evaluated,
+            styled: self.styled,
+            registry: std::cell::RefCell::default(),
+        })
+    }
+}
+
 /// Resolves the model layer, applies the pose or clip, bakes authored normal
 /// overrides and runs the single Boost visibility evaluation once.
 ///
@@ -412,25 +512,7 @@ pub fn evaluate_styled(
     clip: Option<&RenderClip>,
     options: &ReviewOptions,
 ) -> Result<StyledEvaluation, Error> {
-    let resolved = open3d_modeling::model::resolve_models(document)?;
-    let subject = subject_document(&resolved, pose, clip)?;
-    let styled = !styling.is_empty();
-    let feed = if styled {
-        let mut baked = subject.clone();
-        bake_styling_normals(&mut baked, styling)?;
-        baked
-    } else {
-        subject.clone()
-    };
-    let evaluated = media_viewport::evaluate(&feed, camera, width, height, options, &media_viewport::StyleOverrides::inherited())?;
-    Ok(StyledEvaluation {
-        resolved,
-        subject,
-        feed,
-        evaluated,
-        styled,
-        registry: std::cell::RefCell::default(),
-    })
+    prepare_styled(document, styling, pose, clip)?.evaluate(camera, width, height, options)
 }
 
 /// Shades the requested passes from one already-evaluated frame.
@@ -453,6 +535,15 @@ pub fn render_evaluation(evaluation: &StyledEvaluation, styling: &Styling, reque
         }
     }
     encode_review(review, evaluation.resolved.revision)
+}
+
+/// Drops device-owned GPU resources only.
+///
+/// CPU prepared subjects, visibility frames and texture bitmaps are untouched;
+/// the next GPU request creates a fresh device and re-uploads its resources.
+pub fn invalidate_gpu_device() {
+    #[cfg(all(windows, feature = "gpu-d3d12"))]
+    gpu::invalidate_device();
 }
 
 /// Resident texture usage of the retained frame: decode / upload / readback

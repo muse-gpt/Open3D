@@ -525,3 +525,74 @@ test('a single root resolves an implicit target; an explicit right root touches 
     assert.ok(rightPlan.visibility.some((entry) => entry.object === 9 && entry.visible === true));
     assert.ok(!rightPlan.visibility.some((entry) => entry.object < 7), 'no left-instance object is touched');
 });
+
+test('conflicting explicit wardrobe targets are refused as one error with zero writes', () => {
+    const project = characterProject();
+    const session = new WorkbenchSession(project, { sessionId: 'wardrobe-target-conflict' });
+    let id = 0;
+    const ask = (request) => session.handle({ id: ++id, sessionId: 'wardrobe-target-conflict', ...request });
+    const revision = project.revision;
+    const before = project.current().text;
+    const change = emptyChange({ variants: [{ name: 'coat.sealed', value: 'coat.open-back' }] });
+    const cases = [
+        { request: { target: 'left', path: 'right' }, sources: ['request.target', 'request.path'] },
+        { request: { target: 'left', wardrobe: { target: 'right' } }, sources: ['request.target', 'wardrobe.target'] },
+        { request: { path: 'left', wardrobe: { target: 'right' } }, sources: ['request.path', 'wardrobe.target'] },
+    ];
+    for (const { request, sources } of cases) {
+        const answer = ask({
+            type: 'wardrobe.preview',
+            ...request,
+            wardrobe: { catalog, change, ...(request.wardrobe ?? {}) },
+        });
+        assert.equal(answer.ok, false, `${sources.join(' vs ')} must be refused`);
+        assert.equal(answer.error.code, 'target_conflict');
+        for (const source of sources) assert.ok(answer.error.message.includes(source), `error names ${source}: ${answer.error.message}`);
+        assert.ok(answer.error.message.includes('left') && answer.error.message.includes('right'), 'error carries both conflicting values');
+        assert.equal(project.revision, revision, 'a refused preview publishes nothing');
+        assert.equal(project.current().text, before, 'a refused preview leaves the document untouched');
+        assert.equal(partVisible(project, 'left/coat.sealed'), true);
+        assert.equal(partVisible(project, 'left/coat.open-back'), false);
+    }
+    const agreed = ask({
+        type: 'wardrobe.preview',
+        target: 'left',
+        path: 'left',
+        wardrobe: { target: 'left', catalog, change },
+    });
+    assert.equal(agreed.ok, true, agreed.error?.message);
+    assert.equal(agreed.data.preview.target, 'left');
+    assert.equal(agreed.data.preview.accepted, true);
+});
+
+test('a cancelled preview cannot be resurrected after a later confirm, undo and rollback', () => {
+    const project = characterProject();
+    const session = new WorkbenchSession(project, { sessionId: 'wardrobe-resurrection' });
+    let id = 0;
+    const ask = (request) => session.handle({ id: ++id, sessionId: 'wardrobe-resurrection', ...request });
+    const baseRevision = project.revision;
+    const cancelChange = emptyChange({ clearVariants: ['coat.sealed'] });
+    const previewX = ask({ type: 'wardrobe.preview', wardrobe: { target: 'left', catalog, change: cancelChange } });
+    assert.equal(previewX.ok, true, previewX.error?.message);
+    const cancelled = ask({ type: 'wardrobe.cancel', token: previewX.data.preview.token });
+    assert.equal(cancelled.ok, true, cancelled.error?.message);
+
+    const confirmChange = emptyChange({ variants: [{ name: 'coat.sealed', value: 'coat.open-back' }] });
+    const previewY = ask({ type: 'wardrobe.preview', wardrobe: { target: 'left', catalog, change: confirmChange } });
+    assert.equal(previewY.ok, true, previewY.error?.message);
+    const confirmed = ask({ type: 'wardrobe.confirm', token: previewY.data.preview.token });
+    assert.equal(confirmed.ok, true, confirmed.error?.message);
+    assert.equal(project.revision, baseRevision + 1);
+    const undone = project.undo();
+    assert.equal(undone.revision, baseRevision + 2, 'undo claims a newer revision and serial');
+    const changedBefore = project.current().text;
+    const resurrected = ask({ type: 'wardrobe.confirm', token: previewX.data.preview.token });
+    assert.equal(resurrected.ok, false);
+    assert.equal(resurrected.error.code, 'stale_preview');
+    assert.equal(project.revision, undone.revision, 'the dead preview writes nothing');
+    assert.equal(project.current().text, changedBefore);
+    const replay = ask({ type: 'wardrobe.confirm', token: previewY.data.preview.token });
+    assert.equal(replay.ok, false, 'a confirmed preview cannot be confirmed twice after undo');
+    assert.equal(project.current().text, changedBefore);
+});
+
