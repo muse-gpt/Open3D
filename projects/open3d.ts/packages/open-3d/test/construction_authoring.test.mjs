@@ -237,3 +237,23 @@ test('selection-set conflict is resolved explicitly before deleting a referenced
     assert.equal(removed.results[0].kind, 'construction-remove-operation');
     assert.notEqual(Buffer.from(project.save()).toString('utf8'), afterRepin);
 });
+
+test('construction edits participate in project undo and redo', () => {
+    const project = Project.create();
+    const built = project.edit([
+        definePanel(100),
+        { kind: 'place', name: 'vent-panel', definition: 0 },
+    ]);
+    const definition = built.results[0].definition;
+    project.edit([{ kind: 'construction-set-parameter', definition, name: 'width', value: 120 }]);
+    assert.ok(Buffer.from(project.save()).toString('utf8').includes('"value":120.0'));
+
+    project.undo();
+    assert.ok(Buffer.from(project.save()).toString('utf8').includes('"value":100.0'));
+    project.redo();
+    assert.ok(Buffer.from(project.save()).toString('utf8').includes('"value":120.0'));
+
+    const reopened = Project.open(Buffer.from(project.save()).toString('utf8'));
+    const changed = reopened.edit([{ kind: 'construction-set-parameter', definition, name: 'width', value: 100 }]);
+    assert.equal(changed.results[0].preview.bounds.max[0], 50);
+});
