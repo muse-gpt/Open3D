@@ -1650,6 +1650,11 @@ export type ConstructionOperation =
           readonly axis: 'x' | 'y' | 'z';
           readonly min: readonly [LinearExpression, LinearExpression];
           readonly max: readonly [LinearExpression, LinearExpression];
+      }
+    | {
+          readonly kind: 'chamfer';
+          readonly width: LinearExpression;
+          readonly segments?: 1;
       };
 
 /** Builds the low-level `construction-define` command from structured input. */

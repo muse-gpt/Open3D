@@ -328,6 +328,14 @@ pub enum ConstructionOperation {
         /// Upper corner in the same plane.
         max: [LinearExpression; 2],
     },
+    /// A single-segment chamfer applied to every edge of the preceding plain box.
+    Chamfer {
+        /// Chamfer width in millimetres.
+        width: LinearExpression,
+        /// Segment count; only one segment (a chamfer) is implemented.
+        #[serde(default = "default_segments_chamfer")]
+        segments: u32,
+    },
     /// Reserved sweep input. The evaluator refuses it explicitly until real
     /// sweep semantics are implemented; it is never silently dropped.
     Sweep {
@@ -351,6 +359,10 @@ fn default_segments() -> u32 {
     24
 }
 
+fn default_segments_chamfer() -> u32 {
+    1
+}
+
 impl ConstructionOperation {
     /// All expressions carried by this operation.
     pub fn expressions(&self) -> Vec<&LinearExpression> {
@@ -372,6 +384,7 @@ impl ConstructionOperation {
                 expressions.extend(min.iter());
                 expressions.extend(max.iter());
             }
+            Self::Chamfer { width, .. } => expressions.push(width),
             Self::Sweep { path, .. } => {
                 for point in path {
                     expressions.extend(point.iter());

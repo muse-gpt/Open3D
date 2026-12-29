@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use geometry::Vec3;
-use media_mesh::Mesh;
+use media_mesh::{Edge, Mesh, VertexId};
 use media_types::Error;
 use open3d_document::construction::{ConstructionDefinition, ConstructionOperation, LinearExpression};
 
@@ -55,6 +55,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 )));
             }
             let mut cut: Option<(String, [f32; 2], [f32; 2])> = None;
+            let mut chamfer: Option<(f32, u32)> = None;
             for (next_index, operation) in &mut operations {
                 match operation {
                     ConstructionOperation::CutBoxThrough { axis, min, max } => {
@@ -68,6 +69,15 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                         let max = [eval(&max[0], "cut max u")?, eval(&max[1], "cut max v")?];
                         cut = Some((axis.clone(), min, max));
                     }
+                    ConstructionOperation::Chamfer { width, segments } => {
+                        if chamfer.is_some() {
+                            return Err(Error::invalid_input(format!(
+                                "construction `{}`: operation {next_index} adds a second chamfer; only one is evaluated",
+                                record.name
+                            )));
+                        }
+                        chamfer = Some((eval(width, "chamfer width")?, *segments));
+                    }
                     other => {
                         return Err(Error::invalid_input(format!(
                             "construction `{}`: operation {next_index} ({}) is not supported after a box",
@@ -76,7 +86,17 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                     }
                 }
             }
-            box_mesh(&record.name, size, center, cut.as_ref(), origin)?
+            if chamfer.is_some() && cut.is_some() {
+                return Err(Error::invalid_input(format!(
+                    "construction `{}`: chamfer combined with a through-cut is not evaluated yet",
+                    record.name
+                )));
+            }
+            let generated = box_mesh(&record.name, size, center, cut.as_ref(), origin)?;
+            match chamfer {
+                Some((width, segments)) => chamfer_edges(&record.name, &generated, width, segments)?,
+                None => generated,
+            }
         }
         ConstructionOperation::Cylinder { radius, inner_radius, height, center, axis, segments } => {
             let radius = eval(radius, "cylinder radius")?;
@@ -110,6 +130,7 @@ fn operation_kind(operation: &ConstructionOperation) -> &'static str {
         ConstructionOperation::Box { .. } => "box",
         ConstructionOperation::Cylinder { .. } => "cylinder",
         ConstructionOperation::CutBoxThrough { .. } => "cut-box-through",
+        ConstructionOperation::Chamfer { .. } => "chamfer",
         ConstructionOperation::Sweep { .. } => "sweep",
         ConstructionOperation::Loft { .. } => "loft",
     }
@@ -266,6 +287,26 @@ fn box_mesh(
     builder.finish(label)
 }
 
+
+fn chamfer_edges(label: &str, mesh: &Mesh, width: f32, segments: u32) -> Result<Mesh, Error> {
+    if !width.is_finite() || width <= 0.0 {
+        return Err(Error::invalid_input(format!("{label}: chamfer width must be positive, got {width}")));
+    }
+    if segments != 1 {
+        return Err(Error::invalid_input(format!("{label}: chamfer supports one segment, got {segments}")));
+    }
+    let mut pairs = std::collections::BTreeSet::new();
+    for face in mesh.faces() {
+        let ids = &face.vertices;
+        for index in 0..ids.len() {
+            let (a, b) = (ids[index].0, ids[(index + 1) % ids.len()].0);
+            pairs.insert(if a < b { (a, b) } else { (b, a) });
+        }
+    }
+    let edges: Vec<Edge> = pairs.into_iter().map(|(a, b)| Edge::new(VertexId(a), VertexId(b))).collect();
+    mesh.bevel_edges(&edges, width, segments)
+        .map_err(|error| Error::invalid_input(format!("{label}: chamfer: {}", error.message)))
+}
 
 fn cylinder_mesh(
     label: &str,
@@ -475,6 +516,30 @@ mod tests {
         let solid = evaluate(&panel_record).expect("solid box");
         assert!((solid.signed_volume() - 16_000.0).abs() < 0.5, "volume {}", solid.signed_volume());
         assert!(panel_record.remove_operation(4).is_err());
+    }
+
+    #[test]
+fn chamfer_cuts_every_plain_box_edge_and_refuses_unimplemented_combinations() {
+        let mut plain = panel(100.0);
+        plain.operations.truncate(1);
+        let unchamfered = evaluate(&plain).expect("plain box");
+        assert_eq!(unchamfered.faces().count(), 6);
+
+        let mut chamfered = plain.clone();
+        chamfered.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 1 });
+        let mesh = evaluate(&chamfered).expect("chamfered box");
+        assert!(mesh.faces().count() > unchamfered.faces().count());
+        assert!(mesh.signed_volume() < unchamfered.signed_volume());
+        assert!((mesh.signed_volume() - unchamfered.signed_volume()).abs() < 30.0, "chamfer volume {} vs base {}", mesh.signed_volume(), unchamfered.signed_volume());
+
+        let mut combined = panel(100.0);
+        combined.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 1 });
+        let error = evaluate(&combined).expect_err("cut + chamfer refused");
+        assert!(error.message.contains("chamfer combined with a through-cut"), "{}", error.message);
+
+        chamfered.operations[1] = ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 2 };
+        let error = evaluate(&chamfered).expect_err("multi-segment chamfer refused");
+        assert!(error.message.contains("one segment"), "{}", error.message);
     }
 
     #[test]

@@ -168,3 +168,35 @@ test('construction operations can be replaced and removed atomically through the
     );
     assert.equal(Buffer.from(project.save()).toString('utf8'), afterRemove);
 });
+
+test('a chamfer operation persists and combined cut plus chamfer is refused atomically', () => {
+    const project = Project.create();
+    project.edit([
+        defineConstruction({
+            name: 'beveled-block',
+            parameters: [],
+            operations: [
+                { kind: 'box', size: [constant(100), constant(80), constant(20)] },
+                { kind: 'chamfer', width: constant(0.25), segments: 1 },
+            ],
+        }),
+    ]);
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.ok(saved.includes('"chamfer"'));
+
+    assert.throws(
+        () => project.edit([
+            defineConstruction({
+                name: 'invalid-block',
+                parameters: [],
+                operations: [
+                    { kind: 'box', size: [constant(100), constant(80), constant(20)] },
+                    { kind: 'cutBoxThrough', axis: 'z', min: [constant(-10), constant(-5)], max: [constant(10), constant(5)] },
+                    { kind: 'chamfer', width: constant(0.25) },
+                ],
+            }),
+        ]),
+        /chamfer combined with a through-cut/,
+    );
+    assert.equal(Buffer.from(project.save()).toString('utf8'), saved, 'refused chamfer definition writes nothing');
+});
