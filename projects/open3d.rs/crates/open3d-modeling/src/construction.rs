@@ -54,7 +54,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                     record.name
                 )));
             }
-            let mut cut: Option<(String, [f32; 2], [f32; 2])> = None;
+            let mut cut: Option<BoxCut> = None;
             let mut chamfer: Option<(f32, u32)> = None;
             for (next_index, operation) in &mut operations {
                 match operation {
@@ -67,7 +67,18 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                         }
                         let min = [eval(&min[0], "cut min u")?, eval(&min[1], "cut min v")?];
                         let max = [eval(&max[0], "cut max u")?, eval(&max[1], "cut max v")?];
-                        cut = Some((axis.clone(), min, max));
+                        cut = Some(BoxCut::Rect { axis: axis.clone(), min, max });
+                    }
+                    ConstructionOperation::CutCylinderThrough { axis, center, radius, segments } => {
+                        if cut.is_some() {
+                            return Err(Error::invalid_input(format!(
+                                "construction `{}`: operation {next_index} adds a second cut; only one through-cut is evaluated",
+                                record.name
+                            )));
+                        }
+                        let center = [eval(&center[0], "cut center u")?, eval(&center[1], "cut center v")?];
+                        let radius = eval(radius, "cut radius")?;
+                        cut = Some(BoxCut::Circle { axis: axis.clone(), center, radius, segments: *segments });
                     }
                     ConstructionOperation::Chamfer { width, segments } => {
                         if chamfer.is_some() {
@@ -130,10 +141,25 @@ fn operation_kind(operation: &ConstructionOperation) -> &'static str {
         ConstructionOperation::Box { .. } => "box",
         ConstructionOperation::Cylinder { .. } => "cylinder",
         ConstructionOperation::CutBoxThrough { .. } => "cut-box-through",
+        ConstructionOperation::CutCylinderThrough { .. } => "cut-cylinder-through",
         ConstructionOperation::Chamfer { .. } => "chamfer",
         ConstructionOperation::Sweep { .. } => "sweep",
         ConstructionOperation::Loft { .. } => "loft",
     }
+}
+
+enum BoxCut {
+    Rect {
+        axis: String,
+        min: [f32; 2],
+        max: [f32; 2],
+    },
+    Circle {
+        axis: String,
+        center: [f32; 2],
+        radius: f32,
+        segments: u32,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -209,14 +235,21 @@ fn box_mesh(
     label: &str,
     size: [f32; 3],
     center: [f32; 3],
-    cut: Option<&(String, [f32; 2], [f32; 2])>,
+    cut: Option<&BoxCut>,
     origin: [f32; 3],
 ) -> Result<Mesh, Error> {
-    let (axis, cut_min, cut_max) = match cut {
-        Some((axis, min, max)) => (axis.as_str(), Some(*min), Some(*max)),
-        None => ("z", None, None),
+    let axis = match cut {
+        Some(BoxCut::Rect { axis, .. } | BoxCut::Circle { axis, .. }) => axis.as_str(),
+        None => "z",
     };
     let map = AxisMap::for_axis(axis, size, center, label, origin)?;
+    if let Some(BoxCut::Circle { center: circle_center, radius, segments, .. }) = cut {
+        return circle_hole_box_mesh(label, &map, *circle_center, *radius, *segments);
+    }
+    let (cut_min, cut_max) = match cut {
+        Some(BoxCut::Rect { min, max, .. }) => (Some(*min), Some(*max)),
+        _ => (None, None),
+    };
     let u0 = map.cu - map.su / 2.0;
     let u1 = map.cu + map.su / 2.0;
     let v0 = map.cv - map.sv / 2.0;
@@ -284,6 +317,96 @@ fn box_mesh(
         // v = k1 -> -v
         builder.quad([front[at(i0, j1)], front[at(i1, j1)], back[at(i1, j1)], back[at(i0, j1)]]);
     }
+    builder.finish(label)
+}
+
+
+fn circle_hole_box_mesh(label: &str, map: &AxisMap, center: [f32; 2], radius: f32, segments: u32) -> Result<Mesh, Error> {
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err(Error::invalid_input(format!("{label}: circular cut radius must be positive, got {radius}")));
+    }
+    if segments < 8 {
+        return Err(Error::invalid_input(format!("{label}: circular cut needs at least eight segments, got {segments}")));
+    }
+    let u0 = map.cu - map.su / 2.0;
+    let u1 = map.cu + map.su / 2.0;
+    let v0 = map.cv - map.sv / 2.0;
+    let v1 = map.cv + map.sv / 2.0;
+    if center[0] - radius <= u0 || center[0] + radius >= u1 || center[1] - radius <= v0 || center[1] + radius >= v1 {
+        return Err(Error::invalid_input(format!(
+            "{label}: circular cut centre {center:?} radius {radius} must lie strictly inside the box face {u0}..{u1} x {v0}..{v1}"
+        )));
+    }
+    let wf = map.cw - map.sw / 2.0;
+    let wb = map.cw + map.sw / 2.0;
+    let mut angles: Vec<f32> = (0..segments).map(|i| std::f32::consts::TAU * i as f32 / segments as f32).collect();
+    let corners = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+    for corner in corners {
+        angles.push((corner[1] - center[1]).atan2(corner[0] - center[0]).rem_euclid(std::f32::consts::TAU));
+    }
+    angles.sort_by(|a, b| a.partial_cmp(b).expect("finite angles"));
+    angles.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
+
+    let mut builder = Builder::new();
+    let corner_front: Vec<u32> = corners.iter().map(|corner| builder.vertex(map.world(corner[0], corner[1], wf))).collect();
+    let corner_back: Vec<u32> = corners.iter().map(|corner| builder.vertex(map.world(corner[0], corner[1], wb))).collect();
+    let mut inner_front = Vec::with_capacity(angles.len());
+    let mut inner_back = Vec::with_capacity(angles.len());
+    let mut outer_front = Vec::with_capacity(angles.len());
+    let mut outer_back = Vec::with_capacity(angles.len());
+    for &angle in &angles {
+        let (sin, cos) = angle.sin_cos();
+        let direction = [cos, sin];
+        let inner = [center[0] + radius * direction[0], center[1] + radius * direction[1]];
+        let tx = if direction[0] > 1e-6 {
+            (u1 - center[0]) / direction[0]
+        }
+        else if direction[0] < -1e-6 {
+            (u0 - center[0]) / direction[0]
+        }
+        else {
+            f32::INFINITY
+        };
+        let ty = if direction[1] > 1e-6 {
+            (v1 - center[1]) / direction[1]
+        }
+        else if direction[1] < -1e-6 {
+            (v0 - center[1]) / direction[1]
+        }
+        else {
+            f32::INFINITY
+        };
+        let t = tx.min(ty);
+        let outer = [center[0] + direction[0] * t, center[1] + direction[1] * t];
+        inner_front.push(builder.vertex(map.world(inner[0], inner[1], wf)));
+        inner_back.push(builder.vertex(map.world(inner[0], inner[1], wb)));
+        let corner = corners.iter().position(|corner| (corner[0] - outer[0]).abs() < 1e-4 && (corner[1] - outer[1]).abs() < 1e-4);
+        match corner {
+            Some(index) => {
+                outer_front.push(corner_front[index]);
+                outer_back.push(corner_back[index]);
+            }
+            None => {
+                outer_front.push(builder.vertex(map.world(outer[0], outer[1], wf)));
+                outer_back.push(builder.vertex(map.world(outer[0], outer[1], wb)));
+            }
+        }
+    }
+    let count = angles.len();
+    for i in 0..count {
+        let next = (i + 1) % count;
+        // Back cap at +w, outward +w.
+        builder.quad([outer_back[i], outer_back[next], inner_back[next], inner_back[i]]);
+        // Front cap at -w, outward -w.
+        builder.quad([outer_front[i], inner_front[i], inner_front[next], outer_front[next]]);
+        // Hole wall, outward normal into the opening.
+        builder.quad([inner_front[next], inner_front[i], inner_back[i], inner_back[next]]);
+    }
+    // Outer walls, outward normals.
+    builder.quad([corner_front[0], corner_back[0], corner_back[3], corner_front[3]]);
+    builder.quad([corner_front[1], corner_front[2], corner_back[2], corner_back[1]]);
+    builder.quad([corner_front[0], corner_front[1], corner_back[1], corner_back[0]]);
+    builder.quad([corner_front[2], corner_front[3], corner_back[3], corner_back[2]]);
     builder.finish(label)
 }
 
@@ -423,6 +546,40 @@ mod tests {
         assert!((first.signed_volume() - 15_600.0).abs() < 0.5, "volume {}", first.signed_volume());
         let second = evaluate(&panel(120.0)).expect("wider panel");
         assert!((second.signed_volume() - 18_800.0).abs() < 0.5, "volume {}", second.signed_volume());
+    }
+
+    #[test]
+fn circular_through_cut_removes_a_polygonal_hole_matching_its_area() {
+        let mut record = panel(100.0);
+        record.operations[1] = ConstructionOperation::CutCylinderThrough {
+            axis: "z".to_owned(),
+            center: [Expr::constant(5.0), Expr::constant(-5.0)],
+            radius: Expr::constant(10.0),
+            segments: 64,
+        };
+        let mesh = evaluate(&record).expect("circular hole");
+        let polygon_area = 0.5 * 64.0 * 10.0 * 10.0 * (std::f32::consts::TAU / 64.0).sin();
+        let expected = 16_000.0 - polygon_area * 2.0;
+        assert!((mesh.signed_volume() - expected).abs() < 0.5, "volume {} expected {expected}", mesh.signed_volume());
+        assert!(mesh.faces().count() > 100);
+
+        record.operations[1] = ConstructionOperation::CutCylinderThrough {
+            axis: "z".to_owned(),
+            center: [Expr::constant(45.0), Expr::constant(0.0)],
+            radius: Expr::constant(10.0),
+            segments: 64,
+        };
+        let error = evaluate(&record).expect_err("hole outside face");
+        assert!(error.message.contains("must lie strictly inside"), "{}", error.message);
+
+        record.operations[1] = ConstructionOperation::CutCylinderThrough {
+            axis: "z".to_owned(),
+            center: [Expr::constant(0.0), Expr::constant(0.0)],
+            radius: Expr::constant(10.0),
+            segments: 4,
+        };
+        let error = evaluate(&record).expect_err("too few segments");
+        assert!(error.message.contains("at least eight segments"), "{}", error.message);
     }
 
     #[test]

@@ -362,6 +362,18 @@ pub enum ConstructionOperation {
         /// Upper corner in the same plane.
         max: [LinearExpression; 2],
     },
+    /// A circular through-cut inside the preceding box along one axis.
+    CutCylinderThrough {
+        /// Box-local axis perpendicular to the circular opening.
+        axis: String,
+        /// Circle centre in the plane perpendicular to the chosen axis.
+        center: [LinearExpression; 2],
+        /// Opening radius in millimetres.
+        radius: LinearExpression,
+        /// Number of polygon segments around the circle.
+        #[serde(default = "default_segments_circle")]
+        segments: u32,
+    },
     /// A single-segment chamfer applied to every edge of the preceding plain box.
     Chamfer {
         /// Chamfer width in millimetres.
@@ -397,6 +409,10 @@ fn default_segments_chamfer() -> u32 {
     1
 }
 
+fn default_segments_circle() -> u32 {
+    64
+}
+
 impl ConstructionOperation {
     /// All expressions carried by this operation.
     pub fn expressions(&self) -> Vec<&LinearExpression> {
@@ -419,6 +435,10 @@ impl ConstructionOperation {
                 expressions.extend(max.iter());
             }
             Self::Chamfer { width, .. } => expressions.push(width),
+            Self::CutCylinderThrough { center, radius, .. } => {
+                expressions.extend(center.iter());
+                expressions.push(radius);
+            }
             Self::Sweep { path, .. } => {
                 for point in path {
                     expressions.extend(point.iter());

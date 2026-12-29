@@ -257,3 +257,36 @@ test('construction edits participate in project undo and redo', () => {
     const changed = reopened.edit([{ kind: 'construction-set-parameter', definition, name: 'width', value: 100 }]);
     assert.equal(changed.results[0].preview.bounds.max[0], 50);
 });
+
+test('a circular through-cut persists through the public command and rejects an outside hole', () => {
+    const project = Project.create();
+    const built = project.edit([
+        defineConstruction({
+            name: 'round-port-panel',
+            parameters: [],
+            operations: [
+                { kind: 'box', size: [constant(100), constant(80), constant(2)] },
+                { kind: 'cutCylinderThrough', axis: 'z', center: [constant(5), constant(-5)], radius: constant(10), segments: 64 },
+            ],
+        }),
+    ]);
+    assert.equal(built.results[0].kind, 'construction-define');
+    assert.equal(built.results[0].preview.bounds.max[0], 50);
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.ok(saved.includes('"cutCylinderThrough"'));
+    assert.ok(saved.includes('"radius"'));
+
+    assert.throws(
+        () => project.edit([
+            defineConstruction({
+                name: 'bad-round-panel',
+                parameters: [],
+                operations: [
+                    { kind: 'box', size: [constant(100), constant(80), constant(2)] },
+                    { kind: 'cutCylinderThrough', axis: 'z', center: [constant(45), constant(0)], radius: constant(10) },
+                ],
+            }),
+        ]),
+        /must lie strictly inside/,
+    );
+});

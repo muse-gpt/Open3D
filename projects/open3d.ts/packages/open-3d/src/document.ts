@@ -1658,6 +1658,13 @@ export type ConstructionOperation =
           readonly max: readonly [LinearExpression, LinearExpression];
       }
     | {
+          readonly kind: 'cutCylinderThrough';
+          readonly axis: 'x' | 'y' | 'z';
+          readonly center?: readonly [LinearExpression, LinearExpression];
+          readonly radius: LinearExpression;
+          readonly segments?: number;
+      }
+    | {
           readonly kind: 'chamfer';
           readonly width: LinearExpression;
           readonly segments?: 1;
