@@ -714,6 +714,13 @@ pub enum ModelingCommand {
         /// New value inside the declared range.
         value: f32,
     },
+    /// Replaces the named selection sets without changing evaluated geometry.
+    ConstructionSetSelectionSets {
+        /// Definition id carrying the construction.
+        definition: u32,
+        /// Complete replacement map of named selection sets.
+        selection_sets: std::collections::BTreeMap<String, Vec<u32>>,
+    },
     /// Removes one authored operation and re-evaluates the construction.
     ConstructionRemoveOperation {
         /// Definition id carrying the construction.
@@ -1634,6 +1641,9 @@ pub enum ModelingResult {
     ConstructionDefine(ConstructionResult),
     /// A construction parameter changed and its definition was re-evaluated.
     ConstructionSetParameter(ConstructionResult),
+    /// Named selection sets changed without touching geometry.
+    ConstructionSetSelectionSets(ConstructionResult),
+
     /// A construction operation was removed and its definition was re-evaluated.
     ConstructionRemoveOperation(ConstructionResult),
     /// A construction operation was replaced and its definition was re-evaluated.

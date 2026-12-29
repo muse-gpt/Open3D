@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Project, constructionParameters, defineConstruction, replaceConstructionOperation } from '../dist/index.js';
+import { Project, constructionParameters, defineConstruction, replaceConstructionOperation, setConstructionSelectionSets } from '../dist/index.js';
 
 const constant = (value) => ({ constant: value });
 const parameter = (name) => ({ terms: { [name]: 1 } });
@@ -199,4 +199,41 @@ test('a chamfer operation persists and combined cut plus chamfer is refused atom
         /chamfer combined with a through-cut/,
     );
     assert.equal(Buffer.from(project.save()).toString('utf8'), saved, 'refused chamfer definition writes nothing');
+});
+
+test('selection-set conflict is resolved explicitly before deleting a referenced operation', () => {
+    const project = Project.create();
+    const built = project.edit([
+        defineConstruction({
+            name: 'slotted-panel',
+            parameters: [{ name: 'width', value: 100, min: 50, max: 200, unit: 'mm' }],
+            operations: [
+                { kind: 'box', size: [parameter('width'), constant(80), constant(2)] },
+                { kind: 'cutBoxThrough', axis: 'z', min: [constant(-10), constant(-5)], max: [constant(10), constant(5)] },
+            ],
+            selectionSets: { slot: [1] },
+        }),
+    ]);
+    const definition = built.results[0].definition;
+    assert.throws(
+        () => project.edit([{ kind: 'construction-remove-operation', definition, index: 1 }]),
+        /selection set `slot` still references it/,
+    );
+
+    const repinned = project.edit([
+        setConstructionSelectionSets({ definition, selectionSets: { body: [0] } }),
+    ]);
+    assert.equal(repinned.results[0].kind, 'construction-set-selection-sets');
+    assert.ok(Buffer.from(project.save()).toString('utf8').includes('"body"'));
+
+    assert.throws(
+        () => project.edit([
+            setConstructionSelectionSets({ definition, selectionSets: { slot: [1, 0], out: [9] } }),
+        ]),
+        /strictly increasing/,
+    );
+    const afterRepin = Buffer.from(project.save()).toString('utf8');
+    const removed = project.edit([{ kind: 'construction-remove-operation', definition, index: 1 }]);
+    assert.equal(removed.results[0].kind, 'construction-remove-operation');
+    assert.notEqual(Buffer.from(project.save()).toString('utf8'), afterRepin);
 });

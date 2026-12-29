@@ -622,6 +622,12 @@ export type Command =
           readonly value: number;
       }
     | {
+          readonly kind: 'construction-set-selection-sets';
+          readonly definition: number;
+          /** JSON map of selection set names to strictly ascending operation indexes. */
+          readonly selectionSets: string;
+      }
+    | {
           readonly kind: 'construction-remove-operation';
           readonly definition: number;
           readonly index: number;
@@ -1597,7 +1603,7 @@ export interface DetachModelResult {
 
 /** A persisted parametric construction was created or re-evaluated. */
 export interface ConstructionResult {
-    readonly kind: 'construction-define' | 'construction-set-parameter' | 'construction-remove-operation' | 'construction-replace-operation';
+    readonly kind: 'construction-define' | 'construction-set-parameter' | 'construction-set-selection-sets' | 'construction-remove-operation' | 'construction-replace-operation';
     readonly definition: number;
     readonly name: string;
     /** JSON array of the current parameters; parse with `constructionParameters`. */
@@ -1672,6 +1678,18 @@ export function defineConstruction(input: {
         operations: JSON.stringify(input.operations),
         ...(input.localOrigin ? { localOrigin: JSON.stringify(input.localOrigin) } : {}),
         ...(input.selectionSets ? { selectionSets: JSON.stringify(input.selectionSets) } : {}),
+    };
+}
+
+/** Replaces the named selection sets of a construction and validates indexes. */
+export function setConstructionSelectionSets(input: {
+    readonly definition: number;
+    readonly selectionSets: Readonly<Record<string, readonly number[]>>;
+}): Command {
+    return {
+        kind: 'construction-set-selection-sets',
+        definition: input.definition,
+        selectionSets: JSON.stringify(input.selectionSets),
     };
 }
 
@@ -2205,6 +2223,7 @@ export interface CommandResultMap {
     'set-model-port': ModelPathResult;
     'construction-define': ConstructionResult;
     'construction-set-parameter': ConstructionResult;
+    'construction-set-selection-sets': ConstructionResult;
     'construction-remove-operation': ConstructionResult;
     'construction-replace-operation': ConstructionResult;
     'construction-remove': ConstructionRemovedResult;

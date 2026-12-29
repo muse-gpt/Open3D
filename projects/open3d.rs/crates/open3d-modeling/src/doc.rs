@@ -455,6 +455,25 @@ pub fn run_modeling_extended(
                 preview: preview(document, id)?,
             }));
         }
+        ModelingCommand::ConstructionSetSelectionSets { definition, selection_sets } => {
+            let id = DefinitionId(*definition);
+            let Some(record) = construction.definitions.get(&id.0).cloned() else {
+                return Err(Error::invalid_input(format!("definition {} carries no persistent construction", id.0)));
+            };
+            let mut updated = record.clone();
+            updated.set_selection_sets(selection_sets.clone())?;
+            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]) };
+            check.validate()?;
+            construction.definitions.insert(id.0, updated);
+            let record = construction.definitions.get(&id.0).expect("updated");
+            return Ok(ModelingResult::ConstructionSetSelectionSets(ConstructionResult {
+                definition: id.0,
+                name: record.name.clone(),
+                parameters: record.parameters.clone(),
+                operations: record.operations.len(),
+                preview: preview(document, id)?,
+            }));
+        }
         ModelingCommand::ConstructionRemoveOperation { definition, index } => {
             let id = DefinitionId(*definition);
             let Some(record) = construction.definitions.get(&id.0).cloned() else {
@@ -515,6 +534,7 @@ fn run_modeling_neutral(document: &mut MeshDocument, command: &ModelingCommand) 
     match command {
         ModelingCommand::ConstructionDefine { .. }
         | ModelingCommand::ConstructionSetParameter { .. }
+        | ModelingCommand::ConstructionSetSelectionSets { .. }
         | ModelingCommand::ConstructionRemoveOperation { .. }
         | ModelingCommand::ConstructionReplaceOperation { .. }
         | ModelingCommand::ConstructionRemove { .. } => {

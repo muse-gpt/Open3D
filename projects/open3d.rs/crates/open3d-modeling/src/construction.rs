@@ -479,6 +479,18 @@ mod tests {
         };
         let error = table.validate().expect_err("missing operation reference");
         assert!(error.message.contains("selection set `slot`"), "{}", error.message);
+
+        let mut unsorted = panel(100.0);
+        unsorted.selection_sets = std::collections::BTreeMap::from([("slot".to_owned(), vec![1, 0])]);
+        let table = open3d_document::construction::Construction { definitions: std::collections::BTreeMap::from([(0, unsorted)]) };
+        let error = table.validate().expect_err("descending selection set");
+        assert!(error.message.contains("strictly increasing"), "{}", error.message);
+
+        let mut future = panel(100.0);
+        future.version = 2;
+        let table = open3d_document::construction::Construction { definitions: std::collections::BTreeMap::from([(0, future)]) };
+        let error = table.validate().expect_err("unsupported source version");
+        assert!(error.message.contains("unsupported source version 2"), "{}", error.message);
     }
 
     #[test]

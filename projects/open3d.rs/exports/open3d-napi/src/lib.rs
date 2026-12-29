@@ -1537,6 +1537,7 @@ enum CommandDto {
         selection_sets: Option<String>,
     },
     ConstructionSetParameter { definition: u32, name: String, value: f64 },
+    ConstructionSetSelectionSets { definition: u32, selection_sets: String },
     ConstructionRemoveOperation { definition: u32, index: u32 },
     ConstructionReplaceOperation { definition: u32, index: u32, operation: String },
     ConstructionRemove { definition: u32 },
@@ -2290,6 +2291,11 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
         CommandDto::ConstructionSetParameter { definition, name, value } => CoreCommand::Modeling(
             ModelingCommand::ConstructionSetParameter { definition, name, value: value as f32 },
         ),
+        CommandDto::ConstructionSetSelectionSets { definition, selection_sets } => {
+            let selection_sets = serde_json::from_str::<std::collections::BTreeMap<String, Vec<u32>>>(&selection_sets)
+                .map_err(|error| native_error(Error::invalid_input(format!("construction selection sets: {error}"))))?;
+            CoreCommand::Modeling(ModelingCommand::ConstructionSetSelectionSets { definition, selection_sets })
+        }
         CommandDto::ConstructionRemoveOperation { definition, index } => CoreCommand::Modeling(
             ModelingCommand::ConstructionRemoveOperation { definition, index },
         ),
@@ -5597,6 +5603,14 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
         }
         CommandResult::Modeling(ModelingResult::ConstructionSetParameter(r)) => {
             out.kind = "construction-set-parameter".to_owned();
+            out.definition = Some(r.definition);
+            out.name = Some(r.name);
+            out.parameters_json = Some(serde_json::to_string(&r.parameters).unwrap_or_else(|_| "[]".to_owned()));
+            out.operations = Some(r.operations);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::Modeling(ModelingResult::ConstructionSetSelectionSets(r)) => {
+            out.kind = "construction-set-selection-sets".to_owned();
             out.definition = Some(r.definition);
             out.name = Some(r.name);
             out.parameters_json = Some(serde_json::to_string(&r.parameters).unwrap_or_else(|_| "[]".to_owned()));

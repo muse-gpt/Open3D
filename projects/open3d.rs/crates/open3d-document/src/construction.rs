@@ -89,6 +89,23 @@ impl Construction {
                     )));
                 }
             }
+            if record.version != 1 {
+                return Err(Error::invalid_input(format!(
+                    "construction {definition}: unsupported source version {} (expected 1)",
+                    record.version
+                )));
+            }
+            if record.name.trim().is_empty() {
+                return Err(Error::invalid_input(format!("construction {definition}: name must not be empty")));
+            }
+            for (set, members) in &record.selection_sets {
+                if let Some(pair) = members.windows(2).find(|pair| pair[0] >= pair[1]) {
+                    return Err(Error::invalid_input(format!(
+                        "construction {definition}: selection set `{set}` must be strictly increasing without duplicates ({} then {})",
+                        pair[0], pair[1]
+                    )));
+                }
+            }
             for (index, operation) in record.operations.iter().enumerate() {
                 for expression in operation.expressions() {
                     for name in expression.terms.keys() {
@@ -211,6 +228,23 @@ impl ConstructionDefinition {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Replaces the named selection sets after validating strict ascending order.
+    ///
+    /// # Errors
+    /// Returns `invalid_input` for duplicate or descending operation indexes.
+    pub fn set_selection_sets(&mut self, selection_sets: BTreeMap<String, Vec<u32>>) -> Result<(), Error> {
+        for (set, members) in &selection_sets {
+            if let Some(pair) = members.windows(2).find(|pair| pair[0] >= pair[1]) {
+                return Err(Error::invalid_input(format!(
+                    "construction `{}`: selection set `{set}` must be strictly increasing without duplicates ({} then {})",
+                    self.name, pair[0], pair[1]
+                )));
+            }
+        }
+        self.selection_sets = selection_sets;
         Ok(())
     }
 }
