@@ -77,6 +77,22 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 let max = [eval(&max[0], "cut max u")?, eval(&max[1], "cut max v")?];
                 body.cut = Some(BoxCut::Rect { axis: axis.clone(), min, max });
             }
+            ConstructionOperation::CutBoxBlind { axis, side, min, max, depth } => {
+                let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
+                    "construction `{}`: operation {index} (cut-box-blind) must follow an additive body",
+                    record.name
+                )))?;
+                if body.cut.is_some() {
+                    return Err(Error::invalid_input(format!(
+                        "construction `{}`: operation {index} adds a second cut to one body; only one cut is evaluated per body",
+                        record.name
+                    )));
+                }
+                let min = [eval(&min[0], "pocket min u")?, eval(&min[1], "pocket min v")?];
+                let max = [eval(&max[0], "pocket max u")?, eval(&max[1], "pocket max v")?];
+                let depth = eval(depth, "pocket depth")?;
+                body.cut = Some(BoxCut::RectPocket { axis: axis.clone(), side: side.clone(), min, max, depth });
+            }
             ConstructionOperation::CutCylinderThrough { axis, center, radius, segments } => {
                 let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
                     "construction `{}`: operation {index} (cut-cylinder-through) must follow an additive body",
@@ -209,6 +225,7 @@ fn operation_kind(operation: &ConstructionOperation) -> &'static str {
         ConstructionOperation::Box { .. } => "box",
         ConstructionOperation::Cylinder { .. } => "cylinder",
         ConstructionOperation::CutBoxThrough { .. } => "cut-box-through",
+        ConstructionOperation::CutBoxBlind { .. } => "cut-box-blind",
         ConstructionOperation::CutCylinderThrough { .. } => "cut-cylinder-through",
         ConstructionOperation::Chamfer { .. } => "chamfer",
         ConstructionOperation::Sweep { .. } => "sweep",
@@ -227,6 +244,13 @@ enum BoxCut {
         center: [f32; 2],
         radius: f32,
         segments: u32,
+    },
+    RectPocket {
+        axis: String,
+        side: String,
+        min: [f32; 2],
+        max: [f32; 2],
+        depth: f32,
     },
 }
 
@@ -307,12 +331,18 @@ fn box_mesh(
     origin: [f32; 3],
 ) -> Result<Mesh, Error> {
     let axis = match cut {
-        Some(BoxCut::Rect { axis, .. } | BoxCut::Circle { axis, .. }) => axis.as_str(),
+        Some(BoxCut::Rect { axis, .. } | BoxCut::Circle { axis, .. } | BoxCut::RectPocket { axis, .. }) => axis.as_str(),
         None => "z",
     };
     let map = AxisMap::for_axis(axis, size, center, label, origin)?;
-    if let Some(BoxCut::Circle { center: circle_center, radius, segments, .. }) = cut {
-        return circle_hole_box_mesh(label, &map, *circle_center, *radius, *segments);
+    match cut {
+        Some(BoxCut::Circle { center: circle_center, radius, segments, .. }) => {
+            return circle_hole_box_mesh(label, &map, *circle_center, *radius, *segments);
+        }
+        Some(BoxCut::RectPocket { side, min, max, depth, .. }) => {
+            return rect_pocket_box_mesh(label, &map, side, *min, *max, *depth);
+        }
+        _ => {}
     }
     let (cut_min, cut_max) = match cut {
         Some(BoxCut::Rect { min, max, .. }) => (Some(*min), Some(*max)),
@@ -384,6 +414,117 @@ fn box_mesh(
         builder.quad([front[at(i1, j0)], front[at(i0, j0)], back[at(i0, j0)], back[at(i1, j0)]]);
         // v = k1 -> -v
         builder.quad([front[at(i0, j1)], front[at(i1, j1)], back[at(i1, j1)], back[at(i0, j1)]]);
+    }
+    builder.finish(label)
+}
+
+
+fn rect_pocket_box_mesh(
+    label: &str,
+    map: &AxisMap,
+    side: &str,
+    min: [f32; 2],
+    max: [f32; 2],
+    depth: f32,
+) -> Result<Mesh, Error> {
+    let inward = match side {
+        "min" => 1.0,
+        "max" => -1.0,
+        other => {
+            return Err(Error::invalid_input(format!(
+                "{label}: pocket side `{other}` must be min or max"
+            )));
+        }
+    };
+    if !depth.is_finite() || depth <= 0.0 {
+        return Err(Error::invalid_input(format!("{label}: pocket depth must be positive, got {depth}")));
+    }
+    if depth >= map.sw {
+        return Err(Error::invalid_input(format!(
+            "{label}: pocket depth {depth} must be less than box thickness {}; use CutBoxThrough for a through opening",
+            map.sw
+        )));
+    }
+    let u0 = map.cu - map.su / 2.0;
+    let u1 = map.cu + map.su / 2.0;
+    let v0 = map.cv - map.sv / 2.0;
+    let v1 = map.cv + map.sv / 2.0;
+    if min[0] >= max[0] || min[1] >= max[1] {
+        return Err(Error::invalid_input(format!(
+            "{label}: pocket bounds must have min < max, got {min:?}..{max:?}"
+        )));
+    }
+    if min[0] <= u0 || max[0] >= u1 || min[1] <= v0 || max[1] >= v1 {
+        return Err(Error::invalid_input(format!(
+            "{label}: pocket {min:?}..{max:?} must lie strictly inside the box face {u0}..{u1} x {v0}..{v1}"
+        )));
+    }
+    let wf = map.cw - map.sw / 2.0;
+    let wb = map.cw + map.sw / 2.0;
+    let w_open = if side == "min" { wf } else { wb };
+    let w_floor = w_open + inward * depth;
+    let us = [u0, min[0], max[0], u1];
+    let vs = [v0, min[1], max[1], v1];
+    let nu = us.len();
+    let nv = vs.len();
+    let mut builder = Builder::new();
+    let mut front = vec![0u32; nu * nv];
+    let mut back = vec![0u32; nu * nv];
+    for (i, u) in us.iter().enumerate() {
+        for (j, v) in vs.iter().enumerate() {
+            let index = j * nu + i;
+            front[index] = builder.vertex(map.world(*u, *v, wf));
+            back[index] = builder.vertex(map.world(*u, *v, wb));
+        }
+    }
+    let at = |i: usize, j: usize| j * nu + i;
+    let floor_a = builder.vertex(map.world(min[0], min[1], w_floor));
+    let floor_b = builder.vertex(map.world(max[0], min[1], w_floor));
+    let floor_c = builder.vertex(map.world(max[0], max[1], w_floor));
+    let floor_d = builder.vertex(map.world(min[0], max[1], w_floor));
+
+    for i in 0..nu - 1 {
+        for j in 0..nv - 1 {
+            let hole = (i, j) == (1, 1);
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            if !(hole && side == "max") {
+                // Back face at +w, outward +w (closed full face when opening is on min).
+                builder.quad([back[a], back[b], back[c], back[d]]);
+            }
+            if !(hole && side == "min") {
+                // Front face at -w, outward -w (closed full face when opening is on max).
+                builder.quad([front[a], front[d], front[c], front[b]]);
+            }
+        }
+    }
+    if side == "min" {
+        // Pocket floor faces back toward the opening at -w.
+        builder.quad([floor_a, floor_d, floor_c, floor_b]);
+    }
+    else {
+        // Pocket floor faces back toward the opening at +w.
+        builder.quad([floor_a, floor_b, floor_c, floor_d]);
+    }
+    // Outer walls, outward normals.
+    builder.quad([front[at(0, 0)], back[at(0, 0)], back[at(0, nv - 1)], front[at(0, nv - 1)]]);
+    builder.quad([front[at(nu - 1, 0)], front[at(nu - 1, nv - 1)], back[at(nu - 1, nv - 1)], back[at(nu - 1, 0)]]);
+    builder.quad([front[at(0, 0)], front[at(nu - 1, 0)], back[at(nu - 1, 0)], back[at(0, 0)]]);
+    builder.quad([front[at(nu - 1, nv - 1)], front[at(0, nv - 1)], back[at(0, nv - 1)], back[at(nu - 1, nv - 1)]]);
+    // Pocket side walls, normals pointing into the pocket cavity.
+    let (oa, ob, oc, od) = if side == "min" {
+        (front[at(1, 1)], front[at(2, 1)], front[at(2, 2)], front[at(1, 2)])
+    }
+    else {
+        (back[at(1, 1)], back[at(2, 1)], back[at(2, 2)], back[at(1, 2)])
+    };
+    let walls = [[oa, od, floor_d, floor_a], [ob, floor_b, floor_c, oc], [ob, oa, floor_a, floor_b], [od, oc, floor_c, floor_d]];
+    for [a, b, c, d] in walls {
+        if side == "min" {
+            builder.quad([a, b, c, d]);
+        }
+        else {
+            builder.quad([d, c, b, a]);
+        }
     }
     builder.finish(label)
 }
@@ -838,6 +979,42 @@ fn disjoint_additive_bodies_combine_and_overlapping_or_touching_ones_are_refused
         }];
         let error = evaluate(&record).expect_err("modifier without a body");
         assert!(error.message.contains("must follow an additive body"), "{}", error.message);
+    }
+
+    #[test]
+fn blind_rectangular_pockets_remove_depth_from_either_face_and_refuse_through_or_invalid_depths() {
+        let pocket = |side: &str, depth: f32| ConstructionDefinition {
+            name: "pocketed-plate".to_owned(),
+            parameters: vec![],
+            operations: vec![
+                ConstructionOperation::Box {
+                    size: [Expr::constant(100.0), Expr::constant(80.0), Expr::constant(10.0)],
+                    center: [Expr::constant(0.0), Expr::constant(0.0), Expr::constant(0.0)],
+                },
+                ConstructionOperation::CutBoxBlind {
+                    axis: "z".to_owned(),
+                    side: side.to_owned(),
+                    min: [Expr::constant(-10.0), Expr::constant(-5.0)],
+                    max: [Expr::constant(10.0), Expr::constant(5.0)],
+                    depth: Expr::constant(depth),
+                },
+            ],
+            version: 1,
+            local_origin: Default::default(),
+            selection_sets: Default::default(),
+        };
+        for side in ["min", "max"] {
+            let mesh = evaluate(&pocket(side, 4.0)).expect("blind pocket");
+            assert!((mesh.signed_volume() - 79_200.0).abs() < 0.5, "{side} volume {}", mesh.signed_volume());
+            let shallow = evaluate(&pocket(side, 1.0)).expect("shallow pocket");
+            assert!((shallow.signed_volume() - 79_800.0).abs() < 0.5, "{side} shallow volume {}", shallow.signed_volume());
+        }
+        let too_deep = evaluate(&pocket("min", 10.0)).expect_err("through depth");
+        assert!(too_deep.message.contains("less than box thickness"), "{}", too_deep.message);
+        let zero = evaluate(&pocket("max", 0.0)).expect_err("zero depth");
+        assert!(zero.message.contains("depth must be positive"), "{}", zero.message);
+        let bad_side = evaluate(&pocket("center", 2.0)).expect_err("bad side");
+        assert!(bad_side.message.contains("must be min or max"), "{}", bad_side.message);
     }
 
     #[test]

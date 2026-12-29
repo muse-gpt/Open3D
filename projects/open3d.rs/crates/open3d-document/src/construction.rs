@@ -373,6 +373,20 @@ pub enum ConstructionOperation {
         /// Upper corner in the same plane.
         max: [LinearExpression; 2],
     },
+    /// A rectangular pocket cut into one face of the preceding box without
+    /// passing through the opposite face.
+    CutBoxBlind {
+        /// Axis normal to the pocketed face: `x`, `y` or `z`.
+        axis: String,
+        /// Which box face is opened: `min` (negative axis side) or `max`.
+        side: String,
+        /// Lower corner in the plane perpendicular to `axis` (x/y, y/z or z/x).
+        min: [LinearExpression; 2],
+        /// Upper corner in the same plane.
+        max: [LinearExpression; 2],
+        /// Pocket depth inward from the opened face in millimetres.
+        depth: LinearExpression,
+    },
     /// A circular through-cut inside the preceding box along one axis.
     CutCylinderThrough {
         /// Box-local axis perpendicular to the circular opening.
@@ -444,6 +458,11 @@ impl ConstructionOperation {
             Self::CutBoxThrough { min, max, .. } => {
                 expressions.extend(min.iter());
                 expressions.extend(max.iter());
+            }
+            Self::CutBoxBlind { min, max, depth, .. } => {
+                expressions.extend(min.iter());
+                expressions.extend(max.iter());
+                expressions.push(depth);
             }
             Self::Chamfer { width, .. } => expressions.push(width),
             Self::CutCylinderThrough { center, radius, .. } => {

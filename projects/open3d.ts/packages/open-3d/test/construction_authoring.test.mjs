@@ -347,3 +347,28 @@ test('replacing a referenced operation kind reports a conflict until the selecti
     assert.equal(resolved.results[1].kind, 'construction-replace-operation');
     assert.ok(Buffer.from(project.save()).toString('utf8').includes('cutCylinderThrough'));
 });
+
+test('a blind rectangular pocket persists per face and refuses a through-depth cut atomically', () => {
+    const project = Project.create();
+    const definition = (side, depth) => defineConstruction({
+        name: 'pocketed-plate',
+        parameters: [],
+        operations: [
+            { kind: 'box', size: [constant(100), constant(80), constant(10)] },
+            {
+                kind: 'cutBoxBlind', axis: 'z', side,
+                min: [constant(-10), constant(-5)], max: [constant(10), constant(5)], depth: constant(depth),
+            },
+        ],
+    });
+    const built = project.edit([definition('max', 4)]);
+    assert.equal(built.results[0].kind, 'construction-define');
+    assert.equal(built.results[0].preview.bounds.max[2], 5);
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.ok(saved.includes('"cutBoxBlind"'));
+    assert.ok(saved.includes('"side":"max"'));
+    const revision = project.revision;
+    assert.throws(() => project.edit([definition('min', 10)]), /less than box thickness/);
+    assert.equal(project.revision, revision);
+    assert.ok(!Buffer.from(project.save()).toString('utf8').includes('"depth":10'));
+});
