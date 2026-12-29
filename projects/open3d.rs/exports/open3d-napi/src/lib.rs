@@ -1537,6 +1537,8 @@ enum CommandDto {
         selection_sets: Option<String>,
     },
     ConstructionSetParameter { definition: u32, name: String, value: f64 },
+    ConstructionRemoveOperation { definition: u32, index: u32 },
+    ConstructionReplaceOperation { definition: u32, index: u32, operation: String },
     ConstructionRemove { definition: u32 },
     SetMaterialStyle { slot: u16, style: MaterialStylePatchDto },
     SetObjectMaterialStyle { object: u32, slot: u16, style: MaterialStylePatchDto },
@@ -2288,6 +2290,14 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
         CommandDto::ConstructionSetParameter { definition, name, value } => CoreCommand::Modeling(
             ModelingCommand::ConstructionSetParameter { definition, name, value: value as f32 },
         ),
+        CommandDto::ConstructionRemoveOperation { definition, index } => CoreCommand::Modeling(
+            ModelingCommand::ConstructionRemoveOperation { definition, index },
+        ),
+        CommandDto::ConstructionReplaceOperation { definition, index, operation } => {
+            let operation = serde_json::from_str::<open3d::command::ConstructionOperation>(&operation)
+                .map_err(|error| native_error(Error::invalid_input(format!("construction operation: {error}"))))?;
+            CoreCommand::Modeling(ModelingCommand::ConstructionReplaceOperation { definition, index, operation })
+        }
         CommandDto::ConstructionRemove { definition } => {
             CoreCommand::Modeling(ModelingCommand::ConstructionRemove { definition })
         }
@@ -5587,6 +5597,22 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
         }
         CommandResult::Modeling(ModelingResult::ConstructionSetParameter(r)) => {
             out.kind = "construction-set-parameter".to_owned();
+            out.definition = Some(r.definition);
+            out.name = Some(r.name);
+            out.parameters_json = Some(serde_json::to_string(&r.parameters).unwrap_or_else(|_| "[]".to_owned()));
+            out.operations = Some(r.operations);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::Modeling(ModelingResult::ConstructionRemoveOperation(r)) => {
+            out.kind = "construction-remove-operation".to_owned();
+            out.definition = Some(r.definition);
+            out.name = Some(r.name);
+            out.parameters_json = Some(serde_json::to_string(&r.parameters).unwrap_or_else(|_| "[]".to_owned()));
+            out.operations = Some(r.operations);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::Modeling(ModelingResult::ConstructionReplaceOperation(r)) => {
+            out.kind = "construction-replace-operation".to_owned();
             out.definition = Some(r.definition);
             out.name = Some(r.name);
             out.parameters_json = Some(serde_json::to_string(&r.parameters).unwrap_or_else(|_| "[]".to_owned()));

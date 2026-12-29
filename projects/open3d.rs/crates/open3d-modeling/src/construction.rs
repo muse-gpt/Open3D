@@ -441,6 +441,43 @@ mod tests {
     }
 
     #[test]
+    fn replace_and_remove_operations_are_atomic_and_shift_selection_sets() {
+        let mut panel_record = panel(100.0);
+        panel_record
+            .replace_operation(
+                1,
+                ConstructionOperation::CutBoxThrough {
+                    axis: "z".to_owned(),
+                    min: [Expr::constant(-5.0), Expr::constant(-5.0)],
+                    max: [Expr::constant(5.0), Expr::constant(5.0)],
+                },
+            )
+            .expect("replace cut");
+        let narrower = evaluate(&panel_record).expect("narrower cut");
+        assert!((narrower.signed_volume() - 15_800.0).abs() < 0.5, "volume {}", narrower.signed_volume());
+        assert!(panel_record.replace_operation(9, ConstructionOperation::Box {
+            size: [Expr::constant(1.0), Expr::constant(1.0), Expr::constant(1.0)],
+            center: Default::default(),
+        }).is_err());
+
+        panel_record.selection_sets = std::collections::BTreeMap::from([("cut".to_owned(), vec![1])]);
+        let conflict = panel_record.remove_operation(1).expect_err("referenced operation cannot be removed");
+        assert!(conflict.message.contains("selection set `cut`"), "{}", conflict.message);
+
+        let mut three = panel_record.clone();
+        three.operations.push(ConstructionOperation::Sweep { path: vec![], profile: vec![] });
+        three.selection_sets = std::collections::BTreeMap::from([("tail".to_owned(), vec![1, 2])]);
+        three.remove_operation(0).expect("remove first operation");
+        assert_eq!(three.selection_sets["tail"], vec![0, 1]);
+
+        panel_record.selection_sets.clear();
+        panel_record.remove_operation(1).expect("remove cut");
+        let solid = evaluate(&panel_record).expect("solid box");
+        assert!((solid.signed_volume() - 16_000.0).abs() < 0.5, "volume {}", solid.signed_volume());
+        assert!(panel_record.remove_operation(4).is_err());
+    }
+
+    #[test]
     fn unsupported_operations_are_refused_explicitly() {
         let mut record = panel(100.0);
         record.operations = vec![ConstructionOperation::Sweep {

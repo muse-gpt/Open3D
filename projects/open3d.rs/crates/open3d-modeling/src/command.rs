@@ -714,6 +714,22 @@ pub enum ModelingCommand {
         /// New value inside the declared range.
         value: f32,
     },
+    /// Removes one authored operation and re-evaluates the construction.
+    ConstructionRemoveOperation {
+        /// Definition id carrying the construction.
+        definition: u32,
+        /// Operation index to remove.
+        index: u32,
+    },
+    /// Replaces one authored operation in place and re-evaluates the construction.
+    ConstructionReplaceOperation {
+        /// Definition id carrying the construction.
+        definition: u32,
+        /// Operation index to replace.
+        index: u32,
+        /// Replacement operation.
+        operation: ConstructionOperation,
+    },
     /// Drops the construction source while keeping the last evaluated mesh static.
     ConstructionRemove {
         /// Definition id whose construction source is removed.
@@ -1618,6 +1634,10 @@ pub enum ModelingResult {
     ConstructionDefine(ConstructionResult),
     /// A construction parameter changed and its definition was re-evaluated.
     ConstructionSetParameter(ConstructionResult),
+    /// A construction operation was removed and its definition was re-evaluated.
+    ConstructionRemoveOperation(ConstructionResult),
+    /// A construction operation was replaced and its definition was re-evaluated.
+    ConstructionReplaceOperation(ConstructionResult),
     /// A construction source was removed, keeping the evaluated mesh static.
     ConstructionRemove(ConstructionRemovedResult),
     /// A material slot's shading style changed.

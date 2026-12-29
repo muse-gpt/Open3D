@@ -166,6 +166,53 @@ impl ConstructionDefinition {
         parameter.value = value;
         Ok(value)
     }
+
+    /// Replaces one authored operation in place.
+    ///
+    /// # Errors
+    /// Returns `invalid_input` when the operation index does not exist.
+    pub fn replace_operation(&mut self, index: u32, operation: ConstructionOperation) -> Result<(), Error> {
+        let count = self.operations.len();
+        let slot = self.operations.get_mut(index as usize).ok_or_else(|| {
+            Error::invalid_input(format!(
+                "construction `{}`: operation {index} does not exist ({count} operations)",
+                self.name
+            ))
+        })?;
+        *slot = operation;
+        Ok(())
+    }
+
+    /// Removes one authored operation and shifts higher selection-set indexes.
+    ///
+    /// # Errors
+    /// Returns `invalid_input` when the index does not exist or a selection set
+    /// still references the removed operation; callers must resolve that
+    /// conflict instead of receiving a silently truncated set.
+    pub fn remove_operation(&mut self, index: u32) -> Result<(), Error> {
+        if index as usize >= self.operations.len() {
+            return Err(Error::invalid_input(format!(
+                "construction `{}`: operation {index} does not exist ({} operations)",
+                self.name,
+                self.operations.len()
+            )));
+        }
+        if let Some((set, _)) = self.selection_sets.iter().find(|(_, members)| members.contains(&index)) {
+            return Err(Error::invalid_input(format!(
+                "construction `{}`: cannot remove operation {index}; selection set `{set}` still references it",
+                self.name
+            )));
+        }
+        self.operations.remove(index as usize);
+        for members in self.selection_sets.values_mut() {
+            for member in members {
+                if *member > index {
+                    *member -= 1;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One named scalar parameter with unit and inclusive range.

@@ -144,7 +144,7 @@ export type {
     VertexOffset,
     WorldPointResult,
 } from './document.js';
-export { ModelDocument, RenderImage, composeQuaternions, constructionParameters, createDocument, defineConstruction, quaternionFromAxisAngle } from './document.js';
+export { ModelDocument, RenderImage, composeQuaternions, constructionParameters, createDocument, defineConstruction, quaternionFromAxisAngle, replaceConstructionOperation } from './document.js';
 export type { ProjectCommit, ProjectCredential, Snapshot } from './project.js';
 export { Project, sameCredential } from './project.js';
 export type {

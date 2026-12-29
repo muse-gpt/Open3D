@@ -455,6 +455,48 @@ pub fn run_modeling_extended(
                 preview: preview(document, id)?,
             }));
         }
+        ModelingCommand::ConstructionRemoveOperation { definition, index } => {
+            let id = DefinitionId(*definition);
+            let Some(record) = construction.definitions.get(&id.0).cloned() else {
+                return Err(Error::invalid_input(format!("definition {} carries no persistent construction", id.0)));
+            };
+            let mut updated = record.clone();
+            updated.remove_operation(*index)?;
+            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]) };
+            check.validate()?;
+            let mesh = crate::construction::evaluate(&updated)?;
+            document.set_definition_mesh(id, mesh)?;
+            construction.definitions.insert(id.0, updated);
+            let record = construction.definitions.get(&id.0).expect("updated");
+            return Ok(ModelingResult::ConstructionRemoveOperation(ConstructionResult {
+                definition: id.0,
+                name: record.name.clone(),
+                parameters: record.parameters.clone(),
+                operations: record.operations.len(),
+                preview: preview(document, id)?,
+            }));
+        }
+        ModelingCommand::ConstructionReplaceOperation { definition, index, operation } => {
+            let id = DefinitionId(*definition);
+            let Some(record) = construction.definitions.get(&id.0).cloned() else {
+                return Err(Error::invalid_input(format!("definition {} carries no persistent construction", id.0)));
+            };
+            let mut updated = record.clone();
+            updated.replace_operation(*index, operation.clone())?;
+            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]) };
+            check.validate()?;
+            let mesh = crate::construction::evaluate(&updated)?;
+            document.set_definition_mesh(id, mesh)?;
+            construction.definitions.insert(id.0, updated);
+            let record = construction.definitions.get(&id.0).expect("updated");
+            return Ok(ModelingResult::ConstructionReplaceOperation(ConstructionResult {
+                definition: id.0,
+                name: record.name.clone(),
+                parameters: record.parameters.clone(),
+                operations: record.operations.len(),
+                preview: preview(document, id)?,
+            }));
+        }
         ModelingCommand::ConstructionRemove { definition } => {
             let id = DefinitionId(*definition);
             let removed = construction.definitions.remove(&id.0).is_some();
@@ -473,6 +515,8 @@ fn run_modeling_neutral(document: &mut MeshDocument, command: &ModelingCommand) 
     match command {
         ModelingCommand::ConstructionDefine { .. }
         | ModelingCommand::ConstructionSetParameter { .. }
+        | ModelingCommand::ConstructionRemoveOperation { .. }
+        | ModelingCommand::ConstructionReplaceOperation { .. }
         | ModelingCommand::ConstructionRemove { .. } => {
             Err(Error::invalid_input("construction command requires a persistent construction context"))
         }

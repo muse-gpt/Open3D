@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Project, constructionParameters, defineConstruction } from '../dist/index.js';
+import { Project, constructionParameters, defineConstruction, replaceConstructionOperation } from '../dist/index.js';
 
 const constant = (value) => ({ constant: value });
 const parameter = (name) => ({ terms: { [name]: 1 } });
@@ -121,4 +121,50 @@ test('construction localOrigin shifts evaluated geometry and invalid selection s
         /selection set `ghost`/,
     );
     assert.equal(Buffer.from(project.save()).toString('utf8'), saved, 'refused definition writes nothing');
+});
+
+test('construction operations can be replaced and removed atomically through the public command', () => {
+    const project = Project.create();
+    const built = project.edit([
+        definePanel(100),
+        { kind: 'place', name: 'vent-panel', definition: 0 },
+    ]);
+    const definition = built.results[0].definition;
+
+    const replaced = project.edit([
+        replaceConstructionOperation({
+            definition,
+            index: 1,
+            operation: {
+                kind: 'cutBoxThrough',
+                axis: 'z',
+                min: [constant(-5), constant(-5)],
+                max: [constant(5), constant(5)],
+            },
+        }),
+    ]);
+    assert.equal(replaced.results[0].kind, 'construction-replace-operation');
+    assert.equal(replaced.results[0].operations, 2);
+    const afterReplace = Buffer.from(project.save()).toString('utf8');
+    assert.ok(afterReplace.includes('-5'));
+
+    const removed = project.edit([{ kind: 'construction-remove-operation', definition, index: 1 }]);
+    assert.equal(removed.results[0].kind, 'construction-remove-operation');
+    assert.equal(removed.results[0].operations, 1);
+    assert.equal(removed.results[0].preview.bounds.max[0], 50);
+    const afterRemove = Buffer.from(project.save()).toString('utf8');
+    assert.ok(!afterRemove.includes('cutBoxThrough'));
+
+    assert.throws(
+        () => project.edit([{ kind: 'construction-remove-operation', definition, index: 0 }]),
+        /operations are empty/,
+    );
+    assert.equal(Buffer.from(project.save()).toString('utf8'), afterRemove, 'failed removal writes nothing');
+    assert.throws(
+        () => project.edit([
+            replaceConstructionOperation({ definition, index: 4, operation: { kind: 'box', size: [constant(10), constant(10), constant(10)] } }),
+        ]),
+        /operation 4 does not exist/,
+    );
+    assert.equal(Buffer.from(project.save()).toString('utf8'), afterRemove);
 });
