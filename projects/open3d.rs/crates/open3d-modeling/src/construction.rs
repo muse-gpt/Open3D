@@ -1,9 +1,10 @@
 //! Evaluation of persistent author-side construction records.
 //!
-//! The first contract covers parametric boxes, solid/annular cylinders and an
-//! axis-aligned rectangular through-cut in a box. Unsupported boolean/sweep/loft
-//! cases are refused explicitly instead of being approximated by overlapping
-//! shells.
+//! Contract covers parametric boxes, solid/annular cylinders, one axis-aligned
+//! through-cut (rectangular or circular) per box, a plain-box chamfer and
+//! multiple disjoint additive bodies. Overlapping or touching bodies need a real
+//! boolean union and unsupported sweep/loft cases are refused explicitly instead
+//! of being approximated by overlapping shells.
 
 use std::collections::BTreeMap;
 
@@ -40,100 +41,167 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
     };
 
     let origin = [eval(&record.local_origin[0], "local origin x")?, eval(&record.local_origin[1], "local origin y")?, eval(&record.local_origin[2], "local origin z")?];
-    let mut operations = record.operations.iter().enumerate();
-    let (index, first) = operations
-        .next()
-        .ok_or_else(|| Error::invalid_input(format!("construction `{}`: no operations", record.name)))?;
-    let mesh = match first {
-        ConstructionOperation::Box { size, center } => {
-            let size = [eval(&size[0], "box size x")?, eval(&size[1], "box size y")?, eval(&size[2], "box size z")?];
-            let center = [eval(&center[0], "box center x")?, eval(&center[1], "box center y")?, eval(&center[2], "box center z")?];
-            if size.iter().any(|value| *value <= 0.0) {
-                return Err(Error::invalid_input(format!(
-                    "construction `{}`: box sizes must be positive, got {size:?}",
-                    record.name
-                )));
-            }
-            let mut cut: Option<BoxCut> = None;
-            let mut chamfer: Option<(f32, u32)> = None;
-            for (next_index, operation) in &mut operations {
-                match operation {
-                    ConstructionOperation::CutBoxThrough { axis, min, max } => {
-                        if cut.is_some() {
-                            return Err(Error::invalid_input(format!(
-                                "construction `{}`: operation {next_index} adds a second cut; only one through-cut is evaluated",
-                                record.name
-                            )));
-                        }
-                        let min = [eval(&min[0], "cut min u")?, eval(&min[1], "cut min v")?];
-                        let max = [eval(&max[0], "cut max u")?, eval(&max[1], "cut max v")?];
-                        cut = Some(BoxCut::Rect { axis: axis.clone(), min, max });
-                    }
-                    ConstructionOperation::CutCylinderThrough { axis, center, radius, segments } => {
-                        if cut.is_some() {
-                            return Err(Error::invalid_input(format!(
-                                "construction `{}`: operation {next_index} adds a second cut; only one through-cut is evaluated",
-                                record.name
-                            )));
-                        }
-                        let center = [eval(&center[0], "cut center u")?, eval(&center[1], "cut center v")?];
-                        let radius = eval(radius, "cut radius")?;
-                        cut = Some(BoxCut::Circle { axis: axis.clone(), center, radius, segments: *segments });
-                    }
-                    ConstructionOperation::Chamfer { width, segments } => {
-                        if chamfer.is_some() {
-                            return Err(Error::invalid_input(format!(
-                                "construction `{}`: operation {next_index} adds a second chamfer; only one is evaluated",
-                                record.name
-                            )));
-                        }
-                        chamfer = Some((eval(width, "chamfer width")?, *segments));
-                    }
-                    other => {
-                        return Err(Error::invalid_input(format!(
-                            "construction `{}`: operation {next_index} ({}) is not supported after a box",
-                            record.name, operation_kind(other)
-                        )));
-                    }
+    let mut bodies: Vec<BodyBuild> = Vec::new();
+    for (index, operation) in record.operations.iter().enumerate() {
+        match operation {
+            ConstructionOperation::Box { size, center } => {
+                let size = [eval(&size[0], "box size x")?, eval(&size[1], "box size y")?, eval(&size[2], "box size z")?];
+                let center = [eval(&center[0], "box center x")?, eval(&center[1], "box center y")?, eval(&center[2], "box center z")?];
+                if size.iter().any(|value| *value <= 0.0) {
+                    return Err(Error::invalid_input(format!(
+                        "construction `{}`: box sizes must be positive, got {size:?}",
+                        record.name
+                    )));
                 }
+                bodies.push(BodyBuild { shape: BodyShape::Box { size, center }, cut: None, chamfer: None });
             }
-            if chamfer.is_some() && cut.is_some() {
-                return Err(Error::invalid_input(format!(
-                    "construction `{}`: chamfer combined with a through-cut is not evaluated yet",
+            ConstructionOperation::Cylinder { radius, inner_radius, height, center, axis, segments } => {
+                let radius = eval(radius, "cylinder radius")?;
+                let inner = inner_radius.as_ref().map(|value| eval(value, "cylinder inner radius")).transpose()?;
+                let height = eval(height, "cylinder height")?;
+                let center = [eval(&center[0], "cylinder center x")?, eval(&center[1], "cylinder center y")?, eval(&center[2], "cylinder center z")?];
+                bodies.push(BodyBuild { shape: BodyShape::Cylinder { radius, inner, height, center, axis: axis.clone(), segments: *segments }, cut: None, chamfer: None });
+            }
+            ConstructionOperation::CutBoxThrough { axis, min, max } => {
+                let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
+                    "construction `{}`: operation {index} (cut-box-through) must follow an additive body",
                     record.name
+                )))?;
+                if body.cut.is_some() {
+                    return Err(Error::invalid_input(format!(
+                        "construction `{}`: operation {index} adds a second cut to one body; only one through-cut is evaluated per body",
+                        record.name
+                    )));
+                }
+                let min = [eval(&min[0], "cut min u")?, eval(&min[1], "cut min v")?];
+                let max = [eval(&max[0], "cut max u")?, eval(&max[1], "cut max v")?];
+                body.cut = Some(BoxCut::Rect { axis: axis.clone(), min, max });
+            }
+            ConstructionOperation::CutCylinderThrough { axis, center, radius, segments } => {
+                let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
+                    "construction `{}`: operation {index} (cut-cylinder-through) must follow an additive body",
+                    record.name
+                )))?;
+                if body.cut.is_some() {
+                    return Err(Error::invalid_input(format!(
+                        "construction `{}`: operation {index} adds a second cut to one body; only one through-cut is evaluated per body",
+                        record.name
+                    )));
+                }
+                let center = [eval(&center[0], "cut center u")?, eval(&center[1], "cut center v")?];
+                let radius = eval(radius, "cut radius")?;
+                body.cut = Some(BoxCut::Circle { axis: axis.clone(), center, radius, segments: *segments });
+            }
+            ConstructionOperation::Chamfer { width, segments } => {
+                let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
+                    "construction `{}`: operation {index} (chamfer) must follow an additive body",
+                    record.name
+                )))?;
+                if body.chamfer.is_some() {
+                    return Err(Error::invalid_input(format!(
+                        "construction `{}`: operation {index} adds a second chamfer to one body; only one is evaluated per body",
+                        record.name
+                    )));
+                }
+                body.chamfer = Some((eval(width, "chamfer width")?, *segments));
+            }
+            other => {
+                return Err(Error::invalid_input(format!(
+                    "construction `{}`: operation {index} ({}) is not evaluated yet",
+                    record.name,
+                    operation_kind(other)
                 )));
             }
-            let generated = box_mesh(&record.name, size, center, cut.as_ref(), origin)?;
-            match chamfer {
-                Some((width, segments)) => chamfer_edges(&record.name, &generated, width, segments)?,
-                None => generated,
-            }
         }
-        ConstructionOperation::Cylinder { radius, inner_radius, height, center, axis, segments } => {
-            let radius = eval(radius, "cylinder radius")?;
-            let inner = inner_radius.as_ref().map(|value| eval(value, "cylinder inner radius")).transpose()?;
-            let height = eval(height, "cylinder height")?;
-            let center = [eval(&center[0], "cylinder center x")?, eval(&center[1], "cylinder center y")?, eval(&center[2], "cylinder center z")?];
-            cylinder_mesh(&record.name, radius, inner, height, center, axis, *segments, origin)?
-        }
-        other => {
+    }
+    if bodies.is_empty() {
+        return Err(Error::invalid_input(format!("construction `{}`: no additive body", record.name)));
+    }
+
+    let mut meshes = Vec::with_capacity(bodies.len());
+    for body in bodies {
+        if body.chamfer.is_some() && body.cut.is_some() {
             return Err(Error::invalid_input(format!(
-                "construction `{}`: operation {index} ({}) is not evaluated yet",
-                record.name,
-                operation_kind(other)
+                "construction `{}`: chamfer combined with a through-cut is not evaluated yet",
+                record.name
             )));
         }
-    };
-
-    // A construction definition cannot mix independent additive solids without
-    // a real boolean union. Refusing here keeps the result one connected source.
-    if operations.next().is_some() {
-        return Err(Error::invalid_input(format!(
-            "construction `{}`: independent additive operations require an explicit boolean union",
-            record.name
-        )));
+        let generated = match body.shape {
+            BodyShape::Box { size, center } => box_mesh(&record.name, size, center, body.cut.as_ref(), origin)?,
+            BodyShape::Cylinder { radius, inner, height, center, axis, segments } => {
+                if body.cut.is_some() {
+                    return Err(Error::invalid_input(format!(
+                        "construction `{}`: cuts on a cylinder body are not evaluated yet",
+                        record.name
+                    )));
+                }
+                cylinder_mesh(&record.name, radius, inner, height, center, &axis, segments, origin)?
+            }
+        };
+        let mesh = match body.chamfer {
+            Some((width, segments)) => chamfer_edges(&record.name, &generated, width, segments)?,
+            None => generated,
+        };
+        meshes.push(mesh);
     }
-    Ok(mesh)
+    if meshes.len() == 1 {
+        return Ok(meshes.pop().expect("one mesh"));
+    }
+
+    // Disjoint additive solids may stay as separate shells of one result. Any
+    // overlap or touching pair needs a real boolean union and is refused.
+    let bounds: Vec<([f32; 3], [f32; 3])> = meshes.iter().map(|mesh| mesh_bounds(mesh)).collect();
+    for i in 0..bounds.len() {
+        for j in i + 1..bounds.len() {
+            let separated = (0..3).any(|axis| {
+                bounds[i].0[axis] >= bounds[j].1[axis] + 1e-4 || bounds[j].0[axis] >= bounds[i].1[axis] + 1e-4
+            });
+            if !separated {
+                return Err(Error::invalid_input(format!(
+                    "construction `{}`: additive bodies {i} and {j} overlap or touch; a boolean union is not evaluated yet",
+                    record.name
+                )));
+            }
+        }
+    }
+    combine_meshes(&record.name, &meshes)
+}
+
+enum BodyShape {
+    Box { size: [f32; 3], center: [f32; 3] },
+    Cylinder { radius: f32, inner: Option<f32>, height: f32, center: [f32; 3], axis: String, segments: u32 },
+}
+
+struct BodyBuild {
+    shape: BodyShape,
+    cut: Option<BoxCut>,
+    chamfer: Option<(f32, u32)>,
+}
+
+fn mesh_bounds(mesh: &Mesh) -> ([f32; 3], [f32; 3]) {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for vertex in mesh.vertices() {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(vertex.position[axis]);
+            max[axis] = max[axis].max(vertex.position[axis]);
+        }
+    }
+    (min, max)
+}
+
+fn combine_meshes(label: &str, meshes: &[Mesh]) -> Result<Mesh, Error> {
+    let mut positions = Vec::new();
+    let mut faces = Vec::new();
+    for mesh in meshes {
+        let base = u32::try_from(positions.len()).expect("combined vertex count fits u32");
+        positions.extend(mesh.vertices().map(|vertex| vertex.position));
+        for face in mesh.faces() {
+            faces.push(face.vertices.iter().map(|id| id.0 + base).collect::<Vec<u32>>());
+        }
+    }
+    Mesh::from_indexed(&positions, &faces)
+        .map_err(|error| Error::invalid_input(format!("{label}: {}", error.message)))
 }
 
 fn operation_kind(operation: &ConstructionOperation) -> &'static str {
@@ -709,6 +777,53 @@ fn chamfer_cuts_every_plain_box_edge_and_refuses_unimplemented_combinations() {
         chamfered.operations[1] = ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 2 };
         let error = evaluate(&chamfered).expect_err("multi-segment chamfer refused");
         assert!(error.message.contains("one segment"), "{}", error.message);
+    }
+
+    #[test]
+fn disjoint_additive_bodies_combine_and_overlapping_or_touching_ones_are_refused() {
+        let box_at = |x: f32| ConstructionOperation::Box {
+            size: [Expr::constant(10.0), Expr::constant(10.0), Expr::constant(10.0)],
+            center: [Expr::constant(x), Expr::constant(0.0), Expr::constant(0.0)],
+        };
+        let mut record = ConstructionDefinition {
+            name: "assembly".to_owned(),
+            parameters: vec![],
+            operations: vec![
+                box_at(-15.0),
+                box_at(15.0),
+                ConstructionOperation::Cylinder {
+                    radius: Expr::constant(5.0),
+                    inner_radius: None,
+                    height: Expr::constant(10.0),
+                    center: [Expr::constant(0.0), Expr::constant(0.0), Expr::constant(60.0)],
+                    axis: "z".to_owned(),
+                    segments: 32,
+                },
+            ],
+            version: 1,
+            local_origin: Default::default(),
+            selection_sets: Default::default(),
+        };
+        let mesh = evaluate(&record).expect("disjoint assembly");
+        let cylinder_volume = 0.5 * 32.0 * 25.0 * (std::f32::consts::TAU / 32.0).sin() * 10.0;
+        let expected = 2_000.0 + cylinder_volume;
+        assert!((mesh.signed_volume() - expected).abs() < 0.5, "volume {} expected {expected}", mesh.signed_volume());
+
+        record.operations[1] = box_at(-9.0);
+        let error = evaluate(&record).expect_err("overlapping boxes");
+        assert!(error.message.contains("overlap or touch"), "{}", error.message);
+
+        record.operations[1] = box_at(-10.0);
+        let error = evaluate(&record).expect_err("touching boxes");
+        assert!(error.message.contains("overlap or touch"), "{}", error.message);
+
+        record.operations = vec![ConstructionOperation::CutBoxThrough {
+            axis: "z".to_owned(),
+            min: [Expr::constant(-1.0), Expr::constant(-1.0)],
+            max: [Expr::constant(1.0), Expr::constant(1.0)],
+        }];
+        let error = evaluate(&record).expect_err("modifier without a body");
+        assert!(error.message.contains("must follow an additive body"), "{}", error.message);
     }
 
     #[test]
