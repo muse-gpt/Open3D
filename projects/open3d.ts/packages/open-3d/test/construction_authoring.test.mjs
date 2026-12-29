@@ -76,3 +76,49 @@ test('persistent construction survives save/reopen and edits through the native 
     assert.equal(removed.preview.bounds.max[0], 60);
     assert.ok(!Buffer.from(reopened.save()).toString('utf8').includes('"construction"'));
 });
+
+test('construction localOrigin shifts evaluated geometry and invalid selection sets are refused', () => {
+    const project = Project.create();
+    const built = project.edit([
+        {
+            ...defineConstruction({
+                name: 'shifted-panel',
+                parameters: [{ name: 'width', value: 100, min: 50, max: 200, unit: 'mm' }],
+                operations: [
+                    {
+                        kind: 'box',
+                        size: [parameter('width'), constant(80), constant(2)],
+                    },
+                ],
+                localOrigin: [constant(200), constant(-10), constant(3)],
+                selectionSets: { body: [0] },
+            }),
+        },
+        { kind: 'place', name: 'shifted-panel', definition: 0 },
+    ]);
+    const result = built.results[0];
+    assert.equal(result.kind, 'construction-define');
+    assert.equal(result.preview.bounds.min[0], 150);
+    assert.equal(result.preview.bounds.max[0], 250);
+    assert.equal(result.preview.bounds.min[1], -50);
+    assert.equal(result.preview.bounds.max[2], 4);
+
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.throws(
+        () => project.edit([
+            defineConstruction({
+                name: 'bad-selection',
+                parameters: [{ name: 'width', value: 100, min: 50, max: 200, unit: 'mm' }],
+                operations: [
+                    {
+                        kind: 'box',
+                        size: [parameter('width'), constant(80), constant(2)],
+                    },
+                ],
+                selectionSets: { ghost: [3] },
+            }),
+        ]),
+        /selection set `ghost`/,
+    );
+    assert.equal(Buffer.from(project.save()).toString('utf8'), saved, 'refused definition writes nothing');
+});

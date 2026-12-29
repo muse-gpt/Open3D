@@ -100,6 +100,14 @@ impl Construction {
                     }
                 }
             }
+            for (set, members) in &record.selection_sets {
+                if let Some(index) = members.iter().find(|&&member| member as usize >= record.operations.len()) {
+                    return Err(Error::invalid_input(format!(
+                        "construction {definition}: selection set `{set}` references missing operation {index} of {}",
+                        record.operations.len()
+                    )));
+                }
+            }
         }
         Ok(())
     }

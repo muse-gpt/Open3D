@@ -39,6 +39,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
         }
     };
 
+    let origin = [eval(&record.local_origin[0], "local origin x")?, eval(&record.local_origin[1], "local origin y")?, eval(&record.local_origin[2], "local origin z")?];
     let mut operations = record.operations.iter().enumerate();
     let (index, first) = operations
         .next()
@@ -75,14 +76,14 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                     }
                 }
             }
-            box_mesh(&record.name, size, center, cut.as_ref())?
+            box_mesh(&record.name, size, center, cut.as_ref(), origin)?
         }
         ConstructionOperation::Cylinder { radius, inner_radius, height, center, axis, segments } => {
             let radius = eval(radius, "cylinder radius")?;
             let inner = inner_radius.as_ref().map(|value| eval(value, "cylinder inner radius")).transpose()?;
             let height = eval(height, "cylinder height")?;
             let center = [eval(&center[0], "cylinder center x")?, eval(&center[1], "cylinder center y")?, eval(&center[2], "cylinder center z")?];
-            cylinder_mesh(&record.name, radius, inner, height, center, axis, *segments)?
+            cylinder_mesh(&record.name, radius, inner, height, center, axis, *segments, origin)?
         }
         other => {
             return Err(Error::invalid_input(format!(
@@ -125,16 +126,18 @@ struct AxisMap {
     cv: f32,
     cw: f32,
     axis: u8,
+    /// Final translation applied after operation-local cut checks.
+    origin: [f32; 3],
 }
 
 impl AxisMap {
-    fn for_axis(axis: &str, size: [f32; 3], center: [f32; 3], label: &str) -> Result<Self, Error> {
+    fn for_axis(axis: &str, size: [f32; 3], center: [f32; 3], label: &str, origin: [f32; 3]) -> Result<Self, Error> {
         match axis {
-            "z" => Ok(Self { su: size[0], sv: size[1], sw: size[2], cu: center[0], cv: center[1], cw: center[2], axis: 2 }),
+            "z" => Ok(Self { su: size[0], sv: size[1], sw: size[2], cu: center[0], cv: center[1], cw: center[2], axis: 2, origin }),
             // cyclic permutation world=(w,u,v): determinant +1
-            "x" => Ok(Self { su: size[1], sv: size[2], sw: size[0], cu: center[1], cv: center[2], cw: center[0], axis: 0 }),
+            "x" => Ok(Self { su: size[1], sv: size[2], sw: size[0], cu: center[1], cv: center[2], cw: center[0], axis: 0, origin }),
             // cyclic permutation world=(v,w,u): determinant +1
-            "y" => Ok(Self { su: size[2], sv: size[0], sw: size[1], cu: center[2], cv: center[0], cw: center[1], axis: 1 }),
+            "y" => Ok(Self { su: size[2], sv: size[0], sw: size[1], cu: center[2], cv: center[0], cw: center[1], axis: 1, origin }),
             other => Err(Error::invalid_input(format!(
                 "{label}: axis `{other}` must be x, y or z"
             ))),
@@ -142,11 +145,12 @@ impl AxisMap {
     }
 
     fn world(&self, u: f32, v: f32, w: f32) -> Vec3 {
-        match self.axis {
+        let local = match self.axis {
             0 => [w, u, v],
             1 => [v, w, u],
             _ => [u, v, w],
-        }
+        };
+        [local[0] + self.origin[0], local[1] + self.origin[1], local[2] + self.origin[2]]
     }
 }
 
@@ -185,12 +189,13 @@ fn box_mesh(
     size: [f32; 3],
     center: [f32; 3],
     cut: Option<&(String, [f32; 2], [f32; 2])>,
+    origin: [f32; 3],
 ) -> Result<Mesh, Error> {
     let (axis, cut_min, cut_max) = match cut {
         Some((axis, min, max)) => (axis.as_str(), Some(*min), Some(*max)),
         None => ("z", None, None),
     };
-    let map = AxisMap::for_axis(axis, size, center, label)?;
+    let map = AxisMap::for_axis(axis, size, center, label, origin)?;
     let u0 = map.cu - map.su / 2.0;
     let u1 = map.cu + map.su / 2.0;
     let v0 = map.cv - map.sv / 2.0;
@@ -270,6 +275,7 @@ fn cylinder_mesh(
     center: [f32; 3],
     axis: &str,
     segments: u32,
+    origin: [f32; 3],
 ) -> Result<Mesh, Error> {
     if radius <= 0.0 || height <= 0.0 {
         return Err(Error::invalid_input(format!(
@@ -292,7 +298,7 @@ fn cylinder_mesh(
         "y" => [radius * 2.0, height, radius * 2.0],
         other => return Err(Error::invalid_input(format!("{label}: cylinder axis `{other}` must be x, y or z"))),
     };
-    let map = AxisMap::for_axis(axis, unit_size, center, label)?;
+    let map = AxisMap::for_axis(axis, unit_size, center, label, origin)?;
     let wf = map.cw - height / 2.0;
     let wb = map.cw + height / 2.0;
     let n = segments as usize;
@@ -410,6 +416,28 @@ mod tests {
             ..record
         };
         assert!(evaluate(&invalid).is_err(), "inner radius equal to outer must be refused");
+    }
+
+    #[test]
+    fn local_origin_translates_the_evaluated_mesh_and_selection_sets_are_bounded() {
+        let mut shifted = panel(100.0);
+        shifted.local_origin = [Expr::constant(200.0), Expr::constant(-10.0), Expr::constant(3.0)];
+        let mesh = evaluate(&shifted).expect("shifted panel");
+        let xs: Vec<f32> = mesh.vertices().map(|vertex| vertex.position[0]).collect();
+        let ys: Vec<f32> = mesh.vertices().map(|vertex| vertex.position[1]).collect();
+        let min_x = xs.iter().copied().fold(f32::INFINITY, f32::min);
+        let max_x = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let min_y = ys.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!((min_x - 150.0).abs() < 1e-3, "min x {min_x}");
+        assert!((max_x - 250.0).abs() < 1e-3, "max x {max_x}");
+        assert!((min_y + 50.0).abs() < 1e-3, "min y {min_y}");
+
+        shifted.selection_sets = std::collections::BTreeMap::from([("slot".to_owned(), vec![2])]);
+        let table = open3d_document::construction::Construction {
+            definitions: std::collections::BTreeMap::from([(0, shifted)]),
+        };
+        let error = table.validate().expect_err("missing operation reference");
+        assert!(error.message.contains("selection set `slot`"), "{}", error.message);
     }
 
     #[test]
