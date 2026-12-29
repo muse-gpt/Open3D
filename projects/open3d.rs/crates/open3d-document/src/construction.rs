@@ -187,16 +187,27 @@ impl ConstructionDefinition {
     /// Replaces one authored operation in place.
     ///
     /// # Errors
-    /// Returns `invalid_input` when the operation index does not exist.
+    /// Returns `invalid_input` when the operation index does not exist, or when
+    /// a selection set still references the slot and the replacement changes the
+    /// operation kind. Callers must resolve the selection set first instead of
+    /// silently keeping a stale semantic reference at the same index.
     pub fn replace_operation(&mut self, index: u32, operation: ConstructionOperation) -> Result<(), Error> {
         let count = self.operations.len();
-        let slot = self.operations.get_mut(index as usize).ok_or_else(|| {
+        let current = self.operations.get(index as usize).ok_or_else(|| {
             Error::invalid_input(format!(
                 "construction `{}`: operation {index} does not exist ({count} operations)",
                 self.name
             ))
         })?;
-        *slot = operation;
+        if std::mem::discriminant(current) != std::mem::discriminant(&operation)
+            && let Some((set, _)) = self.selection_sets.iter().find(|(_, members)| members.contains(&index))
+        {
+            return Err(Error::invalid_input(format!(
+                "construction `{}`: cannot replace operation {index} with a different kind; selection set `{set}` still references it; update the selection set first",
+                self.name
+            )));
+        }
+        *self.operations.get_mut(index as usize).expect("checked operation slot") = operation;
         Ok(())
     }
 

@@ -739,6 +739,20 @@ fn circular_through_cut_removes_a_polygonal_hole_matching_its_area() {
         }).is_err());
 
         panel_record.selection_sets = std::collections::BTreeMap::from([("cut".to_owned(), vec![1])]);
+        let semantic_conflict = panel_record
+            .replace_operation(
+                1,
+                ConstructionOperation::CutCylinderThrough {
+                    axis: "z".to_owned(),
+                    center: [Expr::constant(0.0), Expr::constant(0.0)],
+                    radius: Expr::constant(4.0),
+                    segments: 32,
+                },
+            )
+            .expect_err("replacing the referenced cut kind must report a selection conflict");
+        assert!(semantic_conflict.message.contains("selection set `cut`"), "{}", semantic_conflict.message);
+        let unchanged = evaluate(&panel_record).expect("rejected replacement keeps narrow cut");
+        assert!((unchanged.signed_volume() - 15_800.0).abs() < 0.5, "volume {}", unchanged.signed_volume());
         let conflict = panel_record.remove_operation(1).expect_err("referenced operation cannot be removed");
         assert!(conflict.message.contains("selection set `cut`"), "{}", conflict.message);
 

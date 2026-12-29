@@ -309,3 +309,41 @@ test('disjoint additive bodies evaluate together while overlapping bodies are re
     assert.equal(project.revision, revision);
     assert.ok(!Buffer.from(project.save()).toString('utf8').includes('overlap-brackets'));
 });
+
+test('replacing a referenced operation kind reports a conflict until the selection set is updated', () => {
+    const project = Project.create();
+    const initial = project.edit([
+        defineConstruction({
+            name: 'slotted-with-selection',
+            parameters: [],
+            operations: [
+                { kind: 'box', size: [constant(100), constant(80), constant(2)] },
+                { kind: 'cutBoxThrough', axis: 'z', min: [constant(-10), constant(-5)], max: [constant(10), constant(5)] },
+            ],
+            selectionSets: { cut: [1] },
+        }),
+    ]);
+    const definition = initial.results[0].definition;
+    const revision = project.revision;
+    assert.throws(
+        () => project.edit([
+            replaceConstructionOperation({
+                definition,
+                index: 1,
+                operation: { kind: 'cutCylinderThrough', axis: 'z', center: [constant(0), constant(0)], radius: constant(5), segments: 32 },
+            }),
+        ]),
+        /selection set `cut` still references it/,
+    );
+    assert.equal(project.revision, revision);
+    const resolved = project.edit([
+        setConstructionSelectionSets({ definition, selectionSets: { body: [0] } }),
+        replaceConstructionOperation({
+            definition,
+            index: 1,
+            operation: { kind: 'cutCylinderThrough', axis: 'z', center: [constant(0), constant(0)], radius: constant(5), segments: 32 },
+        }),
+    ]);
+    assert.equal(resolved.results[1].kind, 'construction-replace-operation');
+    assert.ok(Buffer.from(project.save()).toString('utf8').includes('cutCylinderThrough'));
+});
