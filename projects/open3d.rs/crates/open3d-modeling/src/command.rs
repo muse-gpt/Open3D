@@ -10,6 +10,7 @@ use geometry::Vec3;
 use open3d_types::{Bounds, Trs};
 
 use crate::doc::MeshSummary;
+pub use open3d_document::construction::{ConstructionDefinition, ConstructionOperation, ConstructionParameter, LinearExpression};
 pub use crate::hair::HairCard;
 pub use open3d_document::style::{
     CornerRef, FilterMode, MaterialStyle, MaterialStylePatch, OutlinePatch, OutlineStyle, OutlineSeams, ShadingClass, SurfaceRegion,
@@ -690,6 +691,33 @@ pub enum ModelingCommand {
         capability: String,
         /// Interface version of the capability.
         version: u32,
+    },
+    /// Creates a persisted parametric construction and evaluates it into a definition.
+    ConstructionDefine {
+        /// Definition name.
+        name: String,
+        /// Named dimensions with inclusive ranges.
+        parameters: Vec<ConstructionParameter>,
+        /// Ordered author operations.
+        operations: Vec<ConstructionOperation>,
+        /// Optional local origin expressions.
+        local_origin: Option<[LinearExpression; 3]>,
+        /// Optional named operation-index sets.
+        selection_sets: Option<std::collections::BTreeMap<String, Vec<u32>>>,
+    },
+    /// Changes one construction parameter and re-evaluates its definition.
+    ConstructionSetParameter {
+        /// Definition id carrying the construction.
+        definition: u32,
+        /// Parameter name.
+        name: String,
+        /// New value inside the declared range.
+        value: f32,
+    },
+    /// Drops the construction source while keeping the last evaluated mesh static.
+    ConstructionRemove {
+        /// Definition id whose construction source is removed.
+        definition: u32,
     },
     /// Applies a partial cel-shading style to a material slot.
     SetMaterialStyle {
@@ -1433,6 +1461,32 @@ pub struct NormalsReport {
     pub mean_alignment: f32,
 }
 
+/// Result of creating or re-evaluating a persisted construction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConstructionResult {
+    /// Definition id the construction evaluates into.
+    pub definition: u32,
+    /// Display name.
+    pub name: String,
+    /// Current parameters.
+    pub parameters: Vec<ConstructionParameter>,
+    /// Operation count.
+    pub operations: usize,
+    /// Evaluated mesh summary.
+    pub preview: MeshSummary,
+}
+
+/// Result of removing a construction source.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConstructionRemovedResult {
+    /// Definition id whose source was removed.
+    pub definition: u32,
+    /// Whether a source record existed.
+    pub removed: bool,
+    /// Mesh summary that stays in the document.
+    pub preview: MeshSummary,
+}
+
 /// The typed answer of one modelling command, mirroring the command directory.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModelingResult {
@@ -1560,6 +1614,12 @@ pub enum ModelingResult {
     SetModelRoot(ModelPathResult),
     /// A model instance port capability was declared.
     SetModelPort(ModelPathResult),
+    /// A persisted construction was created.
+    ConstructionDefine(ConstructionResult),
+    /// A construction parameter changed and its definition was re-evaluated.
+    ConstructionSetParameter(ConstructionResult),
+    /// A construction source was removed, keeping the evaluated mesh static.
+    ConstructionRemove(ConstructionRemovedResult),
     /// A material slot's shading style changed.
     SetMaterialStyle(MaterialStyleResult),
     /// A styling texture binding changed.

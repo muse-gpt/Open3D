@@ -1,0 +1,335 @@
+//! Persistent author-side construction records.
+//!
+//! A construction record is the editable source of one mesh definition:
+//! named parameters plus an ordered operation list. The evaluated mesh stays
+//! in the neutral document as a cache/result; changing a parameter re-evaluates
+//! the source without losing the author's operations.
+//!
+//! The module owns only the data contract and JSON form. Geometry evaluation
+//! lives in `open3d-modeling` so this crate stays free of mesh algorithms.
+
+use std::collections::BTreeMap;
+
+use media_types::Error;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// One author-side construction graph extension of a document.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Construction {
+    /// Source records keyed by the definition id they evaluate into.
+    #[serde(default)]
+    pub definitions: BTreeMap<u32, ConstructionDefinition>,
+}
+
+impl Construction {
+    /// Whether the document carries no construction source records.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.definitions.is_empty()
+    }
+
+    /// Decodes the additive `construction` member.
+    ///
+    /// # Errors
+    /// Returns `invalid_input` when the JSON shape or a parameter/expression
+    /// value is invalid.
+    pub fn from_json_value(value: Option<&Value>) -> Result<Self, Error> {
+        let Some(value) = value else {
+            return Ok(Self::default());
+        };
+        let construction: Self =
+            serde_json::from_value(value.clone()).map_err(|error| Error::invalid_input(format!("construction: {error}")))?;
+        construction.validate()?;
+        Ok(construction)
+    }
+
+    /// Canonical JSON text of this extension.
+    ///
+    /// # Errors
+    /// Returns `invalid_input` if the record cannot be serialized.
+    pub fn to_json_text(&self) -> Result<String, Error> {
+        serde_json::to_string(self).map_err(|error| Error::invalid_input(format!("construction: {error}")))
+    }
+
+    /// Validates parameter names, ranges and operation references.
+    ///
+    /// # Errors
+    /// Returns a descriptive `invalid_input` error.
+    pub fn validate(&self) -> Result<(), Error> {
+        for (definition, record) in &self.definitions {
+            if record.name.trim().is_empty() {
+                return Err(Error::invalid_input(format!("construction {definition}: definition name is empty")));
+            }
+            if record.operations.is_empty() {
+                return Err(Error::invalid_input(format!("construction {definition}: operations are empty")));
+            }
+            let mut parameters = BTreeMap::new();
+            for parameter in &record.parameters {
+                if parameter.name.trim().is_empty() {
+                    return Err(Error::invalid_input(format!("construction {definition}: parameter name is empty")));
+                }
+                if parameters.insert(parameter.name.as_str(), parameter).is_some() {
+                    return Err(Error::invalid_input(format!(
+                        "construction {definition}: parameter `{}` is declared more than once",
+                        parameter.name
+                    )));
+                }
+                if !parameter.value.is_finite() || !parameter.min.is_finite() || !parameter.max.is_finite() {
+                    return Err(Error::invalid_input(format!(
+                        "construction {definition}: parameter `{}` has a non-finite value or range",
+                        parameter.name
+                    )));
+                }
+                if parameter.min > parameter.max || parameter.value < parameter.min || parameter.value > parameter.max {
+                    return Err(Error::invalid_input(format!(
+                        "construction {definition}: parameter `{}` value {} is outside {}..{}",
+                        parameter.name, parameter.value, parameter.min, parameter.max
+                    )));
+                }
+            }
+            for (index, operation) in record.operations.iter().enumerate() {
+                for expression in operation.expressions() {
+                    for name in expression.terms.keys() {
+                        if !parameters.contains_key(name.as_str()) {
+                            return Err(Error::invalid_input(format!(
+                                "construction {definition}: operation {index} references unknown parameter `{name}`"
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One persisted construction definition.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConstructionDefinition {
+    /// Display name of the authored part.
+    pub name: String,
+    /// Named dimensions and their allowed ranges.
+    pub parameters: Vec<ConstructionParameter>,
+    /// Ordered author operations.
+    pub operations: Vec<ConstructionOperation>,
+    /// Source schema version; currently one.
+    #[serde(default = "default_version")]
+    pub version: u32,
+    /// Optional local placement of the generated definition, in millimetres.
+    #[serde(default)]
+    pub local_origin: [LinearExpression; 3],
+    /// Named sets of operation indexes kept for downstream selection.
+    #[serde(default)]
+    pub selection_sets: BTreeMap<String, Vec<u32>>,
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+impl ConstructionDefinition {
+    /// Value of one parameter by name.
+    #[must_use]
+    pub fn parameter(&self, name: &str) -> Option<&ConstructionParameter> {
+        self.parameters.iter().find(|parameter| parameter.name == name)
+    }
+
+    /// Sets one parameter after checking its range and returns the new value.
+    ///
+    /// # Errors
+    /// Returns `invalid_input` when the parameter is unknown, non-finite or
+    /// outside its declared range.
+    pub fn set_parameter(&mut self, name: &str, value: f32) -> Result<f32, Error> {
+        if !value.is_finite() {
+            return Err(Error::invalid_input(format!("construction `{}`: parameter `{name}` is not finite", self.name)));
+        }
+        let Some(parameter) = self.parameters.iter_mut().find(|parameter| parameter.name == name) else {
+            return Err(Error::invalid_input(format!("construction `{}`: unknown parameter `{name}`", self.name)));
+        };
+        if value < parameter.min || value > parameter.max {
+            return Err(Error::invalid_input(format!(
+                "construction `{}`: parameter `{name}` value {value} is outside {}..{}",
+                self.name, parameter.min, parameter.max
+            )));
+        }
+        parameter.value = value;
+        Ok(value)
+    }
+}
+
+/// One named scalar parameter with unit and inclusive range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConstructionParameter {
+    /// Author-facing parameter name.
+    pub name: String,
+    /// Current value.
+    pub value: f32,
+    /// Inclusive lower bound.
+    pub min: f32,
+    /// Inclusive upper bound.
+    pub max: f32,
+    /// Unit label (`mm`, `deg`, or empty for unitless).
+    #[serde(default)]
+    pub unit: String,
+}
+
+/// A linear expression `constant + sum(terms[name] * parameter[name])`.
+///
+/// Linear dimensions cover the first parametric modeling contract; a future
+/// nonlinear expression variant must stay an explicit operation input rather
+/// than being folded into a cached mesh.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinearExpression {
+    /// Constant term.
+    #[serde(default)]
+    pub constant: f32,
+    /// Coefficient per declared parameter.
+    #[serde(default)]
+    pub terms: BTreeMap<String, f32>,
+}
+
+impl LinearExpression {
+    /// A constant expression.
+    #[must_use]
+    pub fn constant(value: f32) -> Self {
+        Self { constant: value, terms: BTreeMap::new() }
+    }
+
+    /// A single-parameter expression with scale one.
+    #[must_use]
+    pub fn parameter(name: &str) -> Self {
+        Self { constant: 0.0, terms: BTreeMap::from([(name.to_owned(), 1.0)]) }
+    }
+
+    /// `scale * parameter + constant`.
+    #[must_use]
+    pub fn scaled(name: &str, scale: f32, constant: f32) -> Self {
+        Self { constant, terms: BTreeMap::from([(name.to_owned(), scale)]) }
+    }
+
+    /// Evaluates the expression against a parameter value map.
+    ///
+    /// # Errors
+    /// Refuses unknown parameters and non-finite results.
+    pub fn evaluate(&self, values: &BTreeMap<&str, f32>) -> Result<f32, Error> {
+        let mut result = self.constant;
+        for (name, coefficient) in &self.terms {
+            let Some(value) = values.get(name.as_str()) else {
+                return Err(Error::invalid_input(format!("construction: unknown parameter `{name}`")));
+            };
+            result += coefficient * value;
+        }
+        if result.is_finite() {
+            Ok(result)
+        }
+        else {
+            Err(Error::invalid_input("construction: expression evaluated to a non-finite value"))
+        }
+    }
+}
+
+/// One author operation in a construction definition.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ConstructionOperation {
+    /// A centred rectangular solid with parametric extents and centre.
+    Box {
+        /// Extent on x, y and z.
+        size: [LinearExpression; 3],
+        /// Centre in local millimetres.
+        #[serde(default)]
+        center: [LinearExpression; 3],
+    },
+    /// A solid or hollow cylinder centred on a local point.
+    Cylinder {
+        /// Outer radius.
+        radius: LinearExpression,
+        /// Optional inner radius; positive values make a closed tube.
+        #[serde(default)]
+        inner_radius: Option<LinearExpression>,
+        /// Height along the cylinder axis.
+        height: LinearExpression,
+        /// Centre in local millimetres.
+        #[serde(default)]
+        center: [LinearExpression; 3],
+        /// Axis: `x`, `y` or `z`.
+        #[serde(default = "default_axis")]
+        axis: String,
+        /// Radial segments; at least three.
+        #[serde(default = "default_segments")]
+        segments: u32,
+    },
+    /// A rectangular through-hole cut into the preceding box along one axis.
+    CutBoxThrough {
+        /// Axis the cutter passes through: `x`, `y` or `z`.
+        axis: String,
+        /// Lower corner in the plane perpendicular to `axis` (x/y, y/z or z/x).
+        min: [LinearExpression; 2],
+        /// Upper corner in the same plane.
+        max: [LinearExpression; 2],
+    },
+    /// Reserved sweep input. The evaluator refuses it explicitly until real
+    /// sweep semantics are implemented; it is never silently dropped.
+    Sweep {
+        /// Path points in local millimetres.
+        path: Vec<[LinearExpression; 3]>,
+        /// Closed outline in profile space.
+        profile: Vec<[f32; 2]>,
+    },
+    /// Reserved loft input with ordered section rings.
+    Loft {
+        /// Ordered section rings.
+        sections: Vec<Vec<[LinearExpression; 3]>>,
+    },
+}
+
+fn default_axis() -> String {
+    "z".to_owned()
+}
+
+fn default_segments() -> u32 {
+    24
+}
+
+impl ConstructionOperation {
+    /// All expressions carried by this operation.
+    pub fn expressions(&self) -> Vec<&LinearExpression> {
+        let mut expressions = Vec::new();
+        match self {
+            Self::Box { size, center } => {
+                expressions.extend(size.iter());
+                expressions.extend(center.iter());
+            }
+            Self::Cylinder { radius, inner_radius, height, center, .. } => {
+                expressions.push(radius);
+                if let Some(inner) = inner_radius {
+                    expressions.push(inner);
+                }
+                expressions.push(height);
+                expressions.extend(center.iter());
+            }
+            Self::CutBoxThrough { min, max, .. } => {
+                expressions.extend(min.iter());
+                expressions.extend(max.iter());
+            }
+            Self::Sweep { path, .. } => {
+                for point in path {
+                    expressions.extend(point.iter());
+                }
+            }
+            Self::Loft { sections } => {
+                for section in sections {
+                    for point in section {
+                        expressions.extend(point.iter());
+                    }
+                }
+            }
+        }
+        expressions
+    }
+}

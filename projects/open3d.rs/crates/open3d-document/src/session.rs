@@ -14,7 +14,8 @@ use media_mesh::{ChangeSet, DefinitionId, MeshDocument, ObjectId};
 use media_types::Error;
 
 use crate::change::{ChangeReport, StylingChange};
-use crate::doc::{decode_styled, encode_styled_full, StyledDocument};
+use crate::construction::Construction;
+use crate::doc::{decode_styled, encode_styled_full_with, StyledDocument};
 use crate::semantics::SceneSemantics;
 use media_semantics::{
     DefinitionRef, Evolution, EvolutionStep, ObservationRequest, ObservationSession,
@@ -124,7 +125,7 @@ impl Snapshot {
     /// Refused as `closed` after dispose, close or candidate rollback.
     pub fn text(&self) -> Result<String, Error> {
         self.check_open()?;
-        encode_styled_full(&self.document.document, &self.document.styling, &self.document.semantics)
+        encode_styled_full_with(&self.document.document, &self.document.styling, &self.document.semantics, &self.document.construction)
     }
 
     /// Releases the snapshot; later reads are refused.
@@ -183,6 +184,7 @@ impl DocumentSession {
             document: MeshDocument::new(),
             styling: Styling::default(),
             semantics: SceneSemantics::default(),
+            construction: Construction::default(),
         });
         Self {
             gate: Arc::new(AtomicBool::new(false)),
@@ -557,12 +559,33 @@ impl DocumentSession {
         base: Option<u32>,
         run: impl FnOnce(&mut MeshDocument, &mut Styling, &mut SceneSemantics) -> Result<R, Error>,
     ) -> Result<SessionCommit<R>, Error> {
+        self.transact_extended(base, |document, styling, semantics, _| run(document, styling, semantics))
+    }
+
+    /// Runs one atomic transaction that may also edit persistent construction
+    /// records and their evaluated definition meshes.
+    ///
+    /// # Errors
+    /// Same refusals as [`DocumentSession::transact`].
+    pub fn transact_construction<R>(
+        &mut self,
+        base: Option<u32>,
+        run: impl FnOnce(&mut MeshDocument, &mut Styling, &mut SceneSemantics, &mut Construction) -> Result<R, Error>,
+    ) -> Result<SessionCommit<R>, Error> {
+        self.transact_extended(base, run)
+    }
+
+    fn transact_extended<R>(
+        &mut self,
+        base: Option<u32>,
+        run: impl FnOnce(&mut MeshDocument, &mut Styling, &mut SceneSemantics, &mut Construction) -> Result<R, Error>,
+    ) -> Result<SessionCommit<R>, Error> {
         if self.candidate.is_some() {
             let (result, revision, changes, styling, semantics) = {
                 let candidate = self.candidate.as_mut().expect("checked candidate");
                 let mut working = (*candidate.current).clone();
                 working.document.begin_edit(base)?;
-                let result = run(&mut working.document, &mut working.styling, &mut working.semantics)?;
+                let result = run(&mut working.document, &mut working.styling, &mut working.semantics, &mut working.construction)?;
                 working.document.validate()?;
                 let report = ChangeReport::between(
                     &candidate.current.document,
@@ -583,7 +606,7 @@ impl DocumentSession {
         let state = self.state()?;
         let mut working = (*state.current).clone();
         working.document.begin_edit(base)?;
-        let result = run(&mut working.document, &mut working.styling, &mut working.semantics)?;
+        let result = run(&mut working.document, &mut working.styling, &mut working.semantics, &mut working.construction)?;
         working.document.validate()?;
         let report = ChangeReport::between(
             &state.current.document,
@@ -793,7 +816,7 @@ impl DocumentSession {
     /// Refused as `closed` after close, or the codec's error.
     pub fn save(&self) -> Result<String, Error> {
         let current = &self.state()?.current;
-        encode_styled_full(&current.document, &current.styling, &current.semantics)
+        encode_styled_full_with(&current.document, &current.styling, &current.semantics, &current.construction)
     }
 
     /// Encodes the state the author currently sees for preview or snapshot text.
@@ -803,7 +826,12 @@ impl DocumentSession {
     pub fn view_save(&self) -> Result<String, Error> {
         self.state()?;
         if let Some(candidate) = &self.candidate {
-            return encode_styled_full(&candidate.current.document, &candidate.current.styling, &candidate.current.semantics);
+            return encode_styled_full_with(
+                &candidate.current.document,
+                &candidate.current.styling,
+                &candidate.current.semantics,
+                &candidate.current.construction,
+            );
         }
         self.save()
     }

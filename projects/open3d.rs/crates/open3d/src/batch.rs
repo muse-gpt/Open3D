@@ -8,13 +8,20 @@
 use media_mesh::MeshDocument;
 use media_types::Error;
 use open3d_document::change::{ChangeReport, StylingChange};
+use open3d_document::construction::Construction;
 use open3d_document::style::Styling;
-use open3d_document::{decode_styled, encode_styled_full};
+use open3d_document::{decode_styled, encode_styled_full_with};
 
 /// Runs one typed command against the caller's working document copy and styling.
-pub(crate) fn execute(document: &mut MeshDocument, styling: &mut Styling, command: &Command) -> Result<CommandResult, Error> {
+pub(crate) fn execute(
+    document: &mut MeshDocument,
+    styling: &mut Styling,
+    construction: &mut Construction,
+    command: &Command,
+) -> Result<CommandResult, Error> {
     match command {
-        Command::Modeling(inner) => open3d_modeling::doc::run_modeling_styled(document, styling, inner).map(CommandResult::Modeling),
+        Command::Modeling(inner) => open3d_modeling::doc::run_modeling_extended(document, styling, construction, inner)
+            .map(CommandResult::Modeling),
         Command::Animation(inner) => open3d_animation::doc::run_animation(document, inner).map(CommandResult::Animation),
         Command::Audio(inner) => open3d_audio::run_audio(document, inner).map(CommandResult::Audio),
     }
@@ -81,6 +88,7 @@ pub fn apply_commands(document: &str, commands: &[Command], base: Option<u32>) -
     let mut document = decoded.document;
     let mut styling = decoded.styling;
     let semantics = decoded.semantics;
+    let mut construction = decoded.construction;
     let before = StyledBefore {
         document: document.clone(),
         styling: styling.clone(),
@@ -89,15 +97,15 @@ pub fn apply_commands(document: &str, commands: &[Command], base: Option<u32>) -
     document.begin_edit(base)?;
     let mut results = Vec::with_capacity(commands.len());
     for (index, command) in commands.iter().enumerate() {
-        let result =
-            execute(&mut document, &mut styling, command).map_err(|error| error.with_context("command", index.to_string()))?;
+        let result = execute(&mut document, &mut styling, &mut construction, command)
+            .map_err(|error| error.with_context("command", index.to_string()))?;
         results.push(result);
     }
     open3d_modeling::model::validate_models(&document)?;
     document.validate()?;
     let report = ChangeReport::between(&before.document, &before.styling, &before.semantics, &document, &styling, &semantics);
     let revision = document.revision;
-    let text = encode_styled_full(&document, &styling, &semantics)?;
+    let text = encode_styled_full_with(&document, &styling, &semantics, &construction)?;
     Ok(ApplyResult { document: text, results, revision, changes: report.changes, styling: report.styling, semantics: report.semantics })
 }
 

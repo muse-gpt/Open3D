@@ -848,6 +848,7 @@ version = "0.0.2"
 dependencies = [
  "media-audio",
  "open3d",
+ "serde_json",
  "wae-napi",
 ]
 

@@ -13,6 +13,7 @@ mod ase;
 mod blend;
 mod b3d;
 mod bvh;
+mod capabilities;
 mod collada;
 mod companion;
 mod dff;
@@ -67,6 +68,7 @@ use open3d_document::decode_document;
 
 use open3d_animation::clip::ClipDeclaration;
 
+pub use capabilities::{CapabilityLevel, FormatCapability, format_capabilities, format_capability, format_capability_json};
 pub use companion::{
     BindingConflictSummary, BindingSummary, CompanionBindingSummary, CompanionKind, CompanionLoss,
     CompanionReport, FirstPersonReport, MtoonReport, VrmReport, decode_texture, import_vmd,

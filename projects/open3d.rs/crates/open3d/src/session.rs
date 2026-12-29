@@ -492,10 +492,10 @@ impl Project {
     /// `closed` after close, `stale_revision` for a stale base, or the failed
     /// command's own diagnostic with its command index.
     pub fn apply(&mut self, commands: &[Command], base: Option<u32>) -> Result<SessionApplyResult, Error> {
-        let commit = self.session.transact_styled(base, |document, styling| {
+        let commit = self.session.transact_construction(base, |document, styling, _, construction| {
             let mut results = Vec::with_capacity(commands.len());
             for (index, command) in commands.iter().enumerate() {
-                let result = crate::batch::execute(document, styling, command)
+                let result = crate::batch::execute(document, styling, construction, command)
                     .map_err(|error| error.with_context("command", index.to_string()))?;
                 results.push(result);
             }

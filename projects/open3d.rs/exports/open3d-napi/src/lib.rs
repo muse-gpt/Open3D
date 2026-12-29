@@ -1529,6 +1529,15 @@ enum CommandDto {
     DetachModel { path: String },
     SetModelRoot { path: String, transform: TrsDto },
     SetModelPort { path: String, port: String, capability: String, version: Option<u32> },
+    ConstructionDefine {
+        name: String,
+        parameters: String,
+        operations: String,
+        local_origin: Option<String>,
+        selection_sets: Option<String>,
+    },
+    ConstructionSetParameter { definition: u32, name: String, value: f64 },
+    ConstructionRemove { definition: u32 },
     SetMaterialStyle { slot: u16, style: MaterialStylePatchDto },
     SetObjectMaterialStyle { object: u32, slot: u16, style: MaterialStylePatchDto },
     /// Removes one object's material override so it inherits the slot again.
@@ -2251,6 +2260,37 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             capability,
             version: version.unwrap_or(1),
         }),
+        CommandDto::ConstructionDefine { name, parameters, operations, local_origin, selection_sets } => {
+            let parameters = serde_json::from_str::<Vec<open3d::command::ConstructionParameter>>(&parameters)
+                .map_err(|error| native_error(Error::invalid_input(format!("construction parameters: {error}"))))?;
+            let operations = serde_json::from_str::<Vec<open3d::command::ConstructionOperation>>(&operations)
+                .map_err(|error| native_error(Error::invalid_input(format!("construction operations: {error}"))))?;
+            let local_origin = local_origin
+                .map(|text| {
+                    serde_json::from_str::<[open3d::command::LinearExpression; 3]>(&text)
+                        .map_err(|error| native_error(Error::invalid_input(format!("construction local origin: {error}"))))
+                })
+                .transpose()?;
+            let selection_sets = selection_sets
+                .map(|text| {
+                    serde_json::from_str::<std::collections::BTreeMap<String, Vec<u32>>>(&text)
+                        .map_err(|error| native_error(Error::invalid_input(format!("construction selection sets: {error}"))))
+                })
+                .transpose()?;
+            CoreCommand::Modeling(ModelingCommand::ConstructionDefine {
+                name,
+                parameters,
+                operations,
+                local_origin,
+                selection_sets,
+            })
+        }
+        CommandDto::ConstructionSetParameter { definition, name, value } => CoreCommand::Modeling(
+            ModelingCommand::ConstructionSetParameter { definition, name, value: value as f32 },
+        ),
+        CommandDto::ConstructionRemove { definition } => {
+            CoreCommand::Modeling(ModelingCommand::ConstructionRemove { definition })
+        }
         CommandDto::SetMaterialStyle { slot, style } => {
             CoreCommand::Modeling(ModelingCommand::SetMaterialStyle { slot, patch: style_patch_into_core(style)? })
         }
@@ -4970,6 +5010,8 @@ struct CommandResultDto {
     index: Option<usize>,
     weight: Option<f32>,
     name: Option<String>,
+    parameters_json: Option<String>,
+    operations: Option<usize>,
     offsets: Option<usize>,
     modifiers: Option<usize>,
     #[js_name = "removed"]
@@ -5534,6 +5576,28 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
         CommandResult::Modeling(ModelingResult::SetModelPort(r)) => {
             out.kind = "set-model-port".to_owned();
             out.path = Some(r.path);
+        }
+        CommandResult::Modeling(ModelingResult::ConstructionDefine(r)) => {
+            out.kind = "construction-define".to_owned();
+            out.definition = Some(r.definition);
+            out.name = Some(r.name);
+            out.parameters_json = Some(serde_json::to_string(&r.parameters).unwrap_or_else(|_| "[]".to_owned()));
+            out.operations = Some(r.operations);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::Modeling(ModelingResult::ConstructionSetParameter(r)) => {
+            out.kind = "construction-set-parameter".to_owned();
+            out.definition = Some(r.definition);
+            out.name = Some(r.name);
+            out.parameters_json = Some(serde_json::to_string(&r.parameters).unwrap_or_else(|_| "[]".to_owned()));
+            out.operations = Some(r.operations);
+            out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::Modeling(ModelingResult::ConstructionRemove(r)) => {
+            out.kind = "construction-remove".to_owned();
+            out.definition = Some(r.definition);
+            out.removed_flag = Some(r.removed);
+            out.preview = Some(summary_dto(r.preview));
         }
         CommandResult::Modeling(ModelingResult::SetMaterialStyle(r)) => {
             out.kind = "set-material-style".to_owned();

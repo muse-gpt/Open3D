@@ -323,3 +323,176 @@ pub fn evaluate_deform_library(
         locked_vertices: library.locked_vertices.clone(),
     })
 }
+
+/// A rigid attachment expressed in one rest joint's local translation frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RigidRestAttachment {
+    /// Index into the rest skeleton's joint positions.
+    pub bone: usize,
+    /// Attachment origin relative to the joint's rest position, in millimetres.
+    pub local_offset: [f32; 3],
+}
+
+/// Updated rest geometry, inverse bindings and attachment positions after an
+/// identity/proportion change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeformRestBinding {
+    /// Rest positions after applying the library deltas.
+    pub rest_positions: Vec<[f32; 3]>,
+    /// Translation part of each joint's inverse bind matrix (rotations unchanged).
+    pub inverse_bind_translations: Vec<[f32; 3]>,
+    /// World positions of rigid attachments on the updated rest skeleton.
+    pub attachment_world_positions: Vec<[f32; 3]>,
+}
+
+fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+
+/// Rebuilds translation-only rest bindings after a deform library edit.
+///
+/// The first contract keeps joint rotations fixed while positions move; this
+/// covers limb-length and proportion changes without pretending that rotated
+/// inverse bind matrices were recomputed. Skinning influences are validated and
+/// the rest skin pass must reproduce the updated rest positions, so a stale
+/// inverse bind cannot silently pass.
+///
+/// # Errors
+/// Refuses mismatched outer lengths, non-normalized or negative weights and
+/// attachments that name a missing joint.
+pub fn update_deform_rest_binding(
+    base_positions: &[[f32; 3]],
+    deltas: &[[f32; 3]],
+    joint_world_positions: &[[f32; 3]],
+    influences: &[Vec<(usize, f32)>],
+    attachments: &[RigidRestAttachment],
+) -> Result<DeformRestBinding, Error> {
+    if base_positions.len() != deltas.len() {
+        return Err(Error::invalid_input(format!(
+            "rest binding has {} base positions but {} deform deltas",
+            base_positions.len(),
+            deltas.len()
+        )));
+    }
+    if influences.len() != base_positions.len() {
+        return Err(Error::invalid_input(format!(
+            "rest binding has {} positions but {} influence lists",
+            base_positions.len(),
+            influences.len()
+        )));
+    }
+    if joint_world_positions.is_empty() {
+        return Err(Error::invalid_input("rest binding needs at least one joint"));
+    }
+    if joint_world_positions.iter().any(|point| point.iter().any(|value| !value.is_finite())) {
+        return Err(Error::invalid_input("rest binding joint position is not finite"));
+    }
+    let rest_positions: Vec<[f32; 3]> = base_positions
+        .iter()
+        .zip(deltas)
+        .map(|(position, delta)| add3(*position, *delta))
+        .collect();
+    if rest_positions.iter().any(|point| point.iter().any(|value| !value.is_finite())) {
+        return Err(Error::invalid_input("rest binding produced a non-finite vertex position"));
+    }
+    let inverse_bind_translations: Vec<[f32; 3]> = joint_world_positions
+        .iter()
+        .map(|joint| [-joint[0], -joint[1], -joint[2]])
+        .collect();
+
+    for (vertex, (rest, links)) in rest_positions.iter().zip(influences).enumerate() {
+        if links.is_empty() {
+            return Err(Error::invalid_input(format!("rest binding vertex {vertex} has no skin influences")));
+        }
+        let mut total = 0.0;
+        let mut skinned = [0.0; 3];
+        for (joint, weight) in links {
+            if *joint >= joint_world_positions.len() {
+                return Err(Error::invalid_input(format!(
+                    "rest binding vertex {vertex} names missing joint {joint}"
+                )));
+            }
+            if !weight.is_finite() || *weight < 0.0 {
+                return Err(Error::invalid_input(format!(
+                    "rest binding vertex {vertex} has invalid skin weight {weight}"
+                )));
+            }
+            total += *weight;
+            // world * inverse_bind reduces to the rest point for an unchanged
+            // translation-only joint, then weights blend it back.
+            let moved = add3(add3(*rest, joint_world_positions[*joint]), inverse_bind_translations[*joint]);
+            for axis in 0..3 {
+                skinned[axis] += moved[axis] * *weight;
+            }
+        }
+        if (total - 1.0).abs() > 1e-3 {
+            return Err(Error::invalid_input(format!(
+                "rest binding vertex {vertex} weights sum to {total}, expected 1"
+            )));
+        }
+        for axis in 0..3 {
+            if (skinned[axis] - rest[axis]).abs() > 1e-3 {
+                return Err(Error::invalid_input(format!(
+                    "rest binding vertex {vertex} does not return to its rest position"
+                )));
+            }
+        }
+    }
+
+    let mut attachment_world_positions = Vec::with_capacity(attachments.len());
+    for attachment in attachments {
+        let Some(joint) = joint_world_positions.get(attachment.bone) else {
+            return Err(Error::invalid_input(format!(
+                "rest attachment names missing joint {}",
+                attachment.bone
+            )));
+        };
+        if attachment.local_offset.iter().any(|value| !value.is_finite()) {
+            return Err(Error::invalid_input("rest attachment offset is not finite"));
+        }
+        attachment_world_positions.push(add3(*joint, attachment.local_offset));
+    }
+    Ok(DeformRestBinding { rest_positions, inverse_bind_translations, attachment_world_positions })
+}
+
+#[cfg(test)]
+mod rest_binding_tests {
+    use super::*;
+
+    #[test]
+    fn identity_edit_updates_rest_vertices_bindings_and_attachments() {
+        let updated = update_deform_rest_binding(
+            &[[0.0, 10.0, 0.0], [0.0, -10.0, 0.0]],
+            &[[0.0, 2.0, 0.0], [0.0, -2.0, 0.0]],
+            &[[0.0, 20.0, 0.0], [0.0, -20.0, 0.0]],
+            &[vec![(0, 0.5), (1, 0.5)], vec![(1, 1.0)]],
+            &[RigidRestAttachment { bone: 1, local_offset: [3.0, 0.0, 0.0] }],
+        )
+        .expect("updated binding");
+        assert_eq!(updated.rest_positions[0], [0.0, 12.0, 0.0]);
+        assert_eq!(updated.inverse_bind_translations[0], [0.0, -20.0, 0.0]);
+        assert_eq!(updated.attachment_world_positions[0], [3.0, -20.0, 0.0]);
+        assert_eq!(updated.rest_positions[1], [0.0, -12.0, 0.0]);
+    }
+
+    #[test]
+    fn invalid_weights_and_missing_attachment_joint_are_refused() {
+        let base = [[0.0; 3]];
+        assert!(
+            update_deform_rest_binding(&base, &[[0.0; 3]], &[[0.0; 3]], &[vec![(0, 0.5)]], &[]).is_err(),
+            "unnormalized weights must be refused"
+        );
+        assert!(
+            update_deform_rest_binding(
+                &base,
+                &[[0.0; 3]],
+                &[[0.0; 3]],
+                &[vec![(0, 1.0)]],
+                &[RigidRestAttachment { bone: 2, local_offset: [0.0; 3] }],
+            )
+            .is_err(),
+            "missing attachment joint must be refused"
+        );
+    }
+}

@@ -328,3 +328,111 @@ pub fn evaluate_garment_rules(
 
     Ok(GarmentRulesResult { fasteners, readings })
 }
+
+/// Closed body triangle mesh used to check whether a fitted garment pokes into
+/// the body once that body is shown again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GarmentBodyMesh {
+    /// Body vertices in millimetres.
+    pub positions: Vec<[f32; 3]>,
+    /// Closed body triangles.
+    pub triangles: Vec<[u32; 3]>,
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Returns garment vertex indices that lie inside the closed body mesh.
+///
+/// The parity test uses one non-axis ray so vertices aligned to a body edge do
+/// not flip the count. This is the check run when a hidden body is restored:
+/// zero indices means no fitted vertex is trapped inside the body.
+///
+/// # Errors
+/// Refuses a body mesh that references missing vertices or is empty.
+pub fn garment_vertices_inside_body(body: &GarmentBodyMesh, garment: &[[f32; 3]]) -> Result<Vec<u32>, Error> {
+    if body.triangles.is_empty() {
+        return Err(Error::invalid_input("garment body mesh has no triangles"));
+    }
+    for (index, triangle) in body.triangles.iter().enumerate() {
+        if triangle.iter().any(|corner| *corner as usize >= body.positions.len()) {
+            return Err(Error::invalid_input(format!(
+                "garment body triangle {index} references a missing vertex"
+            )));
+        }
+        let a = body.positions[triangle[0] as usize];
+        let b = body.positions[triangle[1] as usize];
+        let c = body.positions[triangle[2] as usize];
+        if [a, b, c].iter().any(|point| point.iter().any(|value| !value.is_finite())) {
+            return Err(Error::invalid_input(format!("garment body triangle {index} is not finite")));
+        }
+    }
+    // A fixed irrational-ish direction avoids axis-aligned edges and flats.
+    let direction = [1.0, 0.000_137, 0.000_291];
+    let epsilon = 1e-6;
+    let mut inside = Vec::new();
+    for (vertex, point) in garment.iter().enumerate() {
+        if point.iter().any(|value| !value.is_finite()) {
+            return Err(Error::invalid_input(format!("garment vertex {vertex} is not finite")));
+        }
+        let mut crossings = 0u32;
+        for triangle in &body.triangles {
+            let a = body.positions[triangle[0] as usize];
+            let b = body.positions[triangle[1] as usize];
+            let c = body.positions[triangle[2] as usize];
+            let e1 = sub(b, a);
+            let e2 = sub(c, a);
+            let h = cross(direction, e2);
+            let det = dot(e1, h);
+            if det.abs() < epsilon {
+                continue;
+            }
+            let inverse = 1.0 / det;
+            let s = sub(*point, a);
+            let u = inverse * dot(s, h);
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let q = cross(s, e1);
+            let v = inverse * dot(direction, q);
+            if v < 0.0 || u + v > 1.0 {
+                continue;
+            }
+            let t = inverse * dot(e2, q);
+            if t > epsilon {
+                crossings += 1;
+            }
+        }
+        if crossings % 2 == 1 {
+            inside.push(vertex as u32);
+        }
+    }
+    Ok(inside)
+}
+
+#[cfg(test)]
+mod penestration_tests {
+    use super::*;
+
+    #[test]
+    fn restoring_a_hidden_body_finds_a_trapped_garment_vertex() {
+        let body = GarmentBodyMesh {
+            positions: vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
+        };
+        let inside = garment_vertices_inside_body(&body, &[[0.5, 0.5, 0.5], [2.0, 2.0, 2.0], [1.0, 1.0, 1.0]])
+            .expect("parity test");
+        assert_eq!(inside, vec![0, 2]);
+        let moved = garment_vertices_inside_body(&body, &[[4.2, 0.2, 0.2]]).expect("outside");
+        assert!(moved.is_empty());
+    }
+}

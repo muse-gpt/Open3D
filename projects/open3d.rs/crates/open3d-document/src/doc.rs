@@ -8,10 +8,11 @@ use media_mesh::MeshDocument;
 use media_types::Error;
 use serde_json::Value;
 
+use crate::construction::Construction;
 use crate::semantics::SceneSemantics;
 use crate::style::Styling;
 
-/// One decoded document together with its Open3D styling extension.
+/// One decoded document together with its Open3D extensions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StyledDocument {
     /// Neutral mesh document.
@@ -20,6 +21,8 @@ pub struct StyledDocument {
     pub styling: Styling,
     /// Neutral definition/use identities; empty when none are bound.
     pub semantics: SceneSemantics,
+    /// Author-side construction records; empty when geometries are static.
+    pub construction: Construction,
 }
 
 /// Canonical JSON text of a fresh document: one neutral material, no geometry.
@@ -51,9 +54,9 @@ pub fn diff_typed(before: &str, after: &str) -> Result<media_mesh::ChangeSet, Er
 /// revision moves forward instead of being reused. A revision that is not
 /// strictly newer is refused as `stale_revision`. Styling rides along unchanged.
 pub fn stamp_typed(document: &str, revision: u32) -> Result<String, Error> {
-    let StyledDocument { mut document, styling, semantics } = decode_styled(document)?;
+    let StyledDocument { mut document, styling, semantics, construction } = decode_styled(document)?;
     document.stamp(revision)?;
-    encode_styled_full(&document, &styling, &semantics)
+    encode_styled_full_with(&document, &styling, &semantics, &construction)
 }
 /// Accepts a bare document or the result of a previous call, dropping styling.
 pub fn decode_document(text: &str) -> Result<MeshDocument, Error> {
@@ -75,11 +78,13 @@ pub fn decode_styled(text: &str) -> Result<StyledDocument, Error> {
         None => Styling::default(),
     };
     let semantics = SceneSemantics::from_json_value(value.as_object().and_then(|object| object.get("semantics")))?;
+    let construction = Construction::from_json_value(value.as_object().and_then(|object| object.get("construction")))?;
     if let Some(object) = value.as_object_mut() {
         object.remove("semantics");
+        object.remove("construction");
     }
     let document = MeshDocument::from_json(&value.to_string())?;
-    Ok(StyledDocument { document, styling, semantics })
+    Ok(StyledDocument { document, styling, semantics, construction })
 }
 /// Serialises a document and, when present, its styling extension.
 ///
@@ -93,10 +98,24 @@ pub fn encode_styled(document: &MeshDocument, styling: &Styling) -> Result<Strin
 ///
 /// Empty extensions are omitted so a plain document keeps canonical bytes.
 pub fn encode_styled_full(document: &MeshDocument, styling: &Styling, semantics: &SceneSemantics) -> Result<String, Error> {
+    encode_styled_full_with(document, styling, semantics, &Construction::default())
+}
+
+/// Serialises a document with all product extensions, omitting empty ones.
+///
+/// `construction` is the editable source of parametric definitions; it is an
+/// additive top-level member beside `styling` and `semantics`.
+pub fn encode_styled_full_with(
+    document: &MeshDocument,
+    styling: &Styling,
+    semantics: &SceneSemantics,
+    construction: &Construction,
+) -> Result<String, Error> {
     let text = document.to_json()?;
     let styling_text = if styling.is_empty() { None } else { Some(styling.to_json_text()?) };
     let semantics_text = semantics.to_json_text()?;
-    if styling_text.is_none() && semantics_text.is_none() {
+    let construction_text = if construction.is_empty() { None } else { Some(construction.to_json_text()?) };
+    if styling_text.is_none() && semantics_text.is_none() && construction_text.is_none() {
         return Ok(text);
     }
     let trimmed = text.trim_end();
@@ -109,6 +128,9 @@ pub fn encode_styled_full(document: &MeshDocument, styling: &Styling, semantics:
     }
     if let Some(semantics_text) = semantics_text {
         extension.push_str(&format!(",\"semantics\":{semantics_text}"));
+    }
+    if let Some(construction_text) = construction_text {
+        extension.push_str(&format!(",\"construction\":{construction_text}"));
     }
     Ok(format!("{body}{extension}}}"))
 }

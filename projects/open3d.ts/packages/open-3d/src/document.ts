@@ -605,6 +605,23 @@ export type Command =
           readonly capability: string;
           readonly version?: number;
       }
+    | {
+          readonly kind: 'construction-define';
+          readonly name: string;
+          /** JSON array of `{name,value,min,max,unit}` parameters. Build with `defineConstruction`. */
+          readonly parameters: string;
+          /** JSON array of construction operations. Build with `defineConstruction`. */
+          readonly operations: string;
+          readonly localOrigin?: string;
+          readonly selectionSets?: string;
+      }
+    | {
+          readonly kind: 'construction-set-parameter';
+          readonly definition: number;
+          readonly name: string;
+          readonly value: number;
+      }
+    | { readonly kind: 'construction-remove'; readonly definition: number }
     | { readonly kind: 'remove-object'; readonly object: number }
     | { readonly kind: 'remove-definition'; readonly definition: number }
     | {
@@ -1566,6 +1583,86 @@ export interface DetachModelResult {
     readonly removed: boolean;
 }
 
+/** A persisted parametric construction was created or re-evaluated. */
+export interface ConstructionResult {
+    readonly kind: 'construction-define' | 'construction-set-parameter';
+    readonly definition: number;
+    readonly name: string;
+    /** JSON array of the current parameters; parse with `constructionParameters`. */
+    readonly parametersJson: string;
+    readonly operations: number;
+    readonly preview: MeshPreview;
+}
+
+/** A construction source was removed while its last mesh stayed static. */
+export interface ConstructionRemovedResult {
+    readonly kind: 'construction-remove';
+    readonly definition: number;
+    readonly removed: boolean;
+    readonly preview: MeshPreview;
+}
+
+/** Limits and current value of one construction dimension. */
+export interface ConstructionParameter {
+    readonly name: string;
+    readonly value: number;
+    readonly min: number;
+    readonly max: number;
+    readonly unit?: string;
+}
+
+/** Linear expression `constant + sum(terms[name] * parameter)`. */
+export interface LinearExpression {
+    readonly constant?: number;
+    readonly terms?: Readonly<Record<string, number>>;
+}
+
+/** One authored operation of a persistent construction. */
+export type ConstructionOperation =
+    | {
+          readonly kind: 'box';
+          readonly size: readonly [LinearExpression, LinearExpression, LinearExpression];
+          readonly center?: readonly [LinearExpression, LinearExpression, LinearExpression];
+      }
+    | {
+          readonly kind: 'cylinder';
+          readonly radius: LinearExpression;
+          readonly innerRadius?: LinearExpression;
+          readonly height: LinearExpression;
+          readonly center?: readonly [LinearExpression, LinearExpression, LinearExpression];
+          readonly axis?: 'x' | 'y' | 'z';
+          readonly segments?: number;
+      }
+    | {
+          readonly kind: 'cutBoxThrough';
+          readonly axis: 'x' | 'y' | 'z';
+          readonly min: readonly [LinearExpression, LinearExpression];
+          readonly max: readonly [LinearExpression, LinearExpression];
+      };
+
+/** Builds the low-level `construction-define` command from structured input. */
+export function defineConstruction(input: {
+    readonly name: string;
+    readonly parameters: readonly ConstructionParameter[];
+    readonly operations: readonly ConstructionOperation[];
+    readonly localOrigin?: readonly [LinearExpression, LinearExpression, LinearExpression];
+    readonly selectionSets?: Readonly<Record<string, readonly number[]>>;
+}): Command {
+    return {
+        kind: 'construction-define',
+        name: input.name,
+        parameters: JSON.stringify(input.parameters),
+        operations: JSON.stringify(input.operations),
+        ...(input.localOrigin ? { localOrigin: JSON.stringify(input.localOrigin) } : {}),
+        ...(input.selectionSets ? { selectionSets: JSON.stringify(input.selectionSets) } : {}),
+    };
+}
+
+/** Parses the current parameters of a construction result. */
+export function constructionParameters(result: ConstructionResult): ConstructionParameter[] {
+    return JSON.parse(result.parametersJson) as ConstructionParameter[];
+}
+
 /** A model instance root or port contract was updated. */
 export interface ModelPathResult {
     readonly kind: 'set-model-root' | 'set-model-port';
@@ -2075,6 +2172,9 @@ export interface CommandResultMap {
     'detach-model': DetachModelResult;
     'set-model-root': ModelPathResult;
     'set-model-port': ModelPathResult;
+    'construction-define': ConstructionResult;
+    'construction-set-parameter': ConstructionResult;
+    'construction-remove': ConstructionRemovedResult;
     'define-surface-region': SurfaceRegionResult;
     'set-surface-patch': SurfacePatchResult;
     'remove-surface-patch': SurfacePatchRemovedResult;

@@ -9,10 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use geometry::Vec3;
 use media_mesh::{DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, ModelInstanceRecord, ObjectId, ObjOptions, UnwrapOptions, VertexId, to_obj_with};
 use media_types::Error;
+use open3d_document::construction::{Construction, ConstructionDefinition, LinearExpression};
 use open3d_document::decode_document;
 use open3d_types::{Bounds, MaterialSummary, VertexRecord};
 
-use crate::command::{AssignMaterialResult, AttachModelResult, AutoWeightsResult, BevelResult, BezierTubeResult, DeletedVerticesResult, DefinitionResult, DetachModelResult, FaceEditResult, ForgetModelResult, GroupFacesResult, MaterialResult, ModelPathResult, ModelingCommand, ModelingResult, ModifierAddResult, ModifierApplyResult, ModifierRemoveResult, ModifierReorderResult, ModifierUpdateResult, MorphAddResult, MorphBakeResult, MorphRemoveResult, MorphWeightResult, MovedVerticesResult, OverrideMaterialResult, PaintedWeightsResult, PlacementResult, RecordModelResult, RemoveDefinitionResult, RemoveObjectResult, SculptFieldResult, SeamResult, SelectionResult, ShapeFieldLayer, ShowObjectResult, SmoothedVerticesResult, TextureAddResult, TextureAssignResult, UngroupFacesResult, UnwrapResult, UvWriteResult, WeightedResult, WorldPointResult};
+use crate::command::{AssignMaterialResult, AttachModelResult, AutoWeightsResult, BevelResult, BezierTubeResult, ConstructionRemovedResult, ConstructionResult, DeletedVerticesResult, DefinitionResult, DetachModelResult, FaceEditResult, ForgetModelResult, GroupFacesResult, MaterialResult, ModelPathResult, ModelingCommand, ModelingResult, ModifierAddResult, ModifierApplyResult, ModifierRemoveResult, ModifierReorderResult, ModifierUpdateResult, MorphAddResult, MorphBakeResult, MorphRemoveResult, MorphWeightResult, MovedVerticesResult, OverrideMaterialResult, PaintedWeightsResult, PlacementResult, RecordModelResult, RemoveDefinitionResult, RemoveObjectResult, SculptFieldResult, SeamResult, SelectionResult, ShapeFieldLayer, ShowObjectResult, SmoothedVerticesResult, TextureAddResult, TextureAssignResult, UngroupFacesResult, UnwrapResult, UvWriteResult, WeightedResult, WorldPointResult};
 
 /// Plain differences below this many millimetres count as "the same spot".
 const DEFAULT_TOLERANCE: f32 = 0.01;
@@ -392,14 +393,89 @@ pub fn run_modeling_styled(
     styling: &mut open3d_document::style::Styling,
     command: &ModelingCommand,
 ) -> Result<ModelingResult, Error> {
+    let mut construction = Construction::default();
+    run_modeling_extended(document, styling, &mut construction, command)
+}
+
+/// Runs one modelling command against the document, styling and persistent
+/// construction records. Construction commands read and update the source
+/// records and write their evaluated mesh into the neutral document.
+///
+/// # Errors
+/// Domain refusals pass through with the command's own code and context.
+pub fn run_modeling_extended(
+    document: &mut MeshDocument,
+    styling: &mut open3d_document::style::Styling,
+    construction: &mut Construction,
+    command: &ModelingCommand,
+) -> Result<ModelingResult, Error> {
     if let Some(result) = crate::styling::try_run_style_command(document, styling, command)? {
         return Ok(result);
+    }
+    match command {
+        ModelingCommand::ConstructionDefine { name, parameters, operations, local_origin, selection_sets } => {
+            let record = ConstructionDefinition {
+                name: name.clone(),
+                parameters: parameters.clone(),
+                operations: operations.clone(),
+                version: 1,
+                local_origin: local_origin.clone().unwrap_or_else(|| [LinearExpression::default(), LinearExpression::default(), LinearExpression::default()]),
+                selection_sets: selection_sets.clone().unwrap_or_default(),
+            };
+            let check = Construction { definitions: BTreeMap::from([(0, record.clone())]) };
+            check.validate()?;
+            let mesh = crate::construction::evaluate(&record)?;
+            let id = document.add_definition(name, mesh)?;
+            construction.definitions.insert(id.0, record);
+            let record = construction.definitions.get(&id.0).expect("inserted");
+            return Ok(ModelingResult::ConstructionDefine(ConstructionResult {
+                definition: id.0,
+                name: record.name.clone(),
+                parameters: record.parameters.clone(),
+                operations: record.operations.len(),
+                preview: preview(document, id)?,
+            }));
+        }
+        ModelingCommand::ConstructionSetParameter { definition, name, value } => {
+            let id = DefinitionId(*definition);
+            let Some(record) = construction.definitions.get(&id.0).cloned() else {
+                return Err(Error::invalid_input(format!("definition {} carries no persistent construction", id.0)));
+            };
+            let mut updated = record.clone();
+            updated.set_parameter(name, *value)?;
+            let mesh = crate::construction::evaluate(&updated)?;
+            document.set_definition_mesh(id, mesh)?;
+            construction.definitions.insert(id.0, updated);
+            let record = construction.definitions.get(&id.0).expect("updated");
+            return Ok(ModelingResult::ConstructionSetParameter(ConstructionResult {
+                definition: id.0,
+                name: record.name.clone(),
+                parameters: record.parameters.clone(),
+                operations: record.operations.len(),
+                preview: preview(document, id)?,
+            }));
+        }
+        ModelingCommand::ConstructionRemove { definition } => {
+            let id = DefinitionId(*definition);
+            let removed = construction.definitions.remove(&id.0).is_some();
+            return Ok(ModelingResult::ConstructionRemove(ConstructionRemovedResult {
+                definition: id.0,
+                removed,
+                preview: preview(document, id)?,
+            }));
+        }
+        _ => {}
     }
     run_modeling_neutral(document, command)
 }
 
 fn run_modeling_neutral(document: &mut MeshDocument, command: &ModelingCommand) -> Result<ModelingResult, Error> {
     match command {
+        ModelingCommand::ConstructionDefine { .. }
+        | ModelingCommand::ConstructionSetParameter { .. }
+        | ModelingCommand::ConstructionRemove { .. } => {
+            Err(Error::invalid_input("construction command requires a persistent construction context"))
+        }
         ModelingCommand::AddBoxy { name, size } => {
             let id = document.add_definition(name, Mesh::boxy(*size))?;
             Ok(ModelingResult::AddBoxy(definition_result(document, id)?))

@@ -8,6 +8,7 @@
 
 pub mod check;
 pub mod command;
+pub mod construction;
 pub mod doc;
 pub mod face_control;
 pub mod garment;

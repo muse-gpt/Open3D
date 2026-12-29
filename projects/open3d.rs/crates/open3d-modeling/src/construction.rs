@@ -1,0 +1,432 @@
+//! Evaluation of persistent author-side construction records.
+//!
+//! The first contract covers parametric boxes, solid/annular cylinders and an
+//! axis-aligned rectangular through-cut in a box. Unsupported boolean/sweep/loft
+//! cases are refused explicitly instead of being approximated by overlapping
+//! shells.
+
+use std::collections::BTreeMap;
+
+use geometry::Vec3;
+use media_mesh::Mesh;
+use media_types::Error;
+use open3d_document::construction::{ConstructionDefinition, ConstructionOperation, LinearExpression};
+
+type Expr = LinearExpression;
+
+/// Evaluates one persisted construction definition into a mesh.
+///
+/// # Errors
+/// Refuses unknown parameters, invalid dimensions, unsupported operations and
+/// non-manifold cut placements with a descriptive `invalid_input` error.
+pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
+    if record.version != 1 {
+        return Err(Error::invalid_input(format!(
+            "construction `{}`: unsupported source version {}",
+            record.name, record.version
+        )));
+    }
+    let values: BTreeMap<&str, f32> = record.parameters.iter().map(|parameter| (parameter.name.as_str(), parameter.value)).collect();
+    let eval = |expression: &Expr, label: &str| -> Result<f32, Error> {
+        let value = expression.evaluate(&values).map_err(|error| {
+            Error::invalid_input(format!("construction `{}`: {label}: {}", record.name, error.message))
+        })?;
+        if value.is_finite() {
+            Ok(value)
+        }
+        else {
+            Err(Error::invalid_input(format!("construction `{}`: {label} is not finite", record.name)))
+        }
+    };
+
+    let mut operations = record.operations.iter().enumerate();
+    let (index, first) = operations
+        .next()
+        .ok_or_else(|| Error::invalid_input(format!("construction `{}`: no operations", record.name)))?;
+    let mesh = match first {
+        ConstructionOperation::Box { size, center } => {
+            let size = [eval(&size[0], "box size x")?, eval(&size[1], "box size y")?, eval(&size[2], "box size z")?];
+            let center = [eval(&center[0], "box center x")?, eval(&center[1], "box center y")?, eval(&center[2], "box center z")?];
+            if size.iter().any(|value| *value <= 0.0) {
+                return Err(Error::invalid_input(format!(
+                    "construction `{}`: box sizes must be positive, got {size:?}",
+                    record.name
+                )));
+            }
+            let mut cut: Option<(String, [f32; 2], [f32; 2])> = None;
+            for (next_index, operation) in &mut operations {
+                match operation {
+                    ConstructionOperation::CutBoxThrough { axis, min, max } => {
+                        if cut.is_some() {
+                            return Err(Error::invalid_input(format!(
+                                "construction `{}`: operation {next_index} adds a second cut; only one through-cut is evaluated",
+                                record.name
+                            )));
+                        }
+                        let min = [eval(&min[0], "cut min u")?, eval(&min[1], "cut min v")?];
+                        let max = [eval(&max[0], "cut max u")?, eval(&max[1], "cut max v")?];
+                        cut = Some((axis.clone(), min, max));
+                    }
+                    other => {
+                        return Err(Error::invalid_input(format!(
+                            "construction `{}`: operation {next_index} ({}) is not supported after a box",
+                            record.name, operation_kind(other)
+                        )));
+                    }
+                }
+            }
+            box_mesh(&record.name, size, center, cut.as_ref())?
+        }
+        ConstructionOperation::Cylinder { radius, inner_radius, height, center, axis, segments } => {
+            let radius = eval(radius, "cylinder radius")?;
+            let inner = inner_radius.as_ref().map(|value| eval(value, "cylinder inner radius")).transpose()?;
+            let height = eval(height, "cylinder height")?;
+            let center = [eval(&center[0], "cylinder center x")?, eval(&center[1], "cylinder center y")?, eval(&center[2], "cylinder center z")?];
+            cylinder_mesh(&record.name, radius, inner, height, center, axis, *segments)?
+        }
+        other => {
+            return Err(Error::invalid_input(format!(
+                "construction `{}`: operation {index} ({}) is not evaluated yet",
+                record.name,
+                operation_kind(other)
+            )));
+        }
+    };
+
+    // A construction definition cannot mix independent additive solids without
+    // a real boolean union. Refusing here keeps the result one connected source.
+    if operations.next().is_some() {
+        return Err(Error::invalid_input(format!(
+            "construction `{}`: independent additive operations require an explicit boolean union",
+            record.name
+        )));
+    }
+    Ok(mesh)
+}
+
+fn operation_kind(operation: &ConstructionOperation) -> &'static str {
+    match operation {
+        ConstructionOperation::Box { .. } => "box",
+        ConstructionOperation::Cylinder { .. } => "cylinder",
+        ConstructionOperation::CutBoxThrough { .. } => "cut-box-through",
+        ConstructionOperation::Sweep { .. } => "sweep",
+        ConstructionOperation::Loft { .. } => "loft",
+    }
+}
+
+#[derive(Clone, Copy)]
+struct AxisMap {
+    /// Canonical extents (u, v, w).
+    su: f32,
+    sv: f32,
+    sw: f32,
+    /// Canonical centre (u, v, w).
+    cu: f32,
+    cv: f32,
+    cw: f32,
+    axis: u8,
+}
+
+impl AxisMap {
+    fn for_axis(axis: &str, size: [f32; 3], center: [f32; 3], label: &str) -> Result<Self, Error> {
+        match axis {
+            "z" => Ok(Self { su: size[0], sv: size[1], sw: size[2], cu: center[0], cv: center[1], cw: center[2], axis: 2 }),
+            // cyclic permutation world=(w,u,v): determinant +1
+            "x" => Ok(Self { su: size[1], sv: size[2], sw: size[0], cu: center[1], cv: center[2], cw: center[0], axis: 0 }),
+            // cyclic permutation world=(v,w,u): determinant +1
+            "y" => Ok(Self { su: size[2], sv: size[0], sw: size[1], cu: center[2], cv: center[0], cw: center[1], axis: 1 }),
+            other => Err(Error::invalid_input(format!(
+                "{label}: axis `{other}` must be x, y or z"
+            ))),
+        }
+    }
+
+    fn world(&self, u: f32, v: f32, w: f32) -> Vec3 {
+        match self.axis {
+            0 => [w, u, v],
+            1 => [v, w, u],
+            _ => [u, v, w],
+        }
+    }
+}
+
+struct Builder {
+    positions: Vec<Vec3>,
+    faces: Vec<Vec<u32>>,
+}
+
+impl Builder {
+    fn new() -> Self {
+        Self { positions: Vec::new(), faces: Vec::new() }
+    }
+
+    fn vertex(&mut self, point: Vec3) -> u32 {
+        let index = u32::try_from(self.positions.len()).expect("mesh vertex count fits u32");
+        self.positions.push(point);
+        index
+    }
+
+    fn quad(&mut self, [a, b, c, d]: [u32; 4]) {
+        self.faces.push(vec![a, b, c, d]);
+    }
+
+    fn tri(&mut self, [a, b, c]: [u32; 3]) {
+        self.faces.push(vec![a, b, c]);
+    }
+
+    fn finish(self, label: &str) -> Result<Mesh, Error> {
+        Mesh::from_indexed(&self.positions, &self.faces)
+            .map_err(|error| Error::invalid_input(format!("{label}: {}", error.message)))
+    }
+}
+
+fn box_mesh(
+    label: &str,
+    size: [f32; 3],
+    center: [f32; 3],
+    cut: Option<&(String, [f32; 2], [f32; 2])>,
+) -> Result<Mesh, Error> {
+    let (axis, cut_min, cut_max) = match cut {
+        Some((axis, min, max)) => (axis.as_str(), Some(*min), Some(*max)),
+        None => ("z", None, None),
+    };
+    let map = AxisMap::for_axis(axis, size, center, label)?;
+    let u0 = map.cu - map.su / 2.0;
+    let u1 = map.cu + map.su / 2.0;
+    let v0 = map.cv - map.sv / 2.0;
+    let v1 = map.cv + map.sv / 2.0;
+    let wf = map.cw - map.sw / 2.0;
+    let wb = map.cw + map.sw / 2.0;
+
+    let (us, vs, hole_cell): (Vec<f32>, Vec<f32>, Option<(usize, usize)>) = match (cut_min, cut_max) {
+        (Some(min), Some(max)) => {
+            // Cut coordinates are local coordinates in the plane perpendicular
+            // to the chosen axis: (x,y), (y,z) or (z,x).
+            if min[0] >= max[0] || min[1] >= max[1] {
+                return Err(Error::invalid_input(format!(
+                    "{label}: cut bounds must have min < max, got {min:?}..{max:?}"
+                )));
+            }
+            if min[0] <= u0 || max[0] >= u1 || min[1] <= v0 || max[1] >= v1 {
+                return Err(Error::invalid_input(format!(
+                    "{label}: cut {min:?}..{max:?} must lie strictly inside the box face {u0}..{u1} x {v0}..{v1}"
+                )));
+            }
+            (vec![u0, min[0], max[0], u1], vec![v0, min[1], max[1], v1], Some((1, 1)))
+        }
+        _ => (vec![u0, u1], vec![v0, v1], None),
+    };
+    let nu = us.len();
+    let nv = vs.len();
+    let mut builder = Builder::new();
+    let mut front = vec![0u32; nu * nv];
+    let mut back = vec![0u32; nu * nv];
+    for (i, u) in us.iter().enumerate() {
+        for (j, v) in vs.iter().enumerate() {
+            let index = j * nu + i;
+            front[index] = builder.vertex(map.world(*u, *v, wf));
+            back[index] = builder.vertex(map.world(*u, *v, wb));
+        }
+    }
+    let at = |i: usize, j: usize| j * nu + i;
+    for i in 0..nu - 1 {
+        for j in 0..nv - 1 {
+            if hole_cell == Some((i, j)) {
+                continue;
+            }
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            // Back face at +w, outward +w.
+            builder.quad([back[a], back[b], back[c], back[d]]);
+            // Front face at -w, outward -w.
+            builder.quad([front[a], front[d], front[c], front[b]]);
+        }
+    }
+    // Outer walls, outward normals.
+    builder.quad([front[at(0, 0)], back[at(0, 0)], back[at(0, nv - 1)], front[at(0, nv - 1)]]);
+    builder.quad([front[at(nu - 1, 0)], front[at(nu - 1, nv - 1)], back[at(nu - 1, nv - 1)], back[at(nu - 1, 0)]]);
+    builder.quad([front[at(0, 0)], front[at(nu - 1, 0)], back[at(nu - 1, 0)], back[at(0, 0)]]);
+    builder.quad([front[at(nu - 1, nv - 1)], front[at(0, nv - 1)], back[at(0, nv - 1)], back[at(nu - 1, nv - 1)]]);
+    // Inner walls around the hole, normals pointing into the opening.
+    if hole_cell.is_some() {
+        let (i0, i1, j0, j1) = (1, 2, 1, 2);
+        // u = h0 -> +u
+        builder.quad([front[at(i0, j0)], front[at(i0, j1)], back[at(i0, j1)], back[at(i0, j0)]]);
+        // u = h1 -> -u
+        builder.quad([front[at(i1, j0)], back[at(i1, j0)], back[at(i1, j1)], front[at(i1, j1)]]);
+        // v = k0 -> +v
+        builder.quad([front[at(i1, j0)], front[at(i0, j0)], back[at(i0, j0)], back[at(i1, j0)]]);
+        // v = k1 -> -v
+        builder.quad([front[at(i0, j1)], front[at(i1, j1)], back[at(i1, j1)], back[at(i0, j1)]]);
+    }
+    builder.finish(label)
+}
+
+
+fn cylinder_mesh(
+    label: &str,
+    radius: f32,
+    inner: Option<f32>,
+    height: f32,
+    center: [f32; 3],
+    axis: &str,
+    segments: u32,
+) -> Result<Mesh, Error> {
+    if radius <= 0.0 || height <= 0.0 {
+        return Err(Error::invalid_input(format!(
+            "{label}: cylinder radius and height must be positive, got r={radius}, h={height}"
+        )));
+    }
+    if let Some(inner) = inner
+        && (inner <= 0.0 || inner >= radius)
+    {
+        return Err(Error::invalid_input(format!(
+            "{label}: cylinder inner radius must be in (0, {radius}), got {inner}"
+        )));
+    }
+    if segments < 3 {
+        return Err(Error::invalid_input(format!("{label}: cylinder needs at least three segments, got {segments}")));
+    }
+    let unit_size = match axis {
+        "z" => [radius * 2.0, radius * 2.0, height],
+        "x" => [height, radius * 2.0, radius * 2.0],
+        "y" => [radius * 2.0, height, radius * 2.0],
+        other => return Err(Error::invalid_input(format!("{label}: cylinder axis `{other}` must be x, y or z"))),
+    };
+    let map = AxisMap::for_axis(axis, unit_size, center, label)?;
+    let wf = map.cw - height / 2.0;
+    let wb = map.cw + height / 2.0;
+    let n = segments as usize;
+    let mut builder = Builder::new();
+    let mut outer_front = Vec::with_capacity(n);
+    let mut outer_back = Vec::with_capacity(n);
+    for i in 0..n {
+        let angle = std::f32::consts::TAU * i as f32 / segments as f32;
+        let (sin, cos) = angle.sin_cos();
+        outer_front.push(builder.vertex(map.world(radius * cos, radius * sin, wf)));
+        outer_back.push(builder.vertex(map.world(radius * cos, radius * sin, wb)));
+    }
+    for i in 0..n {
+        let next = (i + 1) % n;
+        builder.quad([outer_front[i], outer_front[next], outer_back[next], outer_back[i]]);
+    }
+    if let Some(inner) = inner {
+        let mut inner_front = Vec::with_capacity(n);
+        let mut inner_back = Vec::with_capacity(n);
+        for i in 0..n {
+            let angle = std::f32::consts::TAU * i as f32 / segments as f32;
+            let (sin, cos) = angle.sin_cos();
+            inner_front.push(builder.vertex(map.world(inner * cos, inner * sin, wf)));
+            inner_back.push(builder.vertex(map.world(inner * cos, inner * sin, wb)));
+        }
+        for i in 0..n {
+            let next = (i + 1) % n;
+            builder.quad([inner_front[next], inner_front[i], inner_back[i], inner_back[next]]);
+            // Front cap annulus at -w, outward -w.
+            builder.quad([outer_front[i], inner_front[i], inner_front[next], outer_front[next]]);
+            // Back cap annulus at +w, outward +w.
+            builder.quad([outer_back[i], outer_back[next], inner_back[next], inner_back[i]]);
+        }
+    }
+    else {
+        let front_center = builder.vertex(map.world(map.cu, map.cv, wf));
+        let back_center = builder.vertex(map.world(map.cu, map.cv, wb));
+        for i in 0..n {
+            let next = (i + 1) % n;
+            builder.tri([front_center, outer_front[next], outer_front[i]]);
+            builder.tri([back_center, outer_back[i], outer_back[next]]);
+        }
+    }
+    builder.finish(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use open3d_document::construction::ConstructionParameter;
+
+    fn parameter(name: &str, value: f32, min: f32, max: f32, unit: &str) -> ConstructionParameter {
+        ConstructionParameter { name: name.to_owned(), value, min, max, unit: unit.to_owned() }
+    }
+
+    fn panel(width: f32) -> ConstructionDefinition {
+        let x = Expr::parameter("width");
+        ConstructionDefinition {
+            name: "panel".to_owned(),
+            parameters: vec![parameter("width", width, 50.0, 200.0, "mm")],
+            operations: vec![
+                ConstructionOperation::Box {
+                    size: [x, Expr::constant(80.0), Expr::constant(2.0)],
+                    center: [Expr::constant(0.0), Expr::constant(0.0), Expr::constant(0.0)],
+                },
+                ConstructionOperation::CutBoxThrough {
+                    axis: "z".to_owned(),
+                    min: [Expr::constant(-10.0), Expr::constant(-5.0)],
+                    max: [Expr::constant(10.0), Expr::constant(5.0)],
+                },
+            ],
+            version: 1,
+            local_origin: Default::default(),
+            selection_sets: Default::default(),
+        }
+    }
+
+    #[test]
+    fn rectangular_cut_removes_real_material_and_tracks_parameters() {
+        let first = evaluate(&panel(100.0)).expect("panel");
+        assert!((first.signed_volume() - 15_600.0).abs() < 0.5, "volume {}", first.signed_volume());
+        let second = evaluate(&panel(120.0)).expect("wider panel");
+        assert!((second.signed_volume() - 18_800.0).abs() < 0.5, "volume {}", second.signed_volume());
+    }
+
+    #[test]
+    fn annular_cylinder_is_closed_and_refuses_invalid_radii() {
+        let record = ConstructionDefinition {
+            name: "barrel".to_owned(),
+            parameters: vec![],
+            operations: vec![ConstructionOperation::Cylinder {
+                radius: Expr::constant(10.0),
+                inner_radius: Some(Expr::constant(6.0)),
+                height: Expr::constant(8.0),
+                center: [Expr::constant(0.0), Expr::constant(0.0), Expr::constant(0.0)],
+                axis: "x".to_owned(),
+                segments: 96,
+            }],
+            version: 1,
+            local_origin: Default::default(),
+            selection_sets: Default::default(),
+        };
+        let mesh = evaluate(&record).expect("tube");
+        let expected = 0.5 * 96.0 * (std::f32::consts::TAU / 96.0).sin() * (100.0 - 36.0) * 8.0;
+        assert!((mesh.signed_volume() - expected).abs() < 1.0, "volume {} expected {expected}", mesh.signed_volume());
+        let invalid = ConstructionDefinition {
+            operations: vec![ConstructionOperation::Cylinder {
+                radius: Expr::constant(5.0),
+                inner_radius: Some(Expr::constant(5.0)),
+                height: Expr::constant(8.0),
+                center: [Expr::constant(0.0), Expr::constant(0.0), Expr::constant(0.0)],
+                axis: "z".to_owned(),
+                segments: 24,
+            }],
+            ..record
+        };
+        assert!(evaluate(&invalid).is_err(), "inner radius equal to outer must be refused");
+    }
+
+    #[test]
+    fn unsupported_operations_are_refused_explicitly() {
+        let mut record = panel(100.0);
+        record.operations = vec![ConstructionOperation::Sweep {
+            path: vec![[Expr::constant(0.0), Expr::constant(0.0), Expr::constant(0.0)]],
+            profile: vec![[0.0, 0.0]],
+        }];
+        let error = evaluate(&record).expect_err("sweep unsupported");
+        assert!(error.message.contains("sweep"), "{}", error.message);
+        let mut outside = panel(100.0);
+        outside.operations[1] = ConstructionOperation::CutBoxThrough {
+            axis: "z".to_owned(),
+            min: [Expr::constant(-60.0), Expr::constant(-5.0)],
+            max: [Expr::constant(10.0), Expr::constant(5.0)],
+        };
+        assert!(evaluate(&outside).is_err(), "cut crossing the border must be refused");
+    }
+}
