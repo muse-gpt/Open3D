@@ -1,4 +1,6 @@
 import type { Vec3 } from './document.js';
+import type { ProjectDeformCommandResult } from './document.js';
+import type { Project, ProjectCommit } from './project.js';
 import { native } from './native.js';
 
 /** Semantic channel a deformation parameter belongs to. */
@@ -69,4 +71,43 @@ export function evaluateDeformLibrary(
     settings: readonly DeformSetting[] = [],
 ): DeformEvaluation {
     return native.deformLibraryEvaluate(library, settings);
+}
+
+/** Saved project deformation library, sparse readings and their current evaluation. */
+export interface ProjectDeformState {
+    readonly library: DeformLibrary;
+    readonly settings: readonly DeformSetting[];
+    readonly values: Readonly<Record<string, number>>;
+    readonly evaluation: DeformEvaluation;
+}
+
+/** Parses the JSON payload returned by project deformation commands and reads. */
+export function parseProjectDeformState(json: string): ProjectDeformState {
+    return JSON.parse(json) as ProjectDeformState;
+}
+
+/** Reads the saved project deformation state from canonical document text. */
+export function readProjectDeform(documentText: string): ProjectDeformState | undefined {
+    const raw = native.deformLibraryRead(documentText);
+    return raw == null ? undefined : parseProjectDeformState(raw);
+}
+
+/** Saves a deformation library into the project in one undoable step and resets readings. */
+export function defineProjectDeform(project: Project, library: DeformLibrary): ProjectCommit {
+    return project.edit([{ kind: 'deform-define', libraryJson: JSON.stringify(library) }]);
+}
+
+/** Changes one saved identity reading in one undoable, validated step. */
+export function setProjectDeformValue(project: Project, parameter: string, value: number): ProjectCommit {
+    return project.edit([{ kind: 'deform-set-value', parameter, value }]);
+}
+
+/** Clears every saved identity reading back to zero in one undoable step. */
+export function resetProjectDeform(project: Project): ProjectCommit {
+    return project.edit([{ kind: 'deform-reset' }]);
+}
+
+/** Reads the state from one accepted project deformation command result. */
+export function projectDeformResultState(result: ProjectDeformCommandResult): ProjectDeformState {
+    return parseProjectDeformState(result.deformJson);
 }

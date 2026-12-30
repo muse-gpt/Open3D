@@ -1541,6 +1541,9 @@ enum CommandDto {
     ConstructionRemoveOperation { definition: u32, index: u32 },
     ConstructionReplaceOperation { definition: u32, index: u32, operation: String },
     ConstructionRemove { definition: u32 },
+    DeformDefine { library_json: String },
+    DeformSetValue { parameter: String, value: f64 },
+    DeformReset,
     SetMaterialStyle { slot: u16, style: MaterialStylePatchDto },
     SetObjectMaterialStyle { object: u32, slot: u16, style: MaterialStylePatchDto },
     /// Removes one object's material override so it inherits the slot again.
@@ -2307,6 +2310,15 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
         CommandDto::ConstructionRemove { definition } => {
             CoreCommand::Modeling(ModelingCommand::ConstructionRemove { definition })
         }
+        CommandDto::DeformDefine { library_json } => {
+            let library = serde_json::from_str::<open3d::deform_library::DeformLibrary>(&library_json)
+                .map_err(|error| native_error(Error::invalid_input(format!("deform library: {error}"))))?;
+            CoreCommand::Modeling(ModelingCommand::DeformDefine { library })
+        }
+        CommandDto::DeformSetValue { parameter, value } => CoreCommand::Modeling(
+            ModelingCommand::DeformSetValue { parameter, value: value as f32 },
+        ),
+        CommandDto::DeformReset => CoreCommand::Modeling(ModelingCommand::DeformReset),
         CommandDto::SetMaterialStyle { slot, style } => {
             CoreCommand::Modeling(ModelingCommand::SetMaterialStyle { slot, patch: style_patch_into_core(style)? })
         }
@@ -3911,6 +3923,25 @@ fn deform_library_evaluate(library: DeformLibraryDto, settings: Vec<DeformSettin
     })
 }
 
+/// Reads the saved project deformation library, readings and evaluation from canonical text.
+#[function(js_name = "deformLibraryRead")]
+fn deform_library_read(document: String) -> Result<Option<String>> {
+    let styled = open3d::document::decode_styled(&document).map_err(native_error)?;
+    let Some(deform) = styled.construction.deform else {
+        return Ok(None);
+    };
+    let evaluation = deform_library::evaluate_project_deform(&deform).map_err(native_error)?;
+    Ok(Some(
+        serde_json::json!({
+            "library": deform.library,
+            "settings": deform_library::project_deform_settings(&deform),
+            "values": deform.values,
+            "evaluation": evaluation,
+        })
+        .to_string(),
+    ))
+}
+
 /// Solves a two-bone chain and reports the shortfall instead of stretching.
 #[function(js_name = "skeletalAnimationInverseKinematics")]
 fn skeletal_animation_inverse_kinematics(request: IkRequestDto) -> Result<IkSolutionDto> {
@@ -5027,6 +5058,7 @@ struct CommandResultDto {
     weight: Option<f32>,
     name: Option<String>,
     parameters_json: Option<String>,
+    deform_json: Option<String>,
     operations: Option<usize>,
     offsets: Option<usize>,
     modifiers: Option<usize>,
@@ -5129,6 +5161,15 @@ struct ShapeFieldLayerDto {
 
 fn bounds_dto(bounds: doc::Bounds) -> BoundsDto {
     BoundsDto { min: bounds.min, max: bounds.max }
+}
+
+fn deform_result_json(result: &open3d::command::ProjectDeformResult) -> String {
+    serde_json::json!({
+        "library": result.library,
+        "settings": result.settings,
+        "evaluation": result.evaluation,
+    })
+    .to_string()
 }
 
 fn summary_dto(summary: doc::MeshSummary) -> MeshSummaryDto {
@@ -5638,6 +5679,18 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
             out.definition = Some(r.definition);
             out.removed_flag = Some(r.removed);
             out.preview = Some(summary_dto(r.preview));
+        }
+        CommandResult::Modeling(ModelingResult::DeformDefine(r)) => {
+            out.kind = "deform-define".to_owned();
+            out.deform_json = Some(deform_result_json(&r));
+        }
+        CommandResult::Modeling(ModelingResult::DeformSetValue(r)) => {
+            out.kind = "deform-set-value".to_owned();
+            out.deform_json = Some(deform_result_json(&r));
+        }
+        CommandResult::Modeling(ModelingResult::DeformReset(r)) => {
+            out.kind = "deform-reset".to_owned();
+            out.deform_json = Some(deform_result_json(&r));
         }
         CommandResult::Modeling(ModelingResult::SetMaterialStyle(r)) => {
             out.kind = "set-material-style".to_owned();
@@ -7653,6 +7706,7 @@ register_module![
     skeletal_animation_deform,
     skeletal_animation_deform_with_correctives,
     deform_library_evaluate,
+    deform_library_read,
     skeletal_animation_inverse_kinematics,
     skeletal_animation_sample,
     doc_export_glb,

@@ -15,6 +15,7 @@ geometry = { workspace = true }
 media-mesh = { workspace = true }
 media-skeletal-animation = { workspace = true }
 media-types = { workspace = true }
+serde = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

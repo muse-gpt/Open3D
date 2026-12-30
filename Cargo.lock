@@ -839,6 +839,7 @@ dependencies = [
  "media-types",
  "open3d-document",
  "open3d-types",
+ "serde",
  "serde_json",
 ]
 

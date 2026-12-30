@@ -9,6 +9,8 @@
  * the same owner that holds the document.
  */
 import { ModelDocument, RenderImage } from './document.js';
+import { readProjectDeform } from './deform_library.js';
+import type { ProjectDeformState } from './deform_library.js';
 import type { ChangeSet, CheckReport, CheckRequest, Command, CommandResults, EditOptions, EvaluateRequest, Evaluation, RenderOptions } from './document.js';
 import { attachModel, detachModel, modelInspect, modelInstances, modelPlace, reconfigureModel, replaceModel, resetModelRegistry } from './model.js';
 import type { ModelAttachOptions, ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions, ModelReconfigureOptions, ModelReplaceOptions, ParamValues } from './model.js';
@@ -184,6 +186,11 @@ export class Project {
     /** Evaluates the current revision at one instant; the project stays editable. */
     evaluate(options: EvaluateRequest = {}): Evaluation {
         return this.current().evaluate(options);
+    }
+
+    /** Reads the saved deformation library, identity readings and current evaluation. */
+    deform(): ProjectDeformState | undefined {
+        return readProjectDeform(this.handle.currentText());
     }
 
     /** Runs the health check on the current revision; the project stays editable. */

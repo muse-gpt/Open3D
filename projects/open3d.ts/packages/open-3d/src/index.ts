@@ -60,6 +60,7 @@ export type {
     ConstructionParameter,
     ConstructionRemovedResult,
     ConstructionResult,
+    ProjectDeformCommandResult,
     LinearExpression,
     DefinitionChange,
     DefinitionChangeReason,
@@ -198,7 +199,15 @@ export type {
     TranslationTrack,
     WeightKey,
 } from './rig.js';
-export { evaluateDeformLibrary } from './deform_library.js';
+export {
+    evaluateDeformLibrary,
+    defineProjectDeform,
+    parseProjectDeformState,
+    projectDeformResultState,
+    readProjectDeform,
+    resetProjectDeform,
+    setProjectDeformValue,
+} from './deform_library.js';
 export type {
     DeformEvaluation,
     DeformJointLimit,
@@ -208,6 +217,7 @@ export type {
     DeformScopeDeltas,
     DeformSetting,
     EvaluatedDeformParameter,
+    ProjectDeformState,
 } from './deform_library.js';
 export { deformSkin, deformSkinWithCorrectives, poseSkeleton, sampleClip, solveTwoBone } from './rig.js';
 export type {

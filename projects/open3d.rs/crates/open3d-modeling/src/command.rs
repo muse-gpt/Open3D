@@ -9,6 +9,7 @@
 use geometry::Vec3;
 use open3d_types::{Bounds, Trs};
 
+use crate::deform_library::{DeformEvaluation, DeformLibrary, DeformSetting};
 use crate::doc::MeshSummary;
 pub use open3d_document::construction::{ConstructionDefinition, ConstructionOperation, ConstructionParameter, LinearExpression};
 pub use crate::hair::HairCard;
@@ -742,6 +743,20 @@ pub enum ModelingCommand {
         /// Definition id whose construction source is removed.
         definition: u32,
     },
+    /// Saves or replaces the project's deformation library and resets readings.
+    DeformDefine {
+        /// Complete deformation asset library.
+        library: DeformLibrary,
+    },
+    /// Changes one saved project deformation reading after validating limits.
+    DeformSetValue {
+        /// Parameter name.
+        parameter: String,
+        /// New reading inside the declared range.
+        value: f32,
+    },
+    /// Clears all saved deformation readings back to zero.
+    DeformReset,
     /// Applies a partial cel-shading style to a material slot.
     SetMaterialStyle {
         /// Material slot index.
@@ -1510,6 +1525,17 @@ pub struct ConstructionRemovedResult {
     pub preview: MeshSummary,
 }
 
+/// Result of saving or evaluating the project deformation library.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectDeformResult {
+    /// Saved library name.
+    pub library: String,
+    /// Sparse non-default readings currently stored.
+    pub settings: Vec<DeformSetting>,
+    /// Full evaluated offsets and per-scope summaries.
+    pub evaluation: DeformEvaluation,
+}
+
 /// The typed answer of one modelling command, mirroring the command directory.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModelingResult {
@@ -1650,6 +1676,12 @@ pub enum ModelingResult {
     ConstructionReplaceOperation(ConstructionResult),
     /// A construction source was removed, keeping the evaluated mesh static.
     ConstructionRemove(ConstructionRemovedResult),
+    /// A project deformation library was saved and reset.
+    DeformDefine(ProjectDeformResult),
+    /// One project deformation reading changed.
+    DeformSetValue(ProjectDeformResult),
+    /// Project deformation readings were reset to zero.
+    DeformReset(ProjectDeformResult),
     /// A material slot's shading style changed.
     SetMaterialStyle(MaterialStyleResult),
     /// A styling texture binding changed.

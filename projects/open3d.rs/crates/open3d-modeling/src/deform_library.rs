@@ -6,126 +6,47 @@
 use std::collections::BTreeMap;
 
 use media_types::Error;
+use serde::Serialize;
 
-/// 参数所属的语义作用域。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeformScope {
-    /// 身体比例。
-    BodyProportion,
-    /// 身份差异。
-    Identity,
-    /// 表情校准。
-    ExpressionCalibration,
-    /// 当前表演。
-    Performance,
-}
+pub use open3d_document::deform::{DeformJointLimit, DeformLibrary, DeformParameter, DeformScope, DeformSetting, ProjectDeform};
 
-impl DeformScope {
-    /// 稳定的线名。
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::BodyProportion => "body-proportion",
-            Self::Identity => "identity",
-            Self::ExpressionCalibration => "expression-calibration",
-            Self::Performance => "performance",
-        }
-    }
-}
-
-/// 一个形变参数的定义：正负端分开，保留源顶点到渲染顶点的对应。
-#[derive(Debug, Clone, PartialEq)]
-pub struct DeformParameter {
-    /// 参数名，库内唯一。
-    pub name: String,
-    /// 参数单位，如 `mm`、`deg`、`ratio`。
-    pub unit: String,
-    /// 语义作用域。
-    pub scope: DeformScope,
-    /// 允许读数范围，含端点。
-    pub range: [f32; 2],
-    /// 未传入时的默认读数。
-    pub default: f32,
-    /// 正端偏移，按源顶点顺序，每个分量是读数 +1 时的毫米偏移。
-    pub positive: Vec<[f32; 3]>,
-    /// 负端偏移，按源顶点顺序，每个分量是读数 -1 时的毫米偏移。
-    pub negative: Vec<[f32; 3]>,
-    /// 每个源顶点对应的渲染顶点索引。
-    pub source_to_render: Vec<u32>,
-}
-
-/// 两个参数读数和值的联合限制。
-#[derive(Debug, Clone, PartialEq)]
-pub struct DeformJointLimit {
-    /// 第一个参数名。
-    pub a: String,
-    /// 第二个参数名。
-    pub b: String,
-    /// 两参数之和的下界，含端点。
-    pub min_sum: f32,
-    /// 两参数之和的上界，含端点。
-    pub max_sum: f32,
-}
-
-/// 一份可复用的形变资产库。
-#[derive(Debug, Clone, PartialEq)]
-pub struct DeformLibrary {
-    /// 库名。
-    pub name: String,
-    /// 渲染顶点总数。
-    pub render_vertex_count: u32,
-    /// 参数定义。
-    pub parameters: Vec<DeformParameter>,
-    /// 联合限制。
-    pub joint_limits: Vec<DeformJointLimit>,
-    /// 锁定区：这些渲染顶点不接收任何参数偏移。
-    pub locked_vertices: Vec<u32>,
-}
-
-/// 一个参数的输入读数。
-#[derive(Debug, Clone, PartialEq)]
-pub struct DeformSetting {
-    /// 参数名。
-    pub name: String,
-    /// 读数。
-    pub value: f32,
-}
-
-/// 一个作用域产生的渲染顶点偏移。
-#[derive(Debug, Clone, PartialEq)]
+/// Render-vertex offsets produced by one scope.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeformScopeDeltas {
-    /// 作用域。
+    /// Semantic scope.
     pub scope: DeformScope,
-    /// 每个渲染顶点的总偏移。
+    /// Total offset per render vertex.
     pub deltas: Vec<[f32; 3]>,
 }
 
-/// 求值后的参数摘要。
-#[derive(Debug, Clone, PartialEq)]
+/// Summary of one evaluated parameter.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EvaluatedDeformParameter {
-    /// 参数名。
+    /// Parameter name.
     pub name: String,
-    /// 作用域。
+    /// Scope.
     pub scope: DeformScope,
-    /// 实际使用读数（未传入时为默认值）。
+    /// Value actually used (default when absent).
     pub value: f32,
-    /// 读数是否非零。
+    /// Whether the reading is non-zero.
     pub active: bool,
 }
 
-/// 形变库一次求值的结果。
-#[derive(Debug, Clone, PartialEq)]
+/// Result of evaluating a deformation library once.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeformEvaluation {
-    /// 所有作用域相加后的渲染顶点总偏移，锁区恒为零。
+    /// Total offsets from all scopes, locked vertices stay zero.
     pub deltas: Vec<[f32; 3]>,
-    /// 分作用域的偏移，四个作用域各自保留一份。
+    /// Per-scope offsets kept separately.
     pub by_scope: Vec<DeformScopeDeltas>,
-    /// 按参数声明顺序求值的摘要。
+    /// Parameter summaries in declaration order.
     pub parameters: Vec<EvaluatedDeformParameter>,
-    /// 锁定的渲染顶点。
+    /// Locked render vertices.
     pub locked_vertices: Vec<u32>,
 }
-
 fn zero_deltas(count: usize) -> Vec<[f32; 3]> {
     vec![[0.0; 3]; count]
 }
@@ -324,6 +245,26 @@ pub fn evaluate_deform_library(
     })
 }
 
+/// Converts a project's sparse saved readings into ordered setting pairs.
+#[must_use]
+pub fn project_deform_settings(deform: &ProjectDeform) -> Vec<DeformSetting> {
+    deform
+        .values
+        .iter()
+        .map(|(name, value)| DeformSetting { name: name.clone(), value: *value })
+        .collect()
+}
+
+/// Evaluates a saved project deformation configuration with its current readings.
+///
+/// # Errors
+/// Refuses invalid libraries, out-of-range values and joint-limit violations.
+pub fn evaluate_project_deform(deform: &ProjectDeform) -> Result<DeformEvaluation, Error> {
+    deform.validate()?;
+    let settings = project_deform_settings(deform);
+    evaluate_deform_library(&deform.library, &settings)
+}
+
 /// A rigid attachment expressed in one rest joint's local translation frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RigidRestAttachment {
@@ -494,5 +435,49 @@ mod rest_binding_tests {
             .is_err(),
             "missing attachment joint must be refused"
         );
+    }
+}
+
+#[cfg(test)]
+mod project_deform_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn library() -> DeformLibrary {
+        DeformLibrary {
+            name: "project-face".to_owned(),
+            render_vertex_count: 2,
+            parameters: vec![DeformParameter {
+                name: "height".to_owned(),
+                unit: "mm".to_owned(),
+                scope: DeformScope::Identity,
+                range: [-1.0, 1.0],
+                default: 0.0,
+                positive: vec![[0.0, 10.0, 0.0]],
+                negative: vec![[0.0, -8.0, 0.0]],
+                source_to_render: vec![0],
+            }],
+            joint_limits: vec![],
+            locked_vertices: vec![1],
+        }
+    }
+
+    #[test]
+    fn project_deform_validates_saved_readings_and_round_trips_json() {
+        let mut deform = ProjectDeform { library: library(), values: BTreeMap::new() };
+        assert_eq!(evaluate_project_deform(&deform).expect("zero").deltas[0], [0.0, 0.0, 0.0]);
+        deform.values.insert("height".to_owned(), 1.0);
+        assert_eq!(evaluate_project_deform(&deform).expect("positive").deltas[0], [0.0, 10.0, 0.0]);
+        deform.values.insert("height".to_owned(), -1.0);
+        assert_eq!(evaluate_project_deform(&deform).expect("negative").deltas[0], [0.0, -8.0, 0.0]);
+        deform.values.insert("height".to_owned(), 2.0);
+        assert!(evaluate_project_deform(&deform).expect_err("out of range").message.contains("outside range"));
+
+        let text = serde_json::to_string(&ProjectDeform { library: library(), values: BTreeMap::from([("height".to_owned(), 1.0)]) })
+            .expect("serialize");
+        let decoded: ProjectDeform = serde_json::from_str(&text).expect("decode");
+        assert_eq!(decoded.library.name, "project-face");
+        assert_eq!(decoded.values["height"], 1.0);
+        assert_eq!(evaluate_project_deform(&decoded).expect("evaluated").deltas[0], [0.0, 10.0, 0.0]);
     }
 }

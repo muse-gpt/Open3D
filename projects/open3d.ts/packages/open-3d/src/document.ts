@@ -645,6 +645,9 @@ export type Command =
           readonly operation: string;
       }
     | { readonly kind: 'construction-remove'; readonly definition: number }
+    | { readonly kind: 'deform-define'; readonly libraryJson: string }
+    | { readonly kind: 'deform-set-value'; readonly parameter: string; readonly value: number }
+    | { readonly kind: 'deform-reset' }
     | { readonly kind: 'remove-object'; readonly object: number }
     | { readonly kind: 'remove-definition'; readonly definition: number }
     | {
@@ -1625,6 +1628,13 @@ export interface ConstructionRemovedResult {
     readonly preview: MeshPreview;
 }
 
+/** Result of saving or evaluating the project deformation library. */
+export interface ProjectDeformCommandResult {
+    readonly kind: 'deform-define' | 'deform-set-value' | 'deform-reset';
+    /** JSON payload `{library, settings, evaluation}`; parse with `projectDeformState`. */
+    readonly deformJson: string;
+}
+
 /** Limits and current value of one construction dimension. */
 export interface ConstructionParameter {
     readonly name: string;
@@ -2263,6 +2273,9 @@ export interface CommandResultMap {
     'construction-remove-operation': ConstructionResult;
     'construction-replace-operation': ConstructionResult;
     'construction-remove': ConstructionRemovedResult;
+    'deform-define': ProjectDeformCommandResult;
+    'deform-set-value': ProjectDeformCommandResult;
+    'deform-reset': ProjectDeformCommandResult;
     'define-surface-region': SurfaceRegionResult;
     'set-surface-patch': SurfacePatchResult;
     'remove-surface-patch': SurfacePatchRemovedResult;

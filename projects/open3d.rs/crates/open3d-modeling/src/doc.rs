@@ -10,10 +10,12 @@ use geometry::Vec3;
 use media_mesh::{DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSelection, Mesh, MeshDocument, ModelInstanceRecord, ObjectId, ObjOptions, UnwrapOptions, VertexId, to_obj_with};
 use media_types::Error;
 use open3d_document::construction::{Construction, ConstructionDefinition, LinearExpression};
+use open3d_document::deform::ProjectDeform;
 use open3d_document::decode_document;
+use crate::deform_library::{evaluate_project_deform, project_deform_settings};
 use open3d_types::{Bounds, MaterialSummary, VertexRecord};
 
-use crate::command::{AssignMaterialResult, AttachModelResult, AutoWeightsResult, BevelResult, BezierTubeResult, ConstructionRemovedResult, ConstructionResult, DeletedVerticesResult, DefinitionResult, DetachModelResult, FaceEditResult, ForgetModelResult, GroupFacesResult, MaterialResult, ModelPathResult, ModelingCommand, ModelingResult, ModifierAddResult, ModifierApplyResult, ModifierRemoveResult, ModifierReorderResult, ModifierUpdateResult, MorphAddResult, MorphBakeResult, MorphRemoveResult, MorphWeightResult, MovedVerticesResult, OverrideMaterialResult, PaintedWeightsResult, PlacementResult, RecordModelResult, RemoveDefinitionResult, RemoveObjectResult, SculptFieldResult, SeamResult, SelectionResult, ShapeFieldLayer, ShowObjectResult, SmoothedVerticesResult, TextureAddResult, TextureAssignResult, UngroupFacesResult, UnwrapResult, UvWriteResult, WeightedResult, WorldPointResult};
+use crate::command::{AssignMaterialResult, AttachModelResult, AutoWeightsResult, BevelResult, BezierTubeResult, ConstructionRemovedResult, ConstructionResult, DeletedVerticesResult, DefinitionResult, DetachModelResult, FaceEditResult, ForgetModelResult, GroupFacesResult, MaterialResult, ModelPathResult, ModelingCommand, ModelingResult, ModifierAddResult, ModifierApplyResult, ModifierRemoveResult, ModifierReorderResult, ModifierUpdateResult, MorphAddResult, MorphBakeResult, MorphRemoveResult, MorphWeightResult, MovedVerticesResult, OverrideMaterialResult, PaintedWeightsResult, PlacementResult, RecordModelResult, RemoveDefinitionResult, RemoveObjectResult, SculptFieldResult, SeamResult, SelectionResult, ShapeFieldLayer, ShowObjectResult, SmoothedVerticesResult, TextureAddResult, TextureAssignResult, UngroupFacesResult, UnwrapResult, UvWriteResult, WeightedResult, WorldPointResult, ProjectDeformResult};
 
 /// Plain differences below this many millimetres count as "the same spot".
 const DEFAULT_TOLERANCE: f32 = 0.01;
@@ -422,7 +424,7 @@ pub fn run_modeling_extended(
                 local_origin: local_origin.clone().unwrap_or_else(|| [LinearExpression::default(), LinearExpression::default(), LinearExpression::default()]),
                 selection_sets: selection_sets.clone().unwrap_or_default(),
             };
-            let check = Construction { definitions: BTreeMap::from([(0, record.clone())]) };
+            let check = Construction { definitions: BTreeMap::from([(0, record.clone())]), deform: None };
             check.validate()?;
             let mesh = crate::construction::evaluate(&record)?;
             let id = document.add_definition(name, mesh)?;
@@ -462,7 +464,7 @@ pub fn run_modeling_extended(
             };
             let mut updated = record.clone();
             updated.set_selection_sets(selection_sets.clone())?;
-            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]) };
+            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]), deform: None };
             check.validate()?;
             construction.definitions.insert(id.0, updated);
             let record = construction.definitions.get(&id.0).expect("updated");
@@ -481,7 +483,7 @@ pub fn run_modeling_extended(
             };
             let mut updated = record.clone();
             updated.remove_operation(*index)?;
-            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]) };
+            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]), deform: None };
             check.validate()?;
             let mesh = crate::construction::evaluate(&updated)?;
             document.set_definition_mesh(id, mesh)?;
@@ -502,7 +504,7 @@ pub fn run_modeling_extended(
             };
             let mut updated = record.clone();
             updated.replace_operation(*index, operation.clone())?;
-            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]) };
+            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]), deform: None };
             check.validate()?;
             let mesh = crate::construction::evaluate(&updated)?;
             document.set_definition_mesh(id, mesh)?;
@@ -525,6 +527,49 @@ pub fn run_modeling_extended(
                 preview: preview(document, id)?,
             }));
         }
+        ModelingCommand::DeformDefine { library } => {
+            let deform = ProjectDeform { library: library.clone(), values: BTreeMap::new() };
+            let evaluation = evaluate_project_deform(&deform)?;
+            construction.deform = Some(deform.clone());
+            return Ok(ModelingResult::DeformDefine(ProjectDeformResult {
+                library: deform.library.name.clone(),
+                settings: project_deform_settings(&deform),
+                evaluation,
+            }));
+        }
+        ModelingCommand::DeformSetValue { parameter, value } => {
+            let Some(mut deform) = construction.deform.clone() else {
+                return Err(Error::invalid_input("project carries no saved deformation library; define one first"));
+            };
+            let Some(declared) = deform.library.parameters.iter().find(|entry| entry.name == *parameter).cloned() else {
+                return Err(Error::invalid_input(format!("deform setting names the unknown parameter `{parameter}`")));
+            };
+            if *value == declared.default {
+                deform.values.remove(parameter);
+            } else {
+                deform.values.insert(parameter.clone(), *value);
+            }
+            let evaluation = evaluate_project_deform(&deform)?;
+            construction.deform = Some(deform.clone());
+            return Ok(ModelingResult::DeformSetValue(ProjectDeformResult {
+                library: deform.library.name.clone(),
+                settings: project_deform_settings(&deform),
+                evaluation,
+            }));
+        }
+        ModelingCommand::DeformReset => {
+            let Some(mut deform) = construction.deform.clone() else {
+                return Err(Error::invalid_input("project carries no saved deformation library; define one first"));
+            };
+            deform.values.clear();
+            let evaluation = evaluate_project_deform(&deform)?;
+            construction.deform = Some(deform.clone());
+            return Ok(ModelingResult::DeformReset(ProjectDeformResult {
+                library: deform.library.name.clone(),
+                settings: project_deform_settings(&deform),
+                evaluation,
+            }));
+        }
         _ => {}
     }
     run_modeling_neutral(document, command)
@@ -537,7 +582,10 @@ fn run_modeling_neutral(document: &mut MeshDocument, command: &ModelingCommand) 
         | ModelingCommand::ConstructionSetSelectionSets { .. }
         | ModelingCommand::ConstructionRemoveOperation { .. }
         | ModelingCommand::ConstructionReplaceOperation { .. }
-        | ModelingCommand::ConstructionRemove { .. } => {
+        | ModelingCommand::ConstructionRemove { .. }
+        | ModelingCommand::DeformDefine { .. }
+        | ModelingCommand::DeformSetValue { .. }
+        | ModelingCommand::DeformReset => {
             Err(Error::invalid_input("construction command requires a persistent construction context"))
         }
         ModelingCommand::AddBoxy { name, size } => {

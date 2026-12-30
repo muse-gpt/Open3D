@@ -1101,6 +1101,8 @@ export interface NativeBinding {
         parameters: Array<{ name: string; scope: 'body-proportion' | 'identity' | 'expression-calibration' | 'performance'; value: number; active: boolean }>;
         lockedVertices: number[];
     };
+    /** Reads the saved project deformation library, readings and evaluation from document text. */
+    deformLibraryRead(document: string): string | null | undefined;
     /** Solves a two-bone chain; answers typed elbow, effector, reached and residual. */
     skeletalAnimationInverseKinematics(request: unknown): {
         elbow: [number, number, number];
