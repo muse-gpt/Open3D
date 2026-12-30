@@ -1,10 +1,10 @@
 //! Evaluation of persistent author-side construction records.
 //!
 //! Contract covers parametric boxes, solid/annular cylinders, one axis-aligned
-//! through-cut (rectangular or circular) per box, a plain-box chamfer and
-//! multiple disjoint additive bodies. Overlapping or touching bodies need a real
-//! boolean union and unsupported sweep/loft cases are refused explicitly instead
-//! of being approximated by overlapping shells.
+//! through-cut (rectangular or circular) per box, a plain-box chamfer applied
+//! after cuts, and multiple disjoint additive bodies. Overlapping or touching
+//! bodies need a real boolean union and unsupported sweep/loft cases are
+//! refused explicitly instead of being approximated by overlapping shells.
 
 use std::collections::BTreeMap;
 
@@ -152,12 +152,6 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
 
     let mut meshes = Vec::with_capacity(bodies.len());
     for body in bodies {
-        if body.chamfer.is_some() && body.cut.is_some() {
-            return Err(Error::invalid_input(format!(
-                "construction `{}`: chamfer combined with a through-cut is not evaluated yet",
-                record.name
-            )));
-        }
         let generated = match body.shape {
             BodyShape::Box { size, center } => box_mesh(&record.name, size, center, body.cut.as_ref(), origin)?,
             BodyShape::Cylinder { radius, inner, height, center, axis, segments } => {
@@ -1084,7 +1078,7 @@ fn circular_through_cut_removes_a_polygonal_hole_matching_its_area() {
     }
 
     #[test]
-fn chamfer_cuts_every_plain_box_edge_and_refuses_unimplemented_combinations() {
+fn chamfer_cuts_every_plain_box_edge_and_preserves_cut_geometry() {
         let mut plain = panel(100.0);
         plain.operations.truncate(1);
         let unchamfered = evaluate(&plain).expect("plain box");
@@ -1097,14 +1091,61 @@ fn chamfer_cuts_every_plain_box_edge_and_refuses_unimplemented_combinations() {
         assert!(mesh.signed_volume() < unchamfered.signed_volume());
         assert!((mesh.signed_volume() - unchamfered.signed_volume()).abs() < 30.0, "chamfer volume {} vs base {}", mesh.signed_volume(), unchamfered.signed_volume());
 
+        let cut_only = evaluate(&panel(100.0)).expect("through-cut panel");
         let mut combined = panel(100.0);
         combined.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 1 });
-        let error = evaluate(&combined).expect_err("cut + chamfer refused");
-        assert!(error.message.contains("chamfer combined with a through-cut"), "{}", error.message);
+        let combined_mesh = evaluate(&combined).expect("cut + chamfer");
+        assert!(
+            combined_mesh.faces().count() > cut_only.faces().count(),
+            "chamfer must add edge and rim faces around the existing cut"
+        );
+        assert!(combined_mesh.signed_volume() > 0.0, "cut + chamfer must stay outward-facing");
+        assert!(
+            combined_mesh.signed_volume() < cut_only.signed_volume(),
+            "cut + chamfer {} vs cut {}", combined_mesh.signed_volume(), cut_only.signed_volume()
+        );
+        assert!(
+            (combined_mesh.signed_volume() - cut_only.signed_volume()).abs() < 50.0,
+            "chamfer after cut removed too much material: {} vs {}",
+            combined_mesh.signed_volume(),
+            cut_only.signed_volume()
+        );
 
         chamfered.operations[1] = ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 2 };
         let error = evaluate(&chamfered).expect_err("multi-segment chamfer refused");
         assert!(error.message.contains("one segment"), "{}", error.message);
+    }
+
+    #[test]
+    fn chamfer_after_circular_cut_and_blind_pocket_keeps_solid_topology() {
+        let mut circular = panel(100.0);
+        circular.operations[1] = ConstructionOperation::CutCylinderThrough {
+            axis: "z".to_owned(),
+            center: [Expr::constant(5.0), Expr::constant(-5.0)],
+            radius: Expr::constant(8.0),
+            segments: 32,
+        };
+        let circular_cut = evaluate(&circular).expect("circular cut");
+        circular.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.05), segments: 1 });
+        let circular_chamfered = evaluate(&circular).expect("circular cut + chamfer");
+        assert!(circular_chamfered.faces().count() > circular_cut.faces().count());
+        assert!(circular_chamfered.signed_volume() > 0.0);
+        assert!(circular_chamfered.signed_volume() < circular_cut.signed_volume());
+
+        let mut pocket = panel(100.0);
+        pocket.operations[1] = ConstructionOperation::CutBoxBlind {
+            axis: "z".to_owned(),
+            side: "max".to_owned(),
+            min: [Expr::constant(-10.0), Expr::constant(-5.0)],
+            max: [Expr::constant(10.0), Expr::constant(5.0)],
+            depth: Expr::constant(0.8),
+        };
+        let pocket_cut = evaluate(&pocket).expect("blind pocket");
+        pocket.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.1), segments: 1 });
+        let pocket_chamfered = evaluate(&pocket).expect("blind pocket + chamfer");
+        assert!(pocket_chamfered.faces().count() > pocket_cut.faces().count());
+        assert!(pocket_chamfered.signed_volume() > 0.0);
+        assert!(pocket_chamfered.signed_volume() < pocket_cut.signed_volume());
     }
 
     #[test]

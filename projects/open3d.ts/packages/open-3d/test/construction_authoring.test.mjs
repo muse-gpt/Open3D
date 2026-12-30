@@ -169,7 +169,7 @@ test('construction operations can be replaced and removed atomically through the
     assert.equal(Buffer.from(project.save()).toString('utf8'), afterRemove);
 });
 
-test('a chamfer operation persists and combined cut plus chamfer is refused atomically', () => {
+test('a chamfer operation persists and can follow a through-cut', () => {
     const project = Project.create();
     project.edit([
         defineConstruction({
@@ -184,21 +184,25 @@ test('a chamfer operation persists and combined cut plus chamfer is refused atom
     const saved = Buffer.from(project.save()).toString('utf8');
     assert.ok(saved.includes('"chamfer"'));
 
-    assert.throws(
-        () => project.edit([
-            defineConstruction({
-                name: 'invalid-block',
-                parameters: [],
-                operations: [
-                    { kind: 'box', size: [constant(100), constant(80), constant(20)] },
-                    { kind: 'cutBoxThrough', axis: 'z', min: [constant(-10), constant(-5)], max: [constant(10), constant(5)] },
-                    { kind: 'chamfer', width: constant(0.25) },
-                ],
-            }),
-        ]),
-        /chamfer combined with a through-cut/,
-    );
-    assert.equal(Buffer.from(project.save()).toString('utf8'), saved, 'refused chamfer definition writes nothing');
+    const combined = project.edit([
+        defineConstruction({
+            name: 'chamfered-vent-panel',
+            parameters: [],
+            operations: [
+                { kind: 'box', size: [constant(100), constant(80), constant(2)], center: [constant(0), constant(0), constant(0)] },
+                { kind: 'cutBoxThrough', axis: 'z', min: [constant(-10), constant(-5)], max: [constant(10), constant(5)] },
+                { kind: 'chamfer', width: constant(0.25), segments: 1 },
+            ],
+        }),
+        { kind: 'place', name: 'chamfered-vent-panel', definition: 0 },
+    ]);
+    assert.equal(combined.results[0].kind, 'construction-define');
+    assert.equal(combined.results[0].preview.bounds.min[0], -50);
+    assert.equal(combined.results[0].preview.bounds.max[0], 50);
+    const withCutAndChamfer = Buffer.from(project.save()).toString('utf8');
+    assert.ok(withCutAndChamfer.includes('"cutBoxThrough"'));
+    assert.ok(withCutAndChamfer.includes('"chamfer"'));
+    assert.doesNotThrow(() => Project.open(withCutAndChamfer));
 });
 
 test('selection-set conflict is resolved explicitly before deleting a referenced operation', () => {
