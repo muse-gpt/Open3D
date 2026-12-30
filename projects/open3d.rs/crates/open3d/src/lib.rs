@@ -110,6 +110,10 @@ pub mod hair_engine {
     //! Persistent hair roots, arc-length resampling, locked lengths and motion proxies.
     pub use open3d_modeling::hair_engine::*;
 }
+pub mod hairstyle {
+    //! Persistent hairstyle asset documents and project mount state.
+    pub use open3d_document::hairstyle::*;
+}
 pub mod deform_library {
     //! Shape deformation asset library with signed ends, scope separation, limits and locked regions.
     pub use open3d_modeling::deform_library::*;

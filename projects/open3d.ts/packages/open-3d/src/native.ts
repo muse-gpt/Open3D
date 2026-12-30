@@ -1012,6 +1012,12 @@ export interface NativeBinding {
         }>;
         renderOrder: number[];
     };
+    /** Parses and validates one standalone hairstyle asset document JSON text. */
+    hairstyleParse(text: string): string;
+    /** Reads the saved project hairstyle asset and mount state from canonical text. */
+    hairstyleRead(document: string): string | null | undefined;
+    /** Evaluates the mounted project hairstyle against a current scalp mesh. */
+    hairstyleEvaluate(document: string, scalp: { positions: readonly (readonly number[])[]; triangles: readonly (readonly number[])[] }): unknown;
     /** Validates calibrated face controls with native f32 precision and joint zones. */
     faceValidateControls(request: FaceControlValidateRequest): boolean;
     /** Resolves expression channels through manual, automatic, emotion and calibration rules. */

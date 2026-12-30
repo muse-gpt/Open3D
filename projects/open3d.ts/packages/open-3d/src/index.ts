@@ -61,6 +61,7 @@ export type {
     ConstructionRemovedResult,
     ConstructionResult,
     ProjectDeformCommandResult,
+    ProjectHairstyleCommandResult,
     LinearExpression,
     DefinitionChange,
     DefinitionChangeReason,
@@ -259,6 +260,19 @@ export type {
     HairStrandRoot,
     HairStrandSample,
 } from './hair_engine.js';
+export {
+    defineProjectHairstyle,
+    evaluateHairstyleDocument,
+    mountProjectHairstyle,
+    parseHairstyleAsset,
+    parseProjectHairstyleState,
+    projectHairstyleResultState,
+    readProjectHairstyle,
+    replaceProjectHairstyle,
+    serializeHairstyleAsset,
+    unmountProjectHairstyle,
+} from './hairstyle.js';
+export type { HairstyleAsset, ProjectHairstyleState } from './hairstyle.js';
 export { evaluateGarmentRules, fitGarment, fitGarmentMesh, refitGarment } from './garment.js';
 export type {
     GarmentConstraintReading,

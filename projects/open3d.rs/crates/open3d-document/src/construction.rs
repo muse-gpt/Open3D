@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::deform::ProjectDeform;
+use crate::hairstyle::ProjectHairstyle;
 
 /// One author-side construction graph extension of a document.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -26,13 +27,16 @@ pub struct Construction {
     /// Optional saved deformation asset library and its current identity readings.
     #[serde(default)]
     pub deform: Option<ProjectDeform>,
+    /// Optional saved hairstyle asset document and mount state.
+    #[serde(default)]
+    pub hairstyle: Option<ProjectHairstyle>,
 }
 
 impl Construction {
     /// Whether the document carries no construction source records or deformation library.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.definitions.is_empty() && self.deform.is_none()
+        self.definitions.is_empty() && self.deform.is_none() && self.hairstyle.is_none()
     }
 
     /// Decodes the additive `construction` member.
@@ -65,6 +69,9 @@ impl Construction {
     pub fn validate(&self) -> Result<(), Error> {
         if let Some(deform) = &self.deform {
             deform.validate()?;
+        }
+        if let Some(hairstyle) = &self.hairstyle {
+            hairstyle.validate()?;
         }
         for (definition, record) in &self.definitions {
             if record.name.trim().is_empty() {

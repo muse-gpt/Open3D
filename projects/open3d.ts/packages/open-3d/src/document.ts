@@ -648,6 +648,10 @@ export type Command =
     | { readonly kind: 'deform-define'; readonly libraryJson: string }
     | { readonly kind: 'deform-set-value'; readonly parameter: string; readonly value: number }
     | { readonly kind: 'deform-reset' }
+    | { readonly kind: 'hairstyle-define'; readonly assetJson: string }
+    | { readonly kind: 'hairstyle-replace'; readonly assetJson: string }
+    | { readonly kind: 'hairstyle-mount' }
+    | { readonly kind: 'hairstyle-unmount' }
     | { readonly kind: 'remove-object'; readonly object: number }
     | { readonly kind: 'remove-definition'; readonly definition: number }
     | {
@@ -1635,6 +1639,13 @@ export interface ProjectDeformCommandResult {
     readonly deformJson: string;
 }
 
+/** Result of saving, replacing, mounting or unmounting the project hairstyle. */
+export interface ProjectHairstyleCommandResult {
+    readonly kind: 'hairstyle-define' | 'hairstyle-replace' | 'hairstyle-mount' | 'hairstyle-unmount';
+    /** JSON payload `{asset, mounted}`; parse with `projectHairstyleResultState`. */
+    readonly hairstyleJson: string;
+}
+
 /** Limits and current value of one construction dimension. */
 export interface ConstructionParameter {
     readonly name: string;
@@ -2276,6 +2287,10 @@ export interface CommandResultMap {
     'deform-define': ProjectDeformCommandResult;
     'deform-set-value': ProjectDeformCommandResult;
     'deform-reset': ProjectDeformCommandResult;
+    'hairstyle-define': ProjectHairstyleCommandResult;
+    'hairstyle-replace': ProjectHairstyleCommandResult;
+    'hairstyle-mount': ProjectHairstyleCommandResult;
+    'hairstyle-unmount': ProjectHairstyleCommandResult;
     'define-surface-region': SurfaceRegionResult;
     'set-surface-patch': SurfacePatchResult;
     'remove-surface-patch': SurfacePatchRemovedResult;

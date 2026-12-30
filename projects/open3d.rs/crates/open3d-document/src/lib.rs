@@ -10,6 +10,7 @@ pub mod change;
 pub mod construction;
 pub mod contribution;
 pub mod deform;
+pub mod hairstyle;
 pub mod doc;
 pub mod semantics;
 pub mod session;

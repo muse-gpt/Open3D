@@ -7,6 +7,8 @@ use geometry::{Quat, Vec3, add3, cross3, dot3, normalize3, scale3, sub3};
 use media_mesh::surface::bezier_point;
 use media_types::Error;
 
+pub use open3d_document::hairstyle::{HairStrandRoot, HairstyleAsset, ProjectHairstyle};
+
 /// 头皮控制网格：顶点坐标与三角形顶点索引。
 #[derive(Debug, Clone, PartialEq)]
 pub struct HairScalpMesh {
@@ -14,41 +16,6 @@ pub struct HairScalpMesh {
     pub positions: Vec<Vec3>,
     /// 三角形顶点索引。
     pub triangles: Vec<[u32; 3]>,
-}
-
-/// 一个持久发根与导引发束。
-#[derive(Debug, Clone, PartialEq)]
-pub struct HairStrandRoot {
-    /// 发束名，结果内唯一。
-    pub name: String,
-    /// 当前绑定的面序号；重绑时按三角形角点集合校验。
-    pub face: u32,
-    /// 期望绑定的三角形角点 id。
-    pub triangle: [u32; 3],
-    /// 重心坐标，与 `triangle` 角点顺序对应。
-    pub barycentric: Vec3,
-    /// 三个贝塞尔控制柄相对发根的头皮局部坐标（AB、法线×AB、法线）。
-    pub guide: [Vec3; 3],
-    /// 纵向采样段数，2..=512。
-    pub steps: u32,
-    /// 可选的长度锁区（毫米）；为空时保留全长发束。
-    pub lock_length_mm: Option<f32>,
-    /// 沿头皮法线的层偏移，单位毫米。
-    pub layer_offset_mm: f32,
-    /// 发根宽度方向（头皮局部坐标）。
-    pub width_axis: Vec3,
-    /// 发根与发梢的全宽，单位毫米。
-    pub widths: [f32; 2],
-    /// 沿切线方向的右手扭转总角度（度）。
-    pub twist_degrees: f32,
-    /// 分叉出的子发束数量，1..=8。
-    pub splits: u32,
-    /// 发梢处相邻子发束的横向间距，单位毫米。
-    pub split_spread_mm: f32,
-    /// 语义区域名（如头顶、刘海、侧发）。
-    pub region: String,
-    /// 叠压绘制顺序：数值小的先画（位于下层），相同值保持输入顺序。
-    pub overlap_order: i32,
 }
 
 /// 两段运动代理链。
@@ -323,6 +290,18 @@ fn ribbon_mesh(
     Ok((vertices, faces, normals, uvs, tangents))
 }
 
+/// Evaluates a saved hairstyle asset against the current scalp control mesh.
+///
+/// The asset document is validated first; every rooted guide curve then
+/// rebinds through its corner ids and barycentric weights.
+///
+/// # Errors
+/// Returns `invalid_input` for an invalid asset, stale binding or geometry.
+pub fn evaluate_hairstyle_asset(scalp: &HairScalpMesh, asset: &HairstyleAsset) -> Result<HairEngineResult, Error> {
+    asset.validate()?;
+    evaluate_hair_engine(scalp, &asset.guide_curves)
+}
+
 /// 重绑发根并求值中心线、长度锁区与两段运动代理。
 ///
 /// 发根按三角形角点 id 集合匹配新头皮；重心坐标随角点顺序重排；同名发束拒绝。
@@ -498,4 +477,56 @@ pub fn evaluate_hair_engine(scalp: &HairScalpMesh, roots: &[HairStrandRoot]) -> 
     orders.sort_by_key(|&(order, index)| (order, index));
     let render_order = orders.into_iter().map(|(_, index)| index).collect();
     Ok(HairEngineResult { strands, render_order })
+}
+#[cfg(test)]
+mod hairstyle_asset_tests {
+    use super::*;
+
+    fn scalp(offset_x: f32, reordered: bool) -> HairScalpMesh {
+        let positions = vec![[offset_x, 0.0, 0.0], [offset_x + 100.0, 0.0, 0.0], [offset_x + 100.0, 100.0, 0.0], [offset_x, 100.0, 0.0]];
+        let triangles = if reordered { vec![[1, 2, 0], [2, 3, 0]] } else { vec![[0, 1, 2], [0, 2, 3]] };
+        HairScalpMesh { positions, triangles }
+    }
+
+    fn asset() -> HairstyleAsset {
+        HairstyleAsset {
+            name: "fringe".to_owned(),
+            schema_version: 1,
+            guide_curves: vec![HairStrandRoot {
+                name: "front".to_owned(),
+                face: 0,
+                triangle: [0, 1, 2],
+                barycentric: [0.2, 0.3, 0.5],
+                guide: [[0.0, 0.0, 100.0], [0.0, 0.0, 180.0], [0.0, 0.0, 260.0]],
+                steps: 4,
+                lock_length_mm: Some(130.0),
+                layer_offset_mm: 0.0,
+                width_axis: [1.0, 0.0, 0.0],
+                widths: [4.0, 1.0],
+                twist_degrees: 0.0,
+                splits: 2,
+                split_spread_mm: 5.0,
+                region: "front".to_owned(),
+                overlap_order: 0,
+            }],
+        }
+    }
+
+    #[test]
+    fn asset_document_validates_and_rebinds_on_changed_scalp() {
+        let document = asset();
+        document.validate().expect("valid asset");
+        let result = evaluate_hairstyle_asset(&scalp(10.0, true), &document).expect("rebound asset");
+        assert_eq!(result.strands[0].triangle, [1, 2, 0]);
+        assert_eq!(result.strands[0].proxy.root, [90.0, 50.0, 0.0]);
+        assert_eq!(result.strands[0].children.len(), 2);
+        assert!((result.strands[0].arc_length_mm - 130.0).abs() < 1e-3);
+
+        let mut duplicate = document.clone();
+        duplicate.guide_curves.push(document.guide_curves[0].clone());
+        assert!(duplicate.validate().expect_err("duplicate").message.contains("declared more than once"));
+        let mut malformed = document;
+        malformed.guide_curves[0].barycentric = [0.5, 0.5, 0.5];
+        assert!(malformed.validate().expect_err("barycentric").message.contains("sum to one"));
+    }
 }

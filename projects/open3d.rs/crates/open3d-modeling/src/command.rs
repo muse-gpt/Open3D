@@ -10,6 +10,7 @@ use geometry::Vec3;
 use open3d_types::{Bounds, Trs};
 
 use crate::deform_library::{DeformEvaluation, DeformLibrary, DeformSetting};
+use open3d_document::hairstyle::{HairstyleAsset, ProjectHairstyle};
 use crate::doc::MeshSummary;
 pub use open3d_document::construction::{ConstructionDefinition, ConstructionOperation, ConstructionParameter, LinearExpression};
 pub use crate::hair::HairCard;
@@ -757,6 +758,20 @@ pub enum ModelingCommand {
     },
     /// Clears all saved deformation readings back to zero.
     DeformReset,
+    /// Saves one independent hairstyle asset document; an existing asset is refused.
+    HairstyleDefine {
+        /// Complete hairstyle asset document.
+        asset: HairstyleAsset,
+    },
+    /// Replaces the existing hairstyle asset while preserving its mounted state.
+    HairstyleReplace {
+        /// Complete replacement hairstyle asset document.
+        asset: HairstyleAsset,
+    },
+    /// Mounts the saved hairstyle asset so it contributes strands.
+    HairstyleMount,
+    /// Unmounts the hairstyle while keeping its saved asset document.
+    HairstyleUnmount,
     /// Applies a partial cel-shading style to a material slot.
     SetMaterialStyle {
         /// Material slot index.
@@ -1536,6 +1551,13 @@ pub struct ProjectDeformResult {
     pub evaluation: DeformEvaluation,
 }
 
+/// Result of saving, replacing, mounting or unmounting the project hairstyle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectHairstyleResult {
+    /// Saved asset document and mount state.
+    pub hairstyle: ProjectHairstyle,
+}
+
 /// The typed answer of one modelling command, mirroring the command directory.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModelingResult {
@@ -1682,6 +1704,14 @@ pub enum ModelingResult {
     DeformSetValue(ProjectDeformResult),
     /// Project deformation readings were reset to zero.
     DeformReset(ProjectDeformResult),
+    /// A hairstyle asset document was saved.
+    HairstyleDefine(ProjectHairstyleResult),
+    /// The mounted hairstyle asset document was replaced.
+    HairstyleReplace(ProjectHairstyleResult),
+    /// The hairstyle asset was mounted.
+    HairstyleMount(ProjectHairstyleResult),
+    /// The hairstyle asset was unmounted.
+    HairstyleUnmount(ProjectHairstyleResult),
     /// A material slot's shading style changed.
     SetMaterialStyle(MaterialStyleResult),
     /// A styling texture binding changed.

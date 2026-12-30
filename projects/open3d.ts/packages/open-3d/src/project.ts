@@ -11,6 +11,9 @@
 import { ModelDocument, RenderImage } from './document.js';
 import { readProjectDeform } from './deform_library.js';
 import type { ProjectDeformState } from './deform_library.js';
+import { evaluateHairstyleDocument, readProjectHairstyle } from './hairstyle.js';
+import type { ProjectHairstyleState } from './hairstyle.js';
+import type { HairEngineResult, HairScalpMesh } from './hair_engine.js';
 import type { ChangeSet, CheckReport, CheckRequest, Command, CommandResults, EditOptions, EvaluateRequest, Evaluation, RenderOptions } from './document.js';
 import { attachModel, detachModel, modelInspect, modelInstances, modelPlace, reconfigureModel, replaceModel, resetModelRegistry } from './model.js';
 import type { ModelAttachOptions, ModelDef, ModelInstanceRef, ModelParams, ModelPlaceOptions, ModelReconfigureOptions, ModelReplaceOptions, ParamValues } from './model.js';
@@ -191,6 +194,16 @@ export class Project {
     /** Reads the saved deformation library, identity readings and current evaluation. */
     deform(): ProjectDeformState | undefined {
         return readProjectDeform(this.handle.currentText());
+    }
+
+    /** Reads the saved hairstyle asset document and its mounted flag. */
+    hairstyle(): ProjectHairstyleState | undefined {
+        return readProjectHairstyle(this.handle.currentText());
+    }
+
+    /** Evaluates the mounted hairstyle against the current scalp; unmounted projects return undefined. */
+    evaluateHairstyle(scalp: HairScalpMesh): HairEngineResult | undefined {
+        return evaluateHairstyleDocument(this.handle.currentText(), scalp);
     }
 
     /** Runs the health check on the current revision; the project stays editable. */

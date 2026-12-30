@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { evaluateHairEngine } from '../dist/index.js';
+import {
+    Project,
+    defineProjectHairstyle,
+    evaluateHairEngine,
+    mountProjectHairstyle,
+    parseHairstyleAsset,
+    replaceProjectHairstyle,
+    serializeHairstyleAsset,
+    unmountProjectHairstyle,
+} from '../dist/index.js';
 
 const scalp = {
     positions: [
@@ -177,4 +186,107 @@ test('layer offsets separate strands along the scalp normal and bad roots are re
         () => evaluateHairEngine({ scalp, roots: [root({ lockLengthMm: 400 })] }),
         /exceeds guide length/,
     );
+});
+
+test('hairstyle asset saves and reopens independently from the project', () => {
+    const asset = { name: 'fringe-set', guideCurves: [root({ name: 'fringe', steps: 4, lockLengthMm: 130, splits: 2, splitSpreadMm: 3 })] };
+    const text = serializeHairstyleAsset(asset);
+    assert.ok(text.includes('"guideCurves"'));
+    assert.ok(text.includes('"schemaVersion":1'));
+    const parsed = parseHairstyleAsset(text);
+    assert.equal(parsed.name, 'fringe-set');
+    assert.equal(parsed.guideCurves[0].name, 'fringe');
+    assert.equal(parsed.guideCurves[0].splits, 2);
+    assert.deepEqual(parsed.guideCurves[0].widths, [4, 1]);
+    assert.equal(parseHairstyleAsset(serializeHairstyleAsset(parsed)).name, 'fringe-set');
+
+    assert.throws(() => serializeHairstyleAsset({ name: ' ', guideCurves: [root()] }), /asset name is empty/);
+    assert.throws(() => serializeHairstyleAsset({ name: 'dupe', guideCurves: [root(), root()] }), /declared more than once/);
+    assert.throws(() => parseHairstyleAsset('{"name":"bad","guideCurves":[{"name":"x"}]}'), /invalid|missing/);
+});
+
+test('project hairstyle mounts, rebinds after scalp edits, replaces, unmounts and reopens', () => {
+    const project = Project.create();
+    assert.equal(project.hairstyle(), undefined);
+    assert.equal(project.evaluateHairstyle(scalp), undefined);
+    const versionOne = { name: 'hair-v1', guideCurves: [root({ steps: 4, lockLengthMm: 130 })] };
+    const defined = defineProjectHairstyle(project, versionOne);
+    assert.equal(defined.results[0].kind, 'hairstyle-define');
+    assert.equal(project.hairstyle().mounted, false);
+    assert.equal(project.evaluateHairstyle(scalp), undefined, 'unmounted asset contributes no strands');
+
+    const defineRevision = project.revision;
+    assert.throws(() => defineProjectHairstyle(project, versionOne), /already carries a hairstyle/);
+    assert.equal(project.revision, defineRevision, 'second define writes nothing');
+    assert.throws(
+        () => defineProjectHairstyle(project, { name: 'broken', guideCurves: [root({ steps: 1 })] }),
+        /2..=512 steps/,
+    );
+    assert.equal(project.revision, defineRevision, 'invalid define writes nothing');
+
+    const mounted = mountProjectHairstyle(project);
+    assert.equal(mounted.results[0].kind, 'hairstyle-mount');
+    assert.equal(project.hairstyle().mounted, true);
+    const first = project.evaluateHairstyle(scalp);
+    assert.equal(first.strands.length, 1);
+    assert.deepEqual(first.renderOrder, [0]);
+    assert.deepEqual(first.strands[0].proxy.root, [80, 50, 0]);
+    close(first.strands[0].proxy.tip[2], 130, 'mounted locked tip');
+
+    const shifted = {
+        positions: scalp.positions.map(([x, y, z]) => [x, y + 12, z]),
+        triangles: [[1, 2, 0], [2, 3, 0]],
+    };
+    const rebound = project.evaluateHairstyle(shifted);
+    assert.equal(rebound.strands[0].face, 0);
+    assert.deepEqual(rebound.strands[0].triangle, [1, 2, 0]);
+    assert.deepEqual(rebound.strands[0].proxy.root, [80, 62, 0], 'mounted roots follow the changed scalp');
+
+    const stale = { positions: scalp.positions, triangles: [[0, 1, 3], [1, 2, 3]] };
+    assert.throws(() => project.evaluateHairstyle(stale), /no longer exists/);
+    const overLocked = Project.create();
+    defineProjectHairstyle(overLocked, { name: 'over-locked', guideCurves: [root({ lockLengthMm: 400 })] });
+    mountProjectHairstyle(overLocked);
+    assert.throws(() => overLocked.evaluateHairstyle(scalp), /exceeds guide length/, 'evaluation refuses an impossible locked length');
+
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.ok(saved.includes('"hairstyle"'));
+    assert.ok(saved.includes('hair-v1'));
+    const reopened = Project.open(saved);
+    assert.equal(reopened.hairstyle().mounted, true);
+    close(reopened.evaluateHairstyle(shifted).strands[0].proxy.tip[2], 130, 'reopened mounted hair');
+
+    const versionTwo = { name: 'hair-v2', guideCurves: [root({ name: 'fringe', steps: 6, lockLengthMm: 170, splits: 3, splitSpreadMm: 4 })] };
+    const replaced = replaceProjectHairstyle(reopened, versionTwo);
+    assert.equal(replaced.results[0].kind, 'hairstyle-replace');
+    assert.equal(reopened.hairstyle().asset.name, 'hair-v2');
+    assert.equal(reopened.hairstyle().mounted, true, 'replacement keeps the mount');
+    const second = reopened.evaluateHairstyle(shifted);
+    assert.equal(second.strands[0].children.length, 3);
+    close(second.strands[0].arcLengthMm, 170, 'replaced guide length');
+
+    const replaceRevision = reopened.revision;
+    assert.throws(
+        () => replaceProjectHairstyle(reopened, { name: 'bad-replace', guideCurves: [root({ barycentric: [0.5, 0.5, 0.5] })] }),
+        /barycentric must sum to one/,
+    );
+    assert.equal(reopened.revision, replaceRevision, 'invalid replacement leaves old asset');
+    assert.equal(reopened.hairstyle().asset.name, 'hair-v2');
+
+    const unmounted = unmountProjectHairstyle(reopened);
+    assert.equal(unmounted.results[0].kind, 'hairstyle-unmount');
+    assert.equal(reopened.hairstyle().mounted, false);
+    assert.equal(reopened.hairstyle().asset.name, 'hair-v2', 'unmount keeps the saved asset');
+    assert.equal(reopened.evaluateHairstyle(shifted), undefined);
+    const unmountedReopen = Project.open(Buffer.from(reopened.save()).toString('utf8'));
+    assert.equal(unmountedReopen.hairstyle().mounted, false);
+    assert.equal(unmountedReopen.evaluateHairstyle(shifted), undefined);
+    reopened.undo();
+    assert.equal(reopened.hairstyle().mounted, true, 'undo restores mount state');
+    assert.equal(reopened.evaluateHairstyle(shifted).strands[0].children.length, 3);
+    reopened.undo();
+    assert.equal(reopened.hairstyle().asset.name, 'hair-v1', 'second undo restores the replaced asset');
+    assert.equal(reopened.hairstyle().mounted, true);
+    reopened.redo();
+    assert.equal(reopened.hairstyle().asset.name, 'hair-v2');
 });

@@ -1554,19 +1554,20 @@ fn circular_through_cut_removes_a_polygonal_hole_matching_its_area() {
         let table = open3d_document::construction::Construction {
             definitions: std::collections::BTreeMap::from([(0, shifted)]),
             deform: None,
+            hairstyle: None,
         };
         let error = table.validate().expect_err("missing operation reference");
         assert!(error.message.contains("selection set `slot`"), "{}", error.message);
 
         let mut unsorted = panel(100.0);
         unsorted.selection_sets = std::collections::BTreeMap::from([("slot".to_owned(), vec![1, 0])]);
-        let table = open3d_document::construction::Construction { definitions: std::collections::BTreeMap::from([(0, unsorted)]), deform: None };
+        let table = open3d_document::construction::Construction { definitions: std::collections::BTreeMap::from([(0, unsorted)]), deform: None, hairstyle: None };
         let error = table.validate().expect_err("descending selection set");
         assert!(error.message.contains("strictly increasing"), "{}", error.message);
 
         let mut future = panel(100.0);
         future.version = 2;
-        let table = open3d_document::construction::Construction { definitions: std::collections::BTreeMap::from([(0, future)]), deform: None };
+        let table = open3d_document::construction::Construction { definitions: std::collections::BTreeMap::from([(0, future)]), deform: None, hairstyle: None };
         let error = table.validate().expect_err("unsupported source version");
         assert!(error.message.contains("unsupported source version 2"), "{}", error.message);
     }

@@ -1544,6 +1544,10 @@ enum CommandDto {
     DeformDefine { library_json: String },
     DeformSetValue { parameter: String, value: f64 },
     DeformReset,
+    HairstyleDefine { asset_json: String },
+    HairstyleReplace { asset_json: String },
+    HairstyleMount,
+    HairstyleUnmount,
     SetMaterialStyle { slot: u16, style: MaterialStylePatchDto },
     SetObjectMaterialStyle { object: u32, slot: u16, style: MaterialStylePatchDto },
     /// Removes one object's material override so it inherits the slot again.
@@ -2319,6 +2323,16 @@ fn command_into_core(value: CommandDto) -> Result<CoreCommand> {
             ModelingCommand::DeformSetValue { parameter, value: value as f32 },
         ),
         CommandDto::DeformReset => CoreCommand::Modeling(ModelingCommand::DeformReset),
+        CommandDto::HairstyleDefine { asset_json } => {
+            let asset = parse_hairstyle_asset(&asset_json)?;
+            CoreCommand::Modeling(ModelingCommand::HairstyleDefine { asset })
+        }
+        CommandDto::HairstyleReplace { asset_json } => {
+            let asset = parse_hairstyle_asset(&asset_json)?;
+            CoreCommand::Modeling(ModelingCommand::HairstyleReplace { asset })
+        }
+        CommandDto::HairstyleMount => CoreCommand::Modeling(ModelingCommand::HairstyleMount),
+        CommandDto::HairstyleUnmount => CoreCommand::Modeling(ModelingCommand::HairstyleUnmount),
         CommandDto::SetMaterialStyle { slot, style } => {
             CoreCommand::Modeling(ModelingCommand::SetMaterialStyle { slot, patch: style_patch_into_core(style)? })
         }
@@ -2786,7 +2800,11 @@ fn hair_engine_evaluate(request: HairEngineRequestDto) -> Result<HairEngineResul
         })
         .collect();
     let result = hair_engine::evaluate_hair_engine(&scalp, &roots).map_err(native_error)?;
-    Ok(HairEngineResultDto {
+    Ok(hair_engine_result_dto(result))
+}
+
+fn hair_engine_result_dto(result: hair_engine::HairEngineResult) -> HairEngineResultDto {
+    HairEngineResultDto {
         strands: result
             .strands
             .into_iter()
@@ -2825,7 +2843,46 @@ fn hair_engine_evaluate(request: HairEngineRequestDto) -> Result<HairEngineResul
             })
             .collect(),
         render_order: result.render_order,
-    })
+    }
+}
+
+/// Parses and validates one standalone hairstyle asset document JSON text.
+#[function(js_name = "hairstyleParse")]
+fn hairstyle_parse(text: String) -> Result<String> {
+    let asset = parse_hairstyle_asset(&text)?;
+    serde_json::to_string(&asset).map_err(|error| native_error(Error::invalid_input(format!("hairstyle: {error}"))))
+}
+
+/// Reads the saved project hairstyle asset and mount state from canonical text.
+#[function(js_name = "hairstyleRead")]
+fn hairstyle_read(document: String) -> Result<Option<String>> {
+    let styled = open3d::document::doc::decode_styled(&document).map_err(native_error)?;
+    styled
+        .construction
+        .hairstyle
+        .map(|hairstyle| {
+            serde_json::to_string(&hairstyle)
+                .map_err(|error| native_error(Error::invalid_input(format!("hairstyle: {error}"))))
+        })
+        .transpose()
+}
+
+/// Evaluates the mounted project hairstyle against a current scalp mesh.
+#[function(js_name = "hairstyleEvaluate")]
+fn hairstyle_evaluate(document: String, scalp: HairScalpDto) -> Result<Option<HairEngineResultDto>> {
+    let styled = open3d::document::doc::decode_styled(&document).map_err(native_error)?;
+    let Some(hairstyle) = styled.construction.hairstyle else {
+        return Ok(None);
+    };
+    if !hairstyle.mounted {
+        return Ok(None);
+    }
+    let scalp = hair_engine::HairScalpMesh {
+        positions: scalp.positions,
+        triangles: scalp.triangles,
+    };
+    let result = hair_engine::evaluate_hairstyle_asset(&scalp, &hairstyle.asset).map_err(native_error)?;
+    Ok(Some(hair_engine_result_dto(result)))
 }
 
 /// Evaluates rigid fasteners, region constraints and joint projection guards over a fit.
@@ -5059,6 +5116,7 @@ struct CommandResultDto {
     name: Option<String>,
     parameters_json: Option<String>,
     deform_json: Option<String>,
+    hairstyle_json: Option<String>,
     operations: Option<usize>,
     offsets: Option<usize>,
     modifiers: Option<usize>,
@@ -5170,6 +5228,17 @@ fn deform_result_json(result: &open3d::command::ProjectDeformResult) -> String {
         "evaluation": result.evaluation,
     })
     .to_string()
+}
+
+fn parse_hairstyle_asset(json: &str) -> Result<open3d::hairstyle::HairstyleAsset> {
+    let asset = serde_json::from_str::<open3d::hairstyle::HairstyleAsset>(json)
+        .map_err(|error| native_error(Error::invalid_input(format!("hairstyle: {error}"))))?;
+    asset.validate().map_err(native_error)?;
+    Ok(asset)
+}
+
+fn hairstyle_result_json(result: &open3d::command::ProjectHairstyleResult) -> String {
+    serde_json::to_string(&result.hairstyle).expect("hairstyle result serializes")
 }
 
 fn summary_dto(summary: doc::MeshSummary) -> MeshSummaryDto {
@@ -5691,6 +5760,22 @@ fn command_result_dto(result: CommandResult) -> CommandResultDto {
         CommandResult::Modeling(ModelingResult::DeformReset(r)) => {
             out.kind = "deform-reset".to_owned();
             out.deform_json = Some(deform_result_json(&r));
+        }
+        CommandResult::Modeling(ModelingResult::HairstyleDefine(r)) => {
+            out.kind = "hairstyle-define".to_owned();
+            out.hairstyle_json = Some(hairstyle_result_json(&r));
+        }
+        CommandResult::Modeling(ModelingResult::HairstyleReplace(r)) => {
+            out.kind = "hairstyle-replace".to_owned();
+            out.hairstyle_json = Some(hairstyle_result_json(&r));
+        }
+        CommandResult::Modeling(ModelingResult::HairstyleMount(r)) => {
+            out.kind = "hairstyle-mount".to_owned();
+            out.hairstyle_json = Some(hairstyle_result_json(&r));
+        }
+        CommandResult::Modeling(ModelingResult::HairstyleUnmount(r)) => {
+            out.kind = "hairstyle-unmount".to_owned();
+            out.hairstyle_json = Some(hairstyle_result_json(&r));
         }
         CommandResult::Modeling(ModelingResult::SetMaterialStyle(r)) => {
             out.kind = "set-material-style".to_owned();
@@ -7685,6 +7770,9 @@ register_module![
     garment_skin_mesh,
     garment_evaluate_rules,
     hair_engine_evaluate,
+    hairstyle_parse,
+    hairstyle_read,
+    hairstyle_evaluate,
     garment_refit,
     face_validate_controls,
     expression_resolve,

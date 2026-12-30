@@ -11,11 +11,12 @@ use media_mesh::{DOCUMENT_SCHEMA, CornerUv, DefinitionId, Edge, FaceId, FaceSele
 use media_types::Error;
 use open3d_document::construction::{Construction, ConstructionDefinition, LinearExpression};
 use open3d_document::deform::ProjectDeform;
+use open3d_document::hairstyle::ProjectHairstyle;
 use open3d_document::decode_document;
 use crate::deform_library::{evaluate_project_deform, project_deform_settings};
 use open3d_types::{Bounds, MaterialSummary, VertexRecord};
 
-use crate::command::{AssignMaterialResult, AttachModelResult, AutoWeightsResult, BevelResult, BezierTubeResult, ConstructionRemovedResult, ConstructionResult, DeletedVerticesResult, DefinitionResult, DetachModelResult, FaceEditResult, ForgetModelResult, GroupFacesResult, MaterialResult, ModelPathResult, ModelingCommand, ModelingResult, ModifierAddResult, ModifierApplyResult, ModifierRemoveResult, ModifierReorderResult, ModifierUpdateResult, MorphAddResult, MorphBakeResult, MorphRemoveResult, MorphWeightResult, MovedVerticesResult, OverrideMaterialResult, PaintedWeightsResult, PlacementResult, RecordModelResult, RemoveDefinitionResult, RemoveObjectResult, SculptFieldResult, SeamResult, SelectionResult, ShapeFieldLayer, ShowObjectResult, SmoothedVerticesResult, TextureAddResult, TextureAssignResult, UngroupFacesResult, UnwrapResult, UvWriteResult, WeightedResult, WorldPointResult, ProjectDeformResult};
+use crate::command::{AssignMaterialResult, AttachModelResult, AutoWeightsResult, BevelResult, BezierTubeResult, ConstructionRemovedResult, ConstructionResult, DeletedVerticesResult, DefinitionResult, DetachModelResult, FaceEditResult, ForgetModelResult, GroupFacesResult, MaterialResult, ModelPathResult, ModelingCommand, ModelingResult, ModifierAddResult, ModifierApplyResult, ModifierRemoveResult, ModifierReorderResult, ModifierUpdateResult, MorphAddResult, MorphBakeResult, MorphRemoveResult, MorphWeightResult, MovedVerticesResult, OverrideMaterialResult, PaintedWeightsResult, PlacementResult, RecordModelResult, RemoveDefinitionResult, RemoveObjectResult, SculptFieldResult, SeamResult, SelectionResult, ShapeFieldLayer, ShowObjectResult, SmoothedVerticesResult, TextureAddResult, TextureAssignResult, UngroupFacesResult, UnwrapResult, UvWriteResult, WeightedResult, WorldPointResult, ProjectDeformResult, ProjectHairstyleResult};
 
 /// Plain differences below this many millimetres count as "the same spot".
 const DEFAULT_TOLERANCE: f32 = 0.01;
@@ -424,7 +425,7 @@ pub fn run_modeling_extended(
                 local_origin: local_origin.clone().unwrap_or_else(|| [LinearExpression::default(), LinearExpression::default(), LinearExpression::default()]),
                 selection_sets: selection_sets.clone().unwrap_or_default(),
             };
-            let check = Construction { definitions: BTreeMap::from([(0, record.clone())]), deform: None };
+            let check = Construction { definitions: BTreeMap::from([(0, record.clone())]), deform: None, hairstyle: None };
             check.validate()?;
             let mesh = crate::construction::evaluate(&record)?;
             let id = document.add_definition(name, mesh)?;
@@ -464,7 +465,7 @@ pub fn run_modeling_extended(
             };
             let mut updated = record.clone();
             updated.set_selection_sets(selection_sets.clone())?;
-            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]), deform: None };
+            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]), deform: None, hairstyle: None };
             check.validate()?;
             construction.definitions.insert(id.0, updated);
             let record = construction.definitions.get(&id.0).expect("updated");
@@ -483,7 +484,7 @@ pub fn run_modeling_extended(
             };
             let mut updated = record.clone();
             updated.remove_operation(*index)?;
-            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]), deform: None };
+            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]), deform: None, hairstyle: None };
             check.validate()?;
             let mesh = crate::construction::evaluate(&updated)?;
             document.set_definition_mesh(id, mesh)?;
@@ -504,7 +505,7 @@ pub fn run_modeling_extended(
             };
             let mut updated = record.clone();
             updated.replace_operation(*index, operation.clone())?;
-            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]), deform: None };
+            let check = Construction { definitions: BTreeMap::from([(id.0, updated.clone())]), deform: None, hairstyle: None };
             check.validate()?;
             let mesh = crate::construction::evaluate(&updated)?;
             document.set_definition_mesh(id, mesh)?;
@@ -570,6 +571,48 @@ pub fn run_modeling_extended(
                 evaluation,
             }));
         }
+        ModelingCommand::HairstyleDefine { asset } => {
+            asset.validate()?;
+            if construction.hairstyle.is_some() {
+                return Err(Error::invalid_input(
+                    "project already carries a hairstyle asset; replace it explicitly",
+                ));
+            }
+            let hairstyle = ProjectHairstyle { asset: asset.clone(), mounted: false };
+            construction.hairstyle = Some(hairstyle.clone());
+            return Ok(ModelingResult::HairstyleDefine(ProjectHairstyleResult { hairstyle }));
+        }
+        ModelingCommand::HairstyleReplace { asset } => {
+            asset.validate()?;
+            let Some(current) = construction.hairstyle.as_ref() else {
+                return Err(Error::invalid_input(
+                    "project carries no hairstyle asset; define one before replacing it",
+                ));
+            };
+            let hairstyle = ProjectHairstyle { asset: asset.clone(), mounted: current.mounted };
+            construction.hairstyle = Some(hairstyle.clone());
+            return Ok(ModelingResult::HairstyleReplace(ProjectHairstyleResult { hairstyle }));
+        }
+        ModelingCommand::HairstyleMount => {
+            let Some(mut hairstyle) = construction.hairstyle.clone() else {
+                return Err(Error::invalid_input(
+                    "project carries no hairstyle asset; define one before mounting it",
+                ));
+            };
+            hairstyle.mounted = true;
+            construction.hairstyle = Some(hairstyle.clone());
+            return Ok(ModelingResult::HairstyleMount(ProjectHairstyleResult { hairstyle }));
+        }
+        ModelingCommand::HairstyleUnmount => {
+            let Some(mut hairstyle) = construction.hairstyle.clone() else {
+                return Err(Error::invalid_input(
+                    "project carries no hairstyle asset; define one before unmounting it",
+                ));
+            };
+            hairstyle.mounted = false;
+            construction.hairstyle = Some(hairstyle.clone());
+            return Ok(ModelingResult::HairstyleUnmount(ProjectHairstyleResult { hairstyle }));
+        }
         _ => {}
     }
     run_modeling_neutral(document, command)
@@ -585,7 +628,11 @@ fn run_modeling_neutral(document: &mut MeshDocument, command: &ModelingCommand) 
         | ModelingCommand::ConstructionRemove { .. }
         | ModelingCommand::DeformDefine { .. }
         | ModelingCommand::DeformSetValue { .. }
-        | ModelingCommand::DeformReset => {
+        | ModelingCommand::DeformReset
+        | ModelingCommand::HairstyleDefine { .. }
+        | ModelingCommand::HairstyleReplace { .. }
+        | ModelingCommand::HairstyleMount
+        | ModelingCommand::HairstyleUnmount => {
             Err(Error::invalid_input("construction command requires a persistent construction context"))
         }
         ModelingCommand::AddBoxy { name, size } => {
