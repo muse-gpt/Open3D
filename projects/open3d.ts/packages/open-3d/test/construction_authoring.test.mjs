@@ -226,6 +226,26 @@ test('stacked rectangular cuts and pockets survive save and reopen', () => {
     assert.doesNotThrow(() => Project.open(saved));
 });
 
+test('circular and rectangular cuts stack on one box and survive reopen', () => {
+    const project = Project.create();
+    const built = project.edit([
+        defineConstruction({
+            name: 'mixed-cut-plate',
+            parameters: [],
+            operations: [
+                { kind: 'box', size: [constant(100), constant(80), constant(10)], center: [constant(0), constant(0), constant(0)] },
+                { kind: 'cutCylinderThrough', axis: 'z', center: [constant(-20), constant(0)], radius: constant(10), segments: 48 },
+                { kind: 'cutBoxThrough', axis: 'z', min: [constant(-5), constant(-25)], max: [constant(5), constant(-15)] },
+            ],
+        }),
+    ]);
+    assert.equal(built.results[0].kind, 'construction-define');
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.ok(saved.includes('"cutCylinderThrough"'));
+    assert.ok(saved.includes('"cutBoxThrough"'));
+    assert.doesNotThrow(() => Project.open(saved));
+});
+
 test('selection-set conflict is resolved explicitly before deleting a referenced operation', () => {
     const project = Project.create();
     const built = project.edit([

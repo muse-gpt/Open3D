@@ -9,6 +9,7 @@
 pub mod check;
 pub mod command;
 pub mod construction;
+mod csg;
 pub mod doc;
 pub mod face_control;
 pub mod garment;

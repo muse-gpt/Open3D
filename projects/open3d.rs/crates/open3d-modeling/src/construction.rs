@@ -1,12 +1,12 @@
 //! Evaluation of persistent author-side construction records.
 //!
-//! Contract covers parametric boxes, solid/annular cylinders, one circular cut
-//! or multiple stacked rectangular through-cuts/pockets per box, a chamfer
-//! after a single cut, swept/lofted additive bodies and multiple additive
-//! bodies. Disjoint bodies stay as separate shells; overlapping or
-//! face-touching plain boxes and stacked rectangular cuts use an exact
-//! axis-aligned grid solid. Other overlapping bodies or non-rectangular cut
-//! stacks still need a general boolean solid and remain refused explicitly.
+//! Contract covers parametric boxes, solid/annular cylinders, stacked
+//! rectangular and circular through-cuts/pockets per box, a chamfer after a
+//! single cut, swept/lofted additive bodies and multiple additive bodies.
+//! Disjoint bodies stay as separate shells. Overlapping plain boxes and
+//! rectangular-only cut stacks use an exact axis-aligned grid solid; general
+//! overlaps and circular/mixed stacks use BSP solid union or subtraction.
+//! Chamfers after multi-cut stacks remain explicitly refused for now.
 
 use std::collections::BTreeMap;
 
@@ -72,15 +72,11 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 let min = [eval(&min[0], "cut min u")?, eval(&min[1], "cut min v")?];
                 let max = [eval(&max[0], "cut max u")?, eval(&max[1], "cut max v")?];
                 let cut = BoxCut::Rect { axis: axis.clone(), min, max };
-                match &body.cut {
-                    None => body.cut = Some(cut),
-                    Some(existing) if existing.is_rectangular() => body.extra_cuts.push(cut),
-                    Some(_) => {
-                        return Err(Error::invalid_input(format!(
-                            "construction `{}`: operation {index} mixes a circular cut with another cut on one body; only rectangular cuts may be stacked yet",
-                            record.name
-                        )));
-                    }
+                if body.cut.is_none() {
+                    body.cut = Some(cut);
+                }
+                else {
+                    body.extra_cuts.push(cut);
                 }
             }
             ConstructionOperation::CutBoxBlind { axis, side, min, max, depth } => {
@@ -92,15 +88,11 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 let max = [eval(&max[0], "pocket max u")?, eval(&max[1], "pocket max v")?];
                 let depth = eval(depth, "pocket depth")?;
                 let cut = BoxCut::RectPocket { axis: axis.clone(), side: side.clone(), min, max, depth };
-                match &body.cut {
-                    None => body.cut = Some(cut),
-                    Some(existing) if existing.is_rectangular() => body.extra_cuts.push(cut),
-                    Some(_) => {
-                        return Err(Error::invalid_input(format!(
-                            "construction `{}`: operation {index} mixes a circular cut with another cut on one body; only rectangular cuts may be stacked yet",
-                            record.name
-                        )));
-                    }
+                if body.cut.is_none() {
+                    body.cut = Some(cut);
+                }
+                else {
+                    body.extra_cuts.push(cut);
                 }
             }
             ConstructionOperation::CutCylinderBlind { axis, side, center, radius, depth, segments } => {
@@ -108,31 +100,31 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                     "construction `{}`: operation {index} (cut-cylinder-blind) must follow an additive body",
                     record.name
                 )))?;
-                if body.cut.is_some() || !body.extra_cuts.is_empty() {
-                    return Err(Error::invalid_input(format!(
-                        "construction `{}`: operation {index} mixes a circular cut with another cut on one body; a circular cut must be the only cut",
-                        record.name
-                    )));
-                }
                 let center = [eval(&center[0], "pocket center u")?, eval(&center[1], "pocket center v")?];
                 let radius = eval(radius, "pocket radius")?;
                 let depth = eval(depth, "pocket depth")?;
-                body.cut = Some(BoxCut::CirclePocket { axis: axis.clone(), side: side.clone(), center, radius, depth, segments: *segments });
+                let cut = BoxCut::CirclePocket { axis: axis.clone(), side: side.clone(), center, radius, depth, segments: *segments };
+                if body.cut.is_none() {
+                    body.cut = Some(cut);
+                }
+                else {
+                    body.extra_cuts.push(cut);
+                }
             }
             ConstructionOperation::CutCylinderThrough { axis, center, radius, segments } => {
                 let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
                     "construction `{}`: operation {index} (cut-cylinder-through) must follow an additive body",
                     record.name
                 )))?;
-                if body.cut.is_some() || !body.extra_cuts.is_empty() {
-                    return Err(Error::invalid_input(format!(
-                        "construction `{}`: operation {index} mixes a circular cut with another cut on one body; a circular cut must be the only cut",
-                        record.name
-                    )));
-                }
                 let center = [eval(&center[0], "cut center u")?, eval(&center[1], "cut center v")?];
                 let radius = eval(radius, "cut radius")?;
-                body.cut = Some(BoxCut::Circle { axis: axis.clone(), center, radius, segments: *segments });
+                let cut = BoxCut::Circle { axis: axis.clone(), center, radius, segments: *segments };
+                if body.cut.is_none() {
+                    body.cut = Some(cut);
+                }
+                else {
+                    body.extra_cuts.push(cut);
+                }
             }
             ConstructionOperation::Chamfer { width, segments } => {
                 let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
@@ -255,8 +247,9 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
         return Ok(meshes.pop().expect("one mesh"));
     }
 
-    // Disjoint additive solids may stay as separate shells of one result. Any
-    // overlap or touching pair needs a real boolean union and is refused.
+    // Disjoint additive solids stay as separate shells. Overlapping plain
+    // boxes use the exact axis grid, and any other overlapping bodies go
+    // through the general BSP solid union.
     let bounds: Vec<([f32; 3], [f32; 3])> = meshes.iter().map(|mesh| mesh_bounds(mesh)).collect();
     for i in 0..bounds.len() {
         for j in i + 1..bounds.len() {
@@ -267,10 +260,11 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 if let Some(boxes) = plain_boxes.as_ref() {
                     return union_axis_aligned_boxes(&record.name, boxes);
                 }
-                return Err(Error::invalid_input(format!(
-                    "construction `{}`: additive bodies {i} and {j} overlap or touch, and they are not plain axis-aligned boxes; a general boolean union is not evaluated yet",
-                    record.name
-                )));
+                let mut merged = meshes[0].clone();
+                for mesh in &meshes[1..] {
+                    merged = crate::csg::union(&record.name, &merged, mesh)?;
+                }
+                return Ok(merged);
             }
         }
     }
@@ -521,9 +515,109 @@ fn rect_cut_bounds(
     ))
 }
 
-/// Evaluates a box with two or more stacked rectangular cuts through the shared
-/// grid solid. Cuts may use different axes, overlap each other, or be partial
-/// pockets; the resulting boundary is checked for manifoldness.
+fn cutter_mesh(
+    label: &str,
+    shape_size: [f32; 3],
+    shape_center: [f32; 3],
+    cut: &BoxCut,
+    origin: [f32; 3],
+) -> Result<Mesh, Error> {
+    match cut {
+        BoxCut::Rect { .. } | BoxCut::RectPocket { .. } => {
+            let (min, max) = rect_cut_bounds(label, shape_size, shape_center, cut, origin)?;
+            grid_solid_mesh(label, &[(min, max)], &[], "a cutter box is not a closed solid")
+        }
+        BoxCut::Circle { axis, center, radius, segments } => cut_cylinder_mesh(
+            label, shape_size, shape_center, origin, axis, *center, *radius, *segments, None,
+        ),
+        BoxCut::CirclePocket { axis, center, radius, segments, side, depth } => cut_cylinder_mesh(
+            label, shape_size, shape_center, origin, axis, *center, *radius, *segments, Some((side.as_str(), *depth)),
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cut_cylinder_mesh(
+    label: &str,
+    shape_size: [f32; 3],
+    shape_center: [f32; 3],
+    origin: [f32; 3],
+    axis: &str,
+    center: [f32; 2],
+    radius: f32,
+    segments: u32,
+    pocket: Option<(&str, f32)>,
+) -> Result<Mesh, Error> {
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err(Error::invalid_input(format!("construction `{label}`: cut radius must be positive, got {radius}")));
+    }
+    if segments < 8 {
+        return Err(Error::invalid_input(format!("construction `{label}`: circular cut needs at least eight segments, got {segments}")));
+    }
+    let map = AxisMap::for_axis(axis, shape_size, shape_center, label, origin)?;
+    let u0 = map.cu - map.su / 2.0;
+    let u1 = map.cu + map.su / 2.0;
+    let v0 = map.cv - map.sv / 2.0;
+    let v1 = map.cv + map.sv / 2.0;
+    if center[0] - radius <= u0 || center[0] + radius >= u1 || center[1] - radius <= v0 || center[1] + radius >= v1 {
+        return Err(Error::invalid_input(format!(
+            "construction `{label}`: cut centre {center:?} radius {radius} must lie strictly inside the box face {u0}..{u1} x {v0}..{v1}"
+        )));
+    }
+    let w0 = map.cw - map.sw / 2.0;
+    let w1 = map.cw + map.sw / 2.0;
+    let (w_low, w_high) = match pocket {
+        None => (w0, w1),
+        Some((side, depth)) => {
+            if !depth.is_finite() || depth <= 0.0 {
+                return Err(Error::invalid_input(format!(
+                    "construction `{label}`: pocket depth must be positive, got {depth}"
+                )));
+            }
+            if depth >= map.sw {
+                return Err(Error::invalid_input(format!(
+                    "construction `{label}`: pocket depth {depth} must be less than box thickness {}; use a through cut for an opening",
+                    map.sw
+                )));
+            }
+            match side {
+                "min" => (w0, w0 + depth),
+                "max" => (w1 - depth, w1),
+                other => {
+                    return Err(Error::invalid_input(format!(
+                        "construction `{label}`: pocket side `{other}` must be min or max"
+                    )));
+                }
+            }
+        }
+    };
+    let n = segments as usize;
+    let mut builder = Builder::new();
+    let mut front = Vec::with_capacity(n);
+    let mut back = Vec::with_capacity(n);
+    for index in 0..n {
+        let angle = std::f32::consts::TAU * index as f32 / segments as f32;
+        let (sin, cos) = angle.sin_cos();
+        front.push(builder.vertex(map.world(center[0] + radius * cos, center[1] + radius * sin, w_low)));
+        back.push(builder.vertex(map.world(center[0] + radius * cos, center[1] + radius * sin, w_high)));
+    }
+    for index in 0..n {
+        let next = (index + 1) % n;
+        builder.quad([front[index], front[next], back[next], back[index]]);
+    }
+    let front_center = builder.vertex(map.world(center[0], center[1], w_low));
+    let back_center = builder.vertex(map.world(center[0], center[1], w_high));
+    for index in 0..n {
+        let next = (index + 1) % n;
+        builder.tri([front_center, front[next], front[index]]);
+        builder.tri([back_center, back[index], back[next]]);
+    }
+    builder.finish(label)
+}
+
+/// Evaluates a box with two or more stacked cuts. Rectangular-only stacks use
+/// the exact shared grid solid; stacks including a circular cutter use BSP
+/// subtraction of the generated cutter solids from the plain box.
 fn multi_cut_box_mesh(
     label: &str,
     size: [f32; 3],
@@ -532,20 +626,29 @@ fn multi_cut_box_mesh(
     extra_cuts: &[BoxCut],
     origin: [f32; 3],
 ) -> Result<Mesh, Error> {
-    let mut holes = Vec::with_capacity(extra_cuts.len() + usize::from(first.is_some()));
-    if let Some(cut) = first {
-        holes.push(rect_cut_bounds(label, size, center, cut, origin)?);
+    let all_rectangular = first.is_none_or(BoxCut::is_rectangular) && extra_cuts.iter().all(BoxCut::is_rectangular);
+    if all_rectangular {
+        let mut holes = Vec::with_capacity(extra_cuts.len() + usize::from(first.is_some()));
+        if let Some(cut) = first {
+            holes.push(rect_cut_bounds(label, size, center, cut, origin)?);
+        }
+        for cut in extra_cuts {
+            holes.push(rect_cut_bounds(label, size, center, cut, origin)?);
+        }
+        let mut min = [0.0; 3];
+        let mut max = [0.0; 3];
+        for axis in 0..3 {
+            min[axis] = center[axis] + origin[axis] - size[axis] * 0.5;
+            max[axis] = center[axis] + origin[axis] + size[axis] * 0.5;
+        }
+        return grid_solid_mesh(label, &[(min, max)], &holes, "stacked cuts leave a non-manifold boundary");
     }
-    for cut in extra_cuts {
-        holes.push(rect_cut_bounds(label, size, center, cut, origin)?);
+    let mut result = box_mesh(label, size, center, None, origin)?;
+    for cut in first.into_iter().chain(extra_cuts.iter()) {
+        let cutter = cutter_mesh(label, size, center, cut, origin)?;
+        result = crate::csg::subtract(label, &result, &cutter)?;
     }
-    let mut min = [0.0; 3];
-    let mut max = [0.0; 3];
-    for axis in 0..3 {
-        min[axis] = center[axis] + origin[axis] - size[axis] * 0.5;
-        max[axis] = center[axis] + origin[axis] + size[axis] * 0.5;
-    }
-    grid_solid_mesh(label, &[(min, max)], &holes, "stacked cuts leave a non-manifold boundary")
+    Ok(result)
 }
 
 enum BoxCut {
@@ -1158,8 +1261,8 @@ fn cylinder_mesh(
     for i in 0..n {
         let angle = std::f32::consts::TAU * i as f32 / segments as f32;
         let (sin, cos) = angle.sin_cos();
-        outer_front.push(builder.vertex(map.world(radius * cos, radius * sin, wf)));
-        outer_back.push(builder.vertex(map.world(radius * cos, radius * sin, wb)));
+        outer_front.push(builder.vertex(map.world(map.cu + radius * cos, map.cv + radius * sin, wf)));
+        outer_back.push(builder.vertex(map.world(map.cu + radius * cos, map.cv + radius * sin, wb)));
     }
     for i in 0..n {
         let next = (i + 1) % n;
@@ -1171,8 +1274,8 @@ fn cylinder_mesh(
         for i in 0..n {
             let angle = std::f32::consts::TAU * i as f32 / segments as f32;
             let (sin, cos) = angle.sin_cos();
-            inner_front.push(builder.vertex(map.world(inner * cos, inner * sin, wf)));
-            inner_back.push(builder.vertex(map.world(inner * cos, inner * sin, wb)));
+            inner_front.push(builder.vertex(map.world(map.cu + inner * cos, map.cv + inner * sin, wf)));
+            inner_back.push(builder.vertex(map.world(map.cu + inner * cos, map.cv + inner * sin, wb)));
         }
         for i in 0..n {
             let next = (i + 1) % n;
@@ -1518,8 +1621,50 @@ fn stacked_rectangular_cuts_remove_through_holes_pockets_and_cross_axis_slots() 
             radius: Expr::constant(5.0),
             segments: 32,
         };
-        let error = evaluate(&record).expect_err("circular and rectangular cuts cannot be mixed yet");
-        assert!(error.message.contains("mixes a circular cut"), "{}", error.message);
+        let mixed = evaluate(&record).expect("circular and rectangular cuts cooperate through solid subtraction");
+        assert!(mixed.signed_volume() > 71_000.0, "volume {}", mixed.signed_volume());
+        assert!(mixed.signed_volume() < 72_000.0, "volume {}", mixed.signed_volume());
+    }
+
+    #[test]
+    fn multiple_circular_holes_and_a_rectangular_slot_remove_exact_volume() {
+        let mut record = ConstructionDefinition {
+            name: "round-mixed-plate".to_owned(),
+            parameters: vec![],
+            operations: vec![
+                ConstructionOperation::Box {
+                    size: [Expr::constant(100.0), Expr::constant(80.0), Expr::constant(10.0)],
+                    center: [Expr::constant(0.0), Expr::constant(0.0), Expr::constant(0.0)],
+                },
+                ConstructionOperation::CutCylinderThrough {
+                    axis: "z".to_owned(),
+                    center: [Expr::constant(-20.0), Expr::constant(0.0)],
+                    radius: Expr::constant(10.0),
+                    segments: 64,
+                },
+                ConstructionOperation::CutCylinderThrough {
+                    axis: "z".to_owned(),
+                    center: [Expr::constant(20.0), Expr::constant(0.0)],
+                    radius: Expr::constant(10.0),
+                    segments: 64,
+                },
+            ],
+            version: 1,
+            local_origin: Default::default(),
+            selection_sets: Default::default(),
+        };
+        let disk_area = 0.5 * 64.0 * 10.0 * 10.0 * (std::f32::consts::TAU / 64.0).sin();
+        let two_holes = evaluate(&record).expect("two circular holes through one box");
+        let expected = 80_000.0 - 2.0 * disk_area * 10.0;
+        assert!((two_holes.signed_volume() - expected).abs() < 0.5, "volume {} expected {expected}", two_holes.signed_volume());
+
+        record.operations.push(ConstructionOperation::CutBoxThrough {
+            axis: "z".to_owned(),
+            min: [Expr::constant(-5.0), Expr::constant(-25.0)],
+            max: [Expr::constant(5.0), Expr::constant(-15.0)],
+        });
+        let mixed = evaluate(&record).expect("two circular holes plus a rectangular slot");
+        assert!((mixed.signed_volume() - (expected - 1_000.0)).abs() < 0.5, "volume {}", mixed.signed_volume());
     }
 
     #[test]
@@ -1575,15 +1720,17 @@ fn stacked_rectangular_cuts_remove_through_holes_pockets_and_cross_axis_slots() 
         assert!((nested.signed_volume() - 2_000.0).abs() < 0.01, "volume {}", nested.signed_volume());
 
         record.operations[2] = ConstructionOperation::Cylinder {
-            radius: Expr::constant(5.0),
+            radius: Expr::constant(3.0),
             inner_radius: None,
-            height: Expr::constant(10.0),
+            height: Expr::constant(20.0),
             center: [Expr::constant(-15.0), Expr::constant(0.0), Expr::constant(0.0)],
             axis: "z".to_owned(),
             segments: 32,
         };
-        let error = evaluate(&record).expect_err("cylinder overlap needs general boolean");
-        assert!(error.message.contains("general boolean union is not evaluated yet"), "{}", error.message);
+        let cylinder_union = evaluate(&record).expect("protruding cylinder and disjoint box union");
+        let disk_area = 0.5 * 32.0 * 9.0 * (std::f32::consts::TAU / 32.0).sin();
+        let expected_union = 2_000.0 + 2.0 * 5.0 * disk_area;
+        assert!((cylinder_union.signed_volume() - expected_union).abs() < 2.0, "volume {} expected {expected_union}", cylinder_union.signed_volume());
 
         record.operations = vec![ConstructionOperation::CutBoxThrough {
             axis: "z".to_owned(),

@@ -364,9 +364,9 @@ pub enum ConstructionOperation {
         #[serde(default = "default_segments")]
         segments: u32,
     },
-    /// A rectangular through-cut in the preceding box along one axis. Several
-    /// rectangular through-cuts and pockets may be stacked on one box; a
-    /// circular cut must remain the only cut on its body.
+    /// A rectangular through-cut in the preceding box along one axis. Through-cuts
+    /// and pockets may be stacked on one body; rectangular stacks use the exact
+    /// axis grid and circular or mixed stacks use BSP solid subtraction.
     CutBoxThrough {
         /// Axis the cutter passes through: `x`, `y` or `z`.
         axis: String,
