@@ -1682,6 +1682,11 @@ export type ConstructionOperation =
           readonly segments?: number;
       }
     | {
+          readonly kind: 'intersectBox';
+          readonly size: readonly [LinearExpression, LinearExpression, LinearExpression];
+          readonly center?: readonly [LinearExpression, LinearExpression, LinearExpression];
+      }
+    | {
           readonly kind: 'chamfer';
           readonly width: LinearExpression;
           readonly segments?: 1;

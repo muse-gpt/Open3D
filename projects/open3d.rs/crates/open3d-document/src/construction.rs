@@ -417,6 +417,16 @@ pub enum ConstructionOperation {
         #[serde(default = "default_segments_circle")]
         segments: u32,
     },
+    /// Trims the preceding additive body to the intersection with an
+    /// axis-aligned box using BSP solid intersection. It applies before any
+    /// following chamfer; several trim boxes intersect in sequence.
+    IntersectBox {
+        /// Trim box extents in millimetres.
+        size: [LinearExpression; 3],
+        /// Trim box centre in local millimetres.
+        #[serde(default)]
+        center: [LinearExpression; 3],
+    },
     /// A single-segment chamfer applied to the preceding box after its single
     /// cut. Without `edges` every edge is chamfered; `edges` selects a closed
     /// boundary loop on the evaluated mesh. Multi-cut stacks still refuse a
@@ -495,6 +505,10 @@ impl ConstructionOperation {
                 expressions.push(depth);
             }
             Self::Chamfer { width, .. } => expressions.push(width),
+            Self::IntersectBox { size, center } => {
+                expressions.extend(size.iter());
+                expressions.extend(center.iter());
+            }
             Self::CutCylinderThrough { center, radius, .. } => {
                 expressions.extend(center.iter());
                 expressions.push(radius);

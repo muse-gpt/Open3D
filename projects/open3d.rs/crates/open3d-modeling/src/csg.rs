@@ -305,12 +305,13 @@ fn operate(label: &str, a: &Mesh, b: &Mesh, operation: u8) -> Result<Mesh, Error
         }
         // Intersection
         1 => {
+            left.invert();
+            right.clip_to(&left);
+            right.invert();
             left.clip_to(&right);
             right.clip_to(&left);
-            left.invert();
-            left.clip_to(&right);
-            left.invert();
             left.build(right.all_polygons());
+            left.invert();
         }
         // Difference
         _ => {
@@ -330,6 +331,11 @@ fn operate(label: &str, a: &Mesh, b: &Mesh, operation: u8) -> Result<Mesh, Error
 /// Returns the boolean union of two closed solid meshes.
 pub(crate) fn union(label: &str, a: &Mesh, b: &Mesh) -> Result<Mesh, Error> {
     operate(label, a, b, 0)
+}
+
+/// Returns the boolean intersection of two closed solid meshes.
+pub(crate) fn intersect(label: &str, a: &Mesh, b: &Mesh) -> Result<Mesh, Error> {
+    operate(label, a, b, 1)
 }
 
 /// Returns the boolean difference `a - b` of two closed solid meshes.
@@ -364,5 +370,7 @@ mod tests {
         assert!((combined.signed_volume() - 15.0).abs() < 0.1, "union volume {}", combined.signed_volume());
         let cut = subtract("test", &a, &b).expect("cube subtract");
         assert!((cut.signed_volume() - 7.0).abs() < 0.1, "subtract volume {}", cut.signed_volume());
+        let overlap = intersect("test", &a, &b).expect("cube intersection");
+        assert!((overlap.signed_volume() - 1.0).abs() < 0.1, "intersection volume {}", overlap.signed_volume());
     }
 }

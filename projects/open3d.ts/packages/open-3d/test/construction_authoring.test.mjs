@@ -492,3 +492,41 @@ test('sweep and loft operations persist as closed construction bodies', () => {
     assert.ok(saved.includes('"loft"'));
     assert.doesNotThrow(() => Project.open(saved));
 });
+
+test('intersectBox trims the preceding body and persists through save/reopen', () => {
+    const project = Project.create();
+    const definition = (width) => defineConstruction({
+        name: 'trimmed-bar',
+        parameters: [{ name: 'width', value: width, min: 10, max: 100, unit: 'mm' }],
+        operations: [
+            { kind: 'box', size: [parameter('width'), constant(80), constant(2)] },
+            { kind: 'intersectBox', size: [constant(40), constant(40), constant(100)], center: [constant(5), constant(0), constant(0)] },
+        ],
+    });
+    const built = project.edit([definition(100)]);
+    const result = built.results[0];
+    assert.equal(result.kind, 'construction-define');
+    assert.deepEqual(result.preview.bounds.min, [-15, -20, -1]);
+    assert.deepEqual(result.preview.bounds.max, [25, 20, 1]);
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.ok(saved.includes('"intersectBox"'));
+    const reopened = Project.open(saved);
+    const trimmed = reopened.edit([
+        { kind: 'construction-set-parameter', definition: result.definition, name: 'width', value: 40 },
+    ]);
+    assert.equal(trimmed.results[0].preview.bounds.min[0], -15);
+    assert.equal(trimmed.results[0].preview.bounds.max[0], 20);
+    assert.throws(
+        () => reopened.edit([
+            defineConstruction({
+                name: 'bad-trim',
+                parameters: [],
+                operations: [
+                    { kind: 'box', size: [constant(10), constant(10), constant(10)] },
+                    { kind: 'intersectBox', size: [constant(0), constant(10), constant(10)] },
+                ],
+            }),
+        ]),
+        /must be positive/,
+    );
+});

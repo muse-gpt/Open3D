@@ -56,14 +56,14 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                         record.name
                     )));
                 }
-                bodies.push(BodyBuild { shape: BodyShape::Box { size, center }, cut: None, extra_cuts: Vec::new(), chamfer: None });
+                bodies.push(BodyBuild { shape: BodyShape::Box { size, center }, cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), chamfer: None });
             }
             ConstructionOperation::Cylinder { radius, inner_radius, height, center, axis, segments } => {
                 let radius = eval(radius, "cylinder radius")?;
                 let inner = inner_radius.as_ref().map(|value| eval(value, "cylinder inner radius")).transpose()?;
                 let height = eval(height, "cylinder height")?;
                 let center = [eval(&center[0], "cylinder center x")?, eval(&center[1], "cylinder center y")?, eval(&center[2], "cylinder center z")?];
-                bodies.push(BodyBuild { shape: BodyShape::Cylinder { radius, inner, height, center, axis: axis.clone(), segments: *segments }, cut: None, extra_cuts: Vec::new(), chamfer: None });
+                bodies.push(BodyBuild { shape: BodyShape::Cylinder { radius, inner, height, center, axis: axis.clone(), segments: *segments }, cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), chamfer: None });
             }
             ConstructionOperation::CutBoxThrough { axis, min, max } => {
                 let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
@@ -127,6 +127,29 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                     body.extra_cuts.push(cut);
                 }
             }
+            ConstructionOperation::IntersectBox { size, center } => {
+                let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
+                    "construction `{}`: operation {index} (intersect-box) must follow an additive body",
+                    record.name
+                )))?;
+                let mut half = [0.0; 3];
+                for axis in 0..3 {
+                    half[axis] = eval(&size[axis], "intersect box size")? * 0.5;
+                    if half[axis] <= 0.0 {
+                        return Err(Error::invalid_input(format!(
+                            "construction `{}`: intersect box size on axis {axis} must be positive",
+                            record.name
+                        )));
+                    }
+                }
+                let mut mid = [0.0; 3];
+                for axis in 0..3 {
+                    mid[axis] = eval(&center[axis], "intersect box center")? + origin[axis];
+                }
+                let min = [mid[0] - half[0], mid[1] - half[1], mid[2] - half[2]];
+                let max = [mid[0] + half[0], mid[1] + half[1], mid[2] + half[2]];
+                body.intersections.push((min, max));
+            }
             ConstructionOperation::Chamfer { width, segments, edges } => {
                 let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
                     "construction `{}`: operation {index} (chamfer) must follow an additive body",
@@ -160,7 +183,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 let mesh = Mesh::sweep(&points, profile, up, &[], &[], true).map_err(|error| {
                     Error::invalid_input(format!("construction `{}`: operation {index} (sweep): {}", record.name, error.message))
                 })?;
-                bodies.push(BodyBuild { shape: BodyShape::Mesh(mesh), cut: None, extra_cuts: Vec::new(), chamfer: None });
+                bodies.push(BodyBuild { shape: BodyShape::Mesh(mesh), cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), chamfer: None });
             }
             ConstructionOperation::Loft { sections } => {
                 let mut rings = Vec::with_capacity(sections.len());
@@ -178,7 +201,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 let mesh = Mesh::loft(&rings, true, true).map_err(|error| {
                     Error::invalid_input(format!("construction `{}`: operation {index} (loft): {}", record.name, error.message))
                 })?;
-                bodies.push(BodyBuild { shape: BodyShape::Mesh(mesh), cut: None, extra_cuts: Vec::new(), chamfer: None });
+                bodies.push(BodyBuild { shape: BodyShape::Mesh(mesh), cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), chamfer: None });
             }
         }
     }
@@ -189,7 +212,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
     let plain_boxes: Option<Vec<([f32; 3], [f32; 3])>> = bodies
         .iter()
         .map(|body| match &body.shape {
-            BodyShape::Box { size, center } if body.cut.is_none() && body.extra_cuts.is_empty() && body.chamfer.is_none() => {
+            BodyShape::Box { size, center } if body.cut.is_none() && body.extra_cuts.is_empty() && body.intersections.is_empty() && body.chamfer.is_none() => {
                 let mut min = [0.0; 3];
                 let mut max = [0.0; 3];
                 for axis in 0..3 {
@@ -238,6 +261,11 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 mesh
             }
         };
+        let mut generated = generated;
+        for (min, max) in &body.intersections {
+            let trim = grid_solid_mesh(&record.name, &[(*min, *max)], &[], "intersect box")?;
+            generated = crate::csg::intersect(&record.name, &generated, &trim)?;
+        }
         let mesh = match body.chamfer {
             Some((width, segments, edges)) => chamfer_edges(&record.name, &generated, width, segments, edges.as_deref())?,
             None => generated,
@@ -282,6 +310,7 @@ struct BodyBuild {
     shape: BodyShape,
     cut: Option<BoxCut>,
     extra_cuts: Vec<BoxCut>,
+    intersections: Vec<([f32; 3], [f32; 3])>,
     chamfer: Option<(f32, u32, Option<Vec<[u32; 2]>>)>,
 }
 
@@ -1959,5 +1988,69 @@ fn circular_blind_pockets_remove_a_polygonal_disk_depth_and_refuse_invalid_geome
         shifted.local_origin = [Expr::constant(100.0), Expr::constant(0.0), Expr::constant(0.0)];
         let bounds = mesh_bounds(&evaluate(&shifted).expect("shifted sweep"));
         assert!((bounds.0[0] - 90.0).abs() < 1e-3 && (bounds.1[0] - 110.0).abs() < 1e-3, "shifted sweep bounds {bounds:?}");
+    }
+
+    #[test]
+    fn intersect_box_trims_boxes_cylinders_and_chains_successive_trims() {
+        let axis_size = |x: f32, y: f32, z: f32| [Expr::constant(x), Expr::constant(y), Expr::constant(z)];
+        let record = |operations| ConstructionDefinition {
+            name: "trimmed".to_owned(),
+            parameters: vec![],
+            operations,
+            version: 1,
+            local_origin: Default::default(),
+            selection_sets: Default::default(),
+        };
+        let trimmed = record(vec![
+            ConstructionOperation::Box {
+                size: axis_size(100.0, 80.0, 2.0),
+                center: axis_size(0.0, 0.0, 0.0),
+            },
+            ConstructionOperation::IntersectBox {
+                size: axis_size(60.0, 40.0, 100.0),
+                center: axis_size(0.0, 0.0, 0.0),
+            },
+            ConstructionOperation::IntersectBox {
+                size: axis_size(20.0, 100.0, 100.0),
+                center: axis_size(5.0, 0.0, 0.0),
+            },
+        ]);
+        let mesh = evaluate(&trimmed).expect("chained box intersection");
+        assert!((mesh.signed_volume() - 1600.0).abs() < 0.5, "trimmed volume {}", mesh.signed_volume());
+        let bounds = mesh_bounds(&mesh);
+        assert!((bounds.0[0] + 5.0).abs() < 1e-3 && (bounds.1[0] - 15.0).abs() < 1e-3, "trimmed x bounds {bounds:?}");
+        assert!((bounds.0[1] + 20.0).abs() < 1e-3 && (bounds.1[1] - 20.0).abs() < 1e-3, "trimmed y bounds {bounds:?}");
+
+        let cylinder = record(vec![
+            ConstructionOperation::Cylinder {
+                radius: Expr::constant(30.0),
+                inner_radius: None,
+                height: Expr::constant(100.0),
+                center: axis_size(0.0, 0.0, 0.0),
+                axis: "z".to_owned(),
+                segments: 64,
+            },
+            ConstructionOperation::IntersectBox {
+                size: axis_size(30.0, 60.0, 100.0),
+                center: axis_size(-15.0, 0.0, 0.0),
+            },
+        ]);
+        let half = evaluate(&cylinder).expect("half cylinder");
+        let full = cylinder_mesh("full", 30.0, None, 100.0, [0.0, 0.0, 0.0], "z", 64, [0.0; 3]).expect("full cylinder");
+        let expected = full.signed_volume() * 0.5;
+        assert!((half.signed_volume() - expected).abs() < expected * 0.02, "half volume {} expected {expected}", half.signed_volume());
+        let bounds = mesh_bounds(&half);
+        assert!((bounds.0[0] + 30.0).abs() < 0.05 && bounds.1[0].abs() < 0.05, "half bounds {bounds:?}");
+
+        let missing = evaluate(&record(vec![ConstructionOperation::IntersectBox {
+            size: axis_size(10.0, 10.0, 10.0),
+            center: axis_size(0.0, 0.0, 0.0),
+        }]));
+        assert!(missing.expect_err("no body").message.contains("must follow an additive body"));
+        let zero = evaluate(&record(vec![
+            ConstructionOperation::Box { size: axis_size(10.0, 10.0, 10.0), center: axis_size(0.0, 0.0, 0.0) },
+            ConstructionOperation::IntersectBox { size: axis_size(0.0, 10.0, 10.0), center: axis_size(0.0, 0.0, 0.0) },
+        ]));
+        assert!(zero.expect_err("zero size").message.contains("must be positive"));
     }
 }
