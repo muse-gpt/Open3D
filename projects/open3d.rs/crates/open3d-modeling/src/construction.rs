@@ -1,10 +1,10 @@
 //! Evaluation of persistent author-side construction records.
 //!
 //! Contract covers parametric boxes, solid/annular cylinders, one axis-aligned
-//! through-cut (rectangular or circular) per box, a plain-box chamfer applied
-//! after cuts, and multiple disjoint additive bodies. Overlapping or touching
-//! bodies need a real boolean union and unsupported sweep/loft cases are
-//! refused explicitly instead of being approximated by overlapping shells.
+//! through-cut (rectangular or circular) per box, a chamfer applied after cuts,
+//! swept/lofted additive bodies and multiple disjoint additive bodies.
+//! Overlapping or touching bodies need a real boolean union and remain refused
+//! explicitly instead of being approximated by overlapping shells.
 
 use std::collections::BTreeMap;
 
@@ -137,12 +137,45 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 }
                 body.chamfer = Some((eval(width, "chamfer width")?, *segments));
             }
-            other => {
-                return Err(Error::invalid_input(format!(
-                    "construction `{}`: operation {index} ({}) is not evaluated yet",
-                    record.name,
-                    operation_kind(other)
-                )));
+            ConstructionOperation::Sweep { path, profile } => {
+                let mut points = Vec::with_capacity(path.len());
+                for point in path {
+                    points.push([
+                        eval(&point[0], "sweep path x")? + origin[0],
+                        eval(&point[1], "sweep path y")? + origin[1],
+                        eval(&point[2], "sweep path z")? + origin[2],
+                    ]);
+                }
+                let tangent = points
+                    .get(1)
+                    .zip(points.first())
+                    .map(|(next, first)| [next[0] - first[0], next[1] - first[1], next[2] - first[2]]);
+                let up = match tangent {
+                    Some(tangent) if tangent[2].abs() >= 0.9 => [1.0, 0.0, 0.0],
+                    _ => [0.0, 0.0, 1.0],
+                };
+                let mesh = Mesh::sweep(&points, profile, up, &[], &[], true).map_err(|error| {
+                    Error::invalid_input(format!("construction `{}`: operation {index} (sweep): {}", record.name, error.message))
+                })?;
+                bodies.push(BodyBuild { shape: BodyShape::Mesh(mesh), cut: None, chamfer: None });
+            }
+            ConstructionOperation::Loft { sections } => {
+                let mut rings = Vec::with_capacity(sections.len());
+                for section in sections {
+                    let mut ring = Vec::with_capacity(section.len());
+                    for point in section {
+                        ring.push([
+                            eval(&point[0], "loft section x")? + origin[0],
+                            eval(&point[1], "loft section y")? + origin[1],
+                            eval(&point[2], "loft section z")? + origin[2],
+                        ]);
+                    }
+                    rings.push(ring);
+                }
+                let mesh = Mesh::loft(&rings, true, true).map_err(|error| {
+                    Error::invalid_input(format!("construction `{}`: operation {index} (loft): {}", record.name, error.message))
+                })?;
+                bodies.push(BodyBuild { shape: BodyShape::Mesh(mesh), cut: None, chamfer: None });
             }
         }
     }
@@ -162,6 +195,15 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                     )));
                 }
                 cylinder_mesh(&record.name, radius, inner, height, center, &axis, segments, origin)?
+            }
+            BodyShape::Mesh(mesh) => {
+                if body.cut.is_some() || body.chamfer.is_some() {
+                    return Err(Error::invalid_input(format!(
+                        "construction `{}`: cuts and chamfers on a swept or lofted body are not evaluated yet",
+                        record.name
+                    )));
+                }
+                mesh
             }
         };
         let mesh = match body.chamfer {
@@ -196,6 +238,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
 enum BodyShape {
     Box { size: [f32; 3], center: [f32; 3] },
     Cylinder { radius: f32, inner: Option<f32>, height: f32, center: [f32; 3], axis: String, segments: u32 },
+    Mesh(Mesh),
 }
 
 struct BodyBuild {
@@ -228,20 +271,6 @@ fn combine_meshes(label: &str, meshes: &[Mesh]) -> Result<Mesh, Error> {
     }
     Mesh::from_indexed(&positions, &faces)
         .map_err(|error| Error::invalid_input(format!("{label}: {}", error.message)))
-}
-
-fn operation_kind(operation: &ConstructionOperation) -> &'static str {
-    match operation {
-        ConstructionOperation::Box { .. } => "box",
-        ConstructionOperation::Cylinder { .. } => "cylinder",
-        ConstructionOperation::CutBoxThrough { .. } => "cut-box-through",
-        ConstructionOperation::CutBoxBlind { .. } => "cut-box-blind",
-        ConstructionOperation::CutCylinderBlind { .. } => "cut-cylinder-blind",
-        ConstructionOperation::CutCylinderThrough { .. } => "cut-cylinder-through",
-        ConstructionOperation::Chamfer { .. } => "chamfer",
-        ConstructionOperation::Sweep { .. } => "sweep",
-        ConstructionOperation::Loft { .. } => "loft",
-    }
 }
 
 enum BoxCut {
@@ -1271,7 +1300,7 @@ fn circular_blind_pockets_remove_a_polygonal_disk_depth_and_refuse_invalid_geome
     }
 
     #[test]
-    fn unsupported_operations_are_refused_explicitly() {
+    fn invalid_sweep_and_out_of_bounds_cut_are_refused_explicitly() {
         let mut record = panel(100.0);
         record.operations = vec![ConstructionOperation::Sweep {
             path: vec![[Expr::constant(0.0), Expr::constant(0.0), Expr::constant(0.0)]],
@@ -1286,5 +1315,47 @@ fn circular_blind_pockets_remove_a_polygonal_disk_depth_and_refuse_invalid_geome
             max: [Expr::constant(10.0), Expr::constant(5.0)],
         };
         assert!(evaluate(&outside).is_err(), "cut crossing the border must be refused");
+    }
+
+    #[test]
+    fn sweep_and_loft_operations_evaluate_to_closed_bodies() {
+        let point = |x: f32, y: f32, z: f32| [Expr::constant(x), Expr::constant(y), Expr::constant(z)];
+        let swept = ConstructionDefinition {
+            name: "swept-bar".to_owned(),
+            parameters: vec![],
+            operations: vec![ConstructionOperation::Sweep {
+                path: vec![point(0.0, 0.0, 0.0), point(0.0, 60.0, 0.0)],
+                profile: vec![[-10.0, 10.0], [10.0, 10.0], [10.0, -10.0], [-10.0, -10.0]],
+            }],
+            version: 1,
+            local_origin: Default::default(),
+            selection_sets: Default::default(),
+        };
+        let mesh = evaluate(&swept).expect("swept bar");
+        assert_eq!(mesh.faces().count(), 6);
+        assert!((mesh.signed_volume() - 24_000.0).abs() < 1.0, "sweep volume {}", mesh.signed_volume());
+        let bounds = mesh_bounds(&mesh);
+        assert!((bounds.0[1] - 0.0).abs() < 1e-3 && (bounds.1[1] - 60.0).abs() < 1e-3, "sweep y bounds {bounds:?}");
+
+        let ring = |y: f32, half: f32| vec![point(-half, y, half), point(half, y, half), point(half, y, -half), point(-half, y, -half)];
+        let lofted = ConstructionDefinition {
+            name: "lofted-frustum".to_owned(),
+            parameters: vec![],
+            operations: vec![ConstructionOperation::Loft { sections: vec![ring(0.0, 10.0), ring(40.0, 20.0)] }],
+            version: 1,
+            local_origin: Default::default(),
+            selection_sets: Default::default(),
+        };
+        let mesh = evaluate(&lofted).expect("lofted frustum");
+        assert_eq!(mesh.faces().count(), 6);
+        let expected = 40.0 / 3.0 * (20.0 * 20.0 + 40.0 * 40.0 + 20.0 * 40.0);
+        assert!((mesh.signed_volume() - expected).abs() < 5.0, "loft volume {} expected {expected}", mesh.signed_volume());
+        let bounds = mesh_bounds(&mesh);
+        assert!((bounds.0[0] + 20.0).abs() < 1e-3 && (bounds.1[0] - 20.0).abs() < 1e-3, "loft x bounds {bounds:?}");
+
+        let mut shifted = swept.clone();
+        shifted.local_origin = [Expr::constant(100.0), Expr::constant(0.0), Expr::constant(0.0)];
+        let bounds = mesh_bounds(&evaluate(&shifted).expect("shifted sweep"));
+        assert!((bounds.0[0] - 90.0).abs() < 1e-3 && (bounds.1[0] - 110.0).abs() < 1e-3, "shifted sweep bounds {bounds:?}");
     }
 }

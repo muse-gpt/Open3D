@@ -423,15 +423,14 @@ pub enum ConstructionOperation {
         #[serde(default = "default_segments_chamfer")]
         segments: u32,
     },
-    /// Reserved sweep input. The evaluator refuses it explicitly until real
-    /// sweep semantics are implemented; it is never silently dropped.
+    /// Sweeps a closed two-dimensional profile along a three-dimensional path.
     Sweep {
         /// Path points in local millimetres.
         path: Vec<[LinearExpression; 3]>,
         /// Closed outline in profile space.
         profile: Vec<[f32; 2]>,
     },
-    /// Reserved loft input with ordered section rings.
+    /// Lofts through ordered, equally sampled closed section rings.
     Loft {
         /// Ordered section rings.
         sections: Vec<Vec<[LinearExpression; 3]>>,

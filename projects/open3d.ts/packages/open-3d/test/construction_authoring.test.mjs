@@ -400,3 +400,38 @@ test('a circular blind pocket persists through the public command and refuses a 
     assert.throws(() => project.edit([definition(10)]), /less than box thickness/);
     assert.equal(project.revision, revision);
 });
+
+test('sweep and loft operations persist as closed construction bodies', () => {
+    const project = Project.create();
+    const point = (x, y, z) => [constant(x), constant(y), constant(z)];
+    const swept = project.edit([
+        defineConstruction({
+            name: 'swept-bar',
+            parameters: [],
+            operations: [{
+                kind: 'sweep',
+                path: [point(0, 0, 0), point(0, 60, 0)],
+                profile: [[-10, 10], [10, 10], [10, -10], [-10, -10]],
+            }],
+        }),
+    ]);
+    assert.equal(swept.results[0].kind, 'construction-define');
+    assert.equal(swept.results[0].preview.bounds.min[1], 0);
+    assert.equal(swept.results[0].preview.bounds.max[1], 60);
+
+    const ring = (y, half) => [point(-half, y, half), point(half, y, half), point(half, y, -half), point(-half, y, -half)];
+    const lofted = project.edit([
+        defineConstruction({
+            name: 'lofted-frustum',
+            parameters: [],
+            operations: [{ kind: 'loft', sections: [ring(0, 10), ring(40, 20)] }],
+        }),
+    ]);
+    assert.equal(lofted.results[0].kind, 'construction-define');
+    assert.equal(lofted.results[0].preview.bounds.max[0], 20);
+    assert.equal(lofted.results[0].preview.bounds.max[1], 40);
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.ok(saved.includes('"sweep"'));
+    assert.ok(saved.includes('"loft"'));
+    assert.doesNotThrow(() => Project.open(saved));
+});
