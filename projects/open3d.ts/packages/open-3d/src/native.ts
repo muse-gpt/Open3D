@@ -979,6 +979,28 @@ export interface NativeBinding {
         }>;
         readings: Array<{ region: string; order: number; easeMm: number; thicknessMm: number }>;
     };
+    /** Finds every real triangle-surface intersection between two garment or body meshes. */
+    garmentSurfaceIntersections(
+        first: { positions: readonly (readonly number[])[]; triangles: readonly (readonly number[])[] },
+        second: { positions: readonly (readonly number[])[]; triangles: readonly (readonly number[])[] },
+    ): Array<{
+        aTriangle: number;
+        bTriangle: number;
+        segment?: [[number, number, number], [number, number, number]];
+    }>;
+    /** Checks garment vertex containment and real body/garment surface intersections together. */
+    garmentPenetrationReport(
+        body: { positions: readonly (readonly number[])[]; triangles: readonly (readonly number[])[] },
+        garment: { positions: readonly (readonly number[])[]; triangles: readonly (readonly number[])[] },
+    ): {
+        penetrated: boolean;
+        bodyVerticesInside: number[];
+        surfaceIntersections: Array<{
+            aTriangle: number;
+            bTriangle: number;
+            segment?: [[number, number, number], [number, number, number]];
+        }>;
+    };
     /** Evaluates persistent hair roots, resampling, locked lengths and motion proxies. */
     hairEngineEvaluate(request: unknown): {
         strands: Array<{

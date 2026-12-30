@@ -13,6 +13,7 @@ mod csg;
 pub mod doc;
 pub mod face_control;
 pub mod garment;
+pub mod garment_collision;
 pub mod garment_geometry;
 pub mod garment_rules;
 pub mod garment_skin;

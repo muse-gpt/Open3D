@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { evaluateGarmentRules, fitGarment } from '../dist/index.js';
+import { detectGarmentPenetration, evaluateGarmentRules, fitGarment, intersectGarmentSurfaces } from '../dist/index.js';
 
 const axes = { axesX: [1, 0, 0], axesY: [0, 1, 0], axesZ: [0, 0, 1] };
 const family = {
@@ -116,4 +116,57 @@ test('sleeve, collar and waist projections into axilla, neck and hip are each re
         const bad = pattern('p-bad', override);
         assert.throws(() => evaluateGarmentRules(request(body(), bad)), expected);
     }
+});
+function boxMesh(lo = [0, 0, 0], hi = [10, 10, 10]) {
+    const [x0, y0, z0] = lo;
+    const [x1, y1, z1] = hi;
+    const positions = [
+        [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+        [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+    ];
+    const triangles = [
+        [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
+        [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
+        [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
+    ];
+    return { positions, triangles };
+}
+
+test('garment collision reports a real crossing segment while all garment vertices stay outside the body', () => {
+    const body = boxMesh();
+    const garment = { positions: [[-5, 5, 5], [15, 5, 5], [5, 5, 15]], triangles: [[0, 1, 2]] };
+    const intersections = intersectGarmentSurfaces(body, garment);
+    assert.ok(intersections.length > 0);
+    for (const hit of intersections) {
+        assert.equal(hit.aTriangle >= 0 && hit.aTriangle < body.triangles.length, true);
+        assert.equal(hit.bTriangle, 0);
+        assert.ok(hit.segment && hit.segment.length === 2);
+        for (const point of hit.segment) {
+            close(point[1], 5, 'intersection stays on crossing plane');
+            assert.ok(point[0] >= -1e-4 && point[0] <= 10 + 1e-4);
+            assert.ok(point[2] >= -1e-4 && point[2] <= 10 + 1e-4);
+        }
+    }
+    const report = detectGarmentPenetration(body, garment);
+    assert.equal(report.penetrated, true);
+    assert.deepEqual(report.bodyVerticesInside, []);
+    assert.ok(report.surfaceIntersections.length > 0);
+
+    const outside = { positions: [[20, 20, 20], [24, 20, 20], [20, 24, 20]], triangles: [[0, 1, 2]] };
+    const clear = detectGarmentPenetration(body, outside);
+    assert.equal(clear.penetrated, false);
+    assert.deepEqual(clear.bodyVerticesInside, []);
+    assert.deepEqual(clear.surfaceIntersections, []);
+});
+
+test('garment collision detects vertices inside the body and coplanar overlap', () => {
+    const body = boxMesh();
+    const inside = { positions: [[5, 5, 5], [6, 5, 5], [5, 6, 5]], triangles: [[0, 1, 2]] };
+    const report = detectGarmentPenetration(body, inside);
+    assert.equal(report.penetrated, true);
+    assert.ok(report.bodyVerticesInside.length > 0);
+    const coplanar = { positions: [[2, 0, 2], [8, 0, 2], [5, 0, 8]], triangles: [[0, 1, 2]] };
+    const planarHits = intersectGarmentSurfaces(body, coplanar);
+    assert.ok(planarHits.length > 0);
+    assert.equal(planarHits.every((hit) => hit.segment === undefined), true);
 });

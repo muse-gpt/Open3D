@@ -93,6 +93,10 @@ pub mod garment {
     pub use open3d_modeling::garment::*;
 }
 
+pub mod garment_collision {
+    //! Real triangle-surface garment/body and layer collision detection.
+    pub use open3d_modeling::garment_collision::*;
+}
 pub mod garment_geometry {
     //! Derived garment mesh vertices read back from the fitted envelopes.
     pub use open3d_modeling::garment_geometry::*;

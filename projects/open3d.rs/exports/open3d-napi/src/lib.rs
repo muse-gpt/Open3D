@@ -662,6 +662,29 @@ struct GarmentRulesResultDto {
     readings: Vec<GarmentConstraintReadingDto>,
 }
 
+/// Triangle surface mesh for garment/body collision checks.
+#[object(deny_unknown_fields)]
+struct GarmentSurfaceMeshDto {
+    positions: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+}
+
+/// One intersecting triangle pair between two surfaces.
+#[object]
+struct GarmentTriangleIntersectionDto {
+    a_triangle: u32,
+    b_triangle: u32,
+    segment: Option<[[f32; 3]; 2]>,
+}
+
+/// Combined point-containment and surface-crossing penetration report.
+#[object]
+struct GarmentPenetrationReportDto {
+    body_vertices_inside: Vec<u32>,
+    surface_intersections: Vec<GarmentTriangleIntersectionDto>,
+    penetrated: bool,
+}
+
 /// Scalp control mesh for hair root rebinding.
 #[object(deny_unknown_fields)]
 struct HairScalpDto {
@@ -2883,6 +2906,55 @@ fn hairstyle_evaluate(document: String, scalp: HairScalpDto) -> Result<Option<Ha
     };
     let result = hair_engine::evaluate_hairstyle_asset(&scalp, &hairstyle.asset).map_err(native_error)?;
     Ok(Some(hair_engine_result_dto(result)))
+}
+
+fn garment_surface_mesh_from_dto(mesh: GarmentSurfaceMeshDto) -> open3d::garment_collision::GarmentSurfaceMesh {
+    open3d::garment_collision::GarmentSurfaceMesh {
+        positions: mesh.positions,
+        triangles: mesh.triangles,
+    }
+}
+
+fn garment_intersection_dto(
+    intersection: open3d::garment_collision::GarmentTriangleIntersection,
+) -> GarmentTriangleIntersectionDto {
+    GarmentTriangleIntersectionDto {
+        a_triangle: intersection.a_triangle,
+        b_triangle: intersection.b_triangle,
+        segment: intersection.segment,
+    }
+}
+
+/// Finds every real triangle-surface intersection between two garment or body meshes.
+#[function(js_name = "garmentSurfaceIntersections")]
+fn garment_surface_intersections(
+    first: GarmentSurfaceMeshDto,
+    second: GarmentSurfaceMeshDto,
+) -> Result<Vec<GarmentTriangleIntersectionDto>> {
+    let intersections = open3d::garment_collision::intersect_garment_surfaces(
+        &garment_surface_mesh_from_dto(first),
+        &garment_surface_mesh_from_dto(second),
+    )
+    .map_err(native_error)?;
+    Ok(intersections.into_iter().map(garment_intersection_dto).collect())
+}
+
+/// Checks garment vertex containment and real body/garment surface intersections together.
+#[function(js_name = "garmentPenetrationReport")]
+fn garment_penetration_report(
+    body: GarmentSurfaceMeshDto,
+    garment: GarmentSurfaceMeshDto,
+) -> Result<GarmentPenetrationReportDto> {
+    let report = open3d::garment_collision::detect_garment_penetration(
+        &garment_surface_mesh_from_dto(body),
+        &garment_surface_mesh_from_dto(garment),
+    )
+    .map_err(native_error)?;
+    Ok(GarmentPenetrationReportDto {
+        penetrated: report.penetrated(),
+        body_vertices_inside: report.body_vertices_inside,
+        surface_intersections: report.surface_intersections.into_iter().map(garment_intersection_dto).collect(),
+    })
 }
 
 /// Evaluates rigid fasteners, region constraints and joint projection guards over a fit.
@@ -7769,6 +7841,8 @@ register_module![
     garment_fit_mesh,
     garment_skin_mesh,
     garment_evaluate_rules,
+    garment_surface_intersections,
+    garment_penetration_report,
     hair_engine_evaluate,
     hairstyle_parse,
     hairstyle_read,

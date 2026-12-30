@@ -286,6 +286,8 @@ export type {
 } from './garment.js';
 export { skinGarmentMesh } from './garment_skin.js';
 export type { GarmentSkin, GarmentSkinBone, GarmentSkinWeight, SkinnedGarmentMesh } from './garment_skin.js';
+export { detectGarmentPenetration, intersectGarmentSurfaces } from './garment_collision.js';
+export type { GarmentPenetrationReport, GarmentSurfaceMesh, GarmentTriangleIntersection } from './garment_collision.js';
 export type { SyntheticBodyMesh, SyntheticBodyOptions } from './garment-fixtures.js';
 export {
     SYNTHETIC_HUMANOID_FAMILY,
