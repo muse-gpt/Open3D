@@ -2,9 +2,10 @@
 //!
 //! Contract covers parametric boxes, solid/annular cylinders, one axis-aligned
 //! through-cut (rectangular or circular) per box, a chamfer applied after cuts,
-//! swept/lofted additive bodies and multiple disjoint additive bodies.
-//! Overlapping or touching bodies need a real boolean union and remain refused
-//! explicitly instead of being approximated by overlapping shells.
+//! swept/lofted additive bodies and multiple additive bodies.
+//! Disjoint bodies stay as separate shells; overlapping or face-touching plain
+//! boxes are merged by an exact axis-aligned union. Other overlapping bodies
+//! still need a general boolean union and remain refused explicitly.
 
 use std::collections::BTreeMap;
 
@@ -183,6 +184,22 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
         return Err(Error::invalid_input(format!("construction `{}`: no additive body", record.name)));
     }
 
+    let plain_boxes: Option<Vec<([f32; 3], [f32; 3])>> = bodies
+        .iter()
+        .map(|body| match &body.shape {
+            BodyShape::Box { size, center } if body.cut.is_none() && body.chamfer.is_none() => {
+                let mut min = [0.0; 3];
+                let mut max = [0.0; 3];
+                for axis in 0..3 {
+                    min[axis] = center[axis] + origin[axis] - size[axis] * 0.5;
+                    max[axis] = center[axis] + origin[axis] + size[axis] * 0.5;
+                }
+                Some((min, max))
+            }
+            _ => None,
+        })
+        .collect();
+
     let mut meshes = Vec::with_capacity(bodies.len());
     for body in bodies {
         let generated = match body.shape {
@@ -225,8 +242,11 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 bounds[i].0[axis] >= bounds[j].1[axis] + 1e-4 || bounds[j].0[axis] >= bounds[i].1[axis] + 1e-4
             });
             if !separated {
+                if let Some(boxes) = plain_boxes.as_ref() {
+                    return union_axis_aligned_boxes(&record.name, boxes);
+                }
                 return Err(Error::invalid_input(format!(
-                    "construction `{}`: additive bodies {i} and {j} overlap or touch; a boolean union is not evaluated yet",
+                    "construction `{}`: additive bodies {i} and {j} overlap or touch, and they are not plain axis-aligned boxes; a general boolean union is not evaluated yet",
                     record.name
                 )));
             }
@@ -271,6 +291,117 @@ fn combine_meshes(label: &str, meshes: &[Mesh]) -> Result<Mesh, Error> {
     }
     Mesh::from_indexed(&positions, &faces)
         .map_err(|error| Error::invalid_input(format!("{label}: {}", error.message)))
+}
+
+fn grid_vertex(builder: &mut Builder, vertices: &mut BTreeMap<(usize, usize, usize), u32>, key: (usize, usize, usize), position: Vec3) -> u32 {
+    *vertices.entry(key).or_insert_with(|| builder.vertex(position))
+}
+
+/// Merges plain axis-aligned boxes into one closed boundary by decomposing the
+/// shared coordinate grid into occupied cells and keeping only faces between an
+/// occupied and an empty cell. It handles nesting, coplanar overlap and
+/// face-touching boxes exactly; edge- or corner-touching boxes produce a
+/// non-manifold boundary and are rejected.
+fn union_axis_aligned_boxes(label: &str, boxes: &[([f32; 3], [f32; 3])]) -> Result<Mesh, Error> {
+    const EPS: f32 = 1e-4;
+    let mut coordinates: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for (min, max) in boxes {
+        for axis in 0..3 {
+            coordinates[axis].push(min[axis]);
+            coordinates[axis].push(max[axis]);
+        }
+    }
+    for values in &mut coordinates {
+        values.sort_by(f32::total_cmp);
+        let mut unique: Vec<f32> = Vec::with_capacity(values.len());
+        for value in values.drain(..) {
+            if unique.last().map_or(true, |last| (value - *last).abs() > EPS) {
+                unique.push(value);
+            }
+        }
+        *values = unique;
+    }
+    let index_of = |axis: usize, value: f32| -> Result<usize, Error> {
+        coordinates[axis]
+            .iter()
+            .position(|candidate| (candidate - value).abs() <= EPS * 2.0)
+            .ok_or_else(|| Error::invalid_input(format!("construction `{label}`: box coordinate {value} collapsed during union")))
+    };
+    let mut occupied: BTreeMap<(usize, usize, usize), ()> = BTreeMap::new();
+    for (min, max) in boxes {
+        let mut low = [0usize; 3];
+        let mut high = [0usize; 3];
+        for axis in 0..3 {
+            low[axis] = index_of(axis, min[axis])?;
+            high[axis] = index_of(axis, max[axis])?;
+            if high[axis] <= low[axis] {
+                return Err(Error::invalid_input(format!(
+                    "construction `{label}`: a box is thinner than the union tolerance on axis {axis}"
+                )));
+            }
+        }
+        for ix in low[0]..high[0] {
+            for iy in low[1]..high[1] {
+                for iz in low[2]..high[2] {
+                    occupied.insert((ix, iy, iz), ());
+                }
+            }
+        }
+    }
+
+    let mut builder = Builder::new();
+    let mut vertices = BTreeMap::new();
+    for &(ix, iy, iz) in occupied.keys() {
+        let point = |i: usize, j: usize, k: usize| -> Vec3 { [coordinates[0][i], coordinates[1][j], coordinates[2][k]] };
+        let neighbors = [
+            (ix.wrapping_sub(1), iy, iz),
+            (ix + 1, iy, iz),
+            (ix, iy.wrapping_sub(1), iz),
+            (ix, iy + 1, iz),
+            (ix, iy, iz + 1),
+            (ix, iy, iz.wrapping_sub(1)),
+        ];
+        let corners: [[(usize, usize, usize); 4]; 6] = [
+            [(ix, iy, iz + 1), (ix, iy + 1, iz + 1), (ix, iy + 1, iz), (ix, iy, iz)],
+            [(ix + 1, iy, iz), (ix + 1, iy + 1, iz), (ix + 1, iy + 1, iz + 1), (ix + 1, iy, iz + 1)],
+            [(ix, iy, iz + 1), (ix, iy, iz), (ix + 1, iy, iz), (ix + 1, iy, iz + 1)],
+            [(ix, iy + 1, iz), (ix, iy + 1, iz + 1), (ix + 1, iy + 1, iz + 1), (ix + 1, iy + 1, iz)],
+            [(ix, iy, iz + 1), (ix + 1, iy, iz + 1), (ix + 1, iy + 1, iz + 1), (ix, iy + 1, iz + 1)],
+            [(ix, iy + 1, iz), (ix + 1, iy + 1, iz), (ix + 1, iy, iz), (ix, iy, iz)],
+        ];
+        for (direction, neighbor) in neighbors.into_iter().enumerate() {
+            if occupied.contains_key(&neighbor) {
+                continue;
+            }
+            let mut face = [0u32; 4];
+            for (slot, (a, b, c)) in corners[direction].into_iter().enumerate() {
+                face[slot] = grid_vertex(&mut builder, &mut vertices, (a, b, c), point(a, b, c));
+            }
+            builder.quad(face);
+        }
+    }
+    let mesh = builder.finish(label)?;
+    let mut uses: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    for face in mesh.faces() {
+        let count = face.vertices.len();
+        for index in 0..count {
+            let a = face.vertices[index].0;
+            let b = face.vertices[(index + 1) % count].0;
+            let edge = if a < b { (a, b) } else { (b, a) };
+            *uses.entry(edge).or_insert(0) += 1;
+        }
+    }
+    if uses.values().any(|count| *count != 2) {
+        return Err(Error::invalid_input(format!(
+            "construction `{label}`: boxes touch only along an edge or a corner, producing a non-manifold union"
+        )));
+    }
+    if mesh.signed_volume() <= 0.0 {
+        return Err(Error::invalid_input(format!(
+            "construction `{label}`: box union did not produce a positively oriented solid"
+        )));
+    }
+    Ok(mesh)
 }
 
 enum BoxCut {
@@ -1178,17 +1309,17 @@ fn chamfer_cuts_every_plain_box_edge_and_preserves_cut_geometry() {
     }
 
     #[test]
-fn disjoint_additive_bodies_combine_and_overlapping_or_touching_ones_are_refused() {
-        let box_at = |x: f32| ConstructionOperation::Box {
+    fn overlapping_and_face_touching_boxes_union_while_edge_touching_and_non_box_overlap_are_refused() {
+        let box_at = |x: f32, y: f32, z: f32| ConstructionOperation::Box {
             size: [Expr::constant(10.0), Expr::constant(10.0), Expr::constant(10.0)],
-            center: [Expr::constant(x), Expr::constant(0.0), Expr::constant(0.0)],
+            center: [Expr::constant(x), Expr::constant(y), Expr::constant(z)],
         };
         let mut record = ConstructionDefinition {
             name: "assembly".to_owned(),
             parameters: vec![],
             operations: vec![
-                box_at(-15.0),
-                box_at(15.0),
+                box_at(-15.0, 0.0, 0.0),
+                box_at(15.0, 0.0, 0.0),
                 ConstructionOperation::Cylinder {
                     radius: Expr::constant(5.0),
                     inner_radius: None,
@@ -1207,13 +1338,38 @@ fn disjoint_additive_bodies_combine_and_overlapping_or_touching_ones_are_refused
         let expected = 2_000.0 + cylinder_volume;
         assert!((mesh.signed_volume() - expected).abs() < 0.5, "volume {} expected {expected}", mesh.signed_volume());
 
-        record.operations[1] = box_at(-9.0);
-        let error = evaluate(&record).expect_err("overlapping boxes");
-        assert!(error.message.contains("overlap or touch"), "{}", error.message);
+        record.operations[2] = box_at(-9.0, 0.0, 0.0);
+        let overlapping = evaluate(&record).expect("overlapping boxes union");
+        assert!((overlapping.signed_volume() - 2_600.0).abs() < 0.01, "volume {}", overlapping.signed_volume());
+        let (min, max) = mesh_bounds(&overlapping);
+        assert_eq!(min, [-20.0, -5.0, -5.0]);
+        assert_eq!(max, [20.0, 5.0, 5.0]);
 
-        record.operations[1] = box_at(-10.0);
-        let error = evaluate(&record).expect_err("touching boxes");
-        assert!(error.message.contains("overlap or touch"), "{}", error.message);
+        record.operations[2] = box_at(-5.0, 0.0, 0.0);
+        let touching = evaluate(&record).expect("face-touching boxes union");
+        assert!((touching.signed_volume() - 3_000.0).abs() < 0.01, "volume {}", touching.signed_volume());
+
+        record.operations[2] = box_at(-5.0, 10.0, 0.0);
+        let error = evaluate(&record).expect_err("edge-touching boxes are non-manifold");
+        assert!(error.message.contains("non-manifold union"), "{}", error.message);
+
+        record.operations[2] = ConstructionOperation::Box {
+            size: [Expr::constant(4.0), Expr::constant(4.0), Expr::constant(4.0)],
+            center: [Expr::constant(-15.0), Expr::constant(0.0), Expr::constant(0.0)],
+        };
+        let nested = evaluate(&record).expect("nested box leaves outer boundary");
+        assert!((nested.signed_volume() - 2_000.0).abs() < 0.01, "volume {}", nested.signed_volume());
+
+        record.operations[2] = ConstructionOperation::Cylinder {
+            radius: Expr::constant(5.0),
+            inner_radius: None,
+            height: Expr::constant(10.0),
+            center: [Expr::constant(-15.0), Expr::constant(0.0), Expr::constant(0.0)],
+            axis: "z".to_owned(),
+            segments: 32,
+        };
+        let error = evaluate(&record).expect_err("cylinder overlap needs general boolean");
+        assert!(error.message.contains("general boolean union is not evaluated yet"), "{}", error.message);
 
         record.operations = vec![ConstructionOperation::CutBoxThrough {
             axis: "z".to_owned(),

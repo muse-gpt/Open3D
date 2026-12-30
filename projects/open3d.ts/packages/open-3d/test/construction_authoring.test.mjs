@@ -295,7 +295,7 @@ test('a circular through-cut persists through the public command and rejects an 
     );
 });
 
-test('disjoint additive bodies evaluate together while overlapping bodies are refused atomically', () => {
+test('disjoint additive bodies evaluate together and overlapping boxes union', () => {
     const project = Project.create();
     const boxes = (secondX) => [
         { kind: 'box', size: [constant(10), constant(10), constant(10)], center: [constant(-15), constant(0), constant(0)] },
@@ -305,13 +305,11 @@ test('disjoint additive bodies evaluate together while overlapping bodies are re
     assert.equal(built.results[0].kind, 'construction-define');
     assert.equal(built.results[0].preview.bounds.min[0], -20);
     assert.equal(built.results[0].preview.bounds.max[0], 20);
-    const revision = project.revision;
-    assert.throws(
-        () => project.edit([defineConstruction({ name: 'overlap-brackets', parameters: [], operations: boxes(-9) })]),
-        /overlap or touch/,
-    );
-    assert.equal(project.revision, revision);
-    assert.ok(!Buffer.from(project.save()).toString('utf8').includes('overlap-brackets'));
+    const overlapping = project.edit([defineConstruction({ name: 'overlap-brackets', parameters: [], operations: boxes(-9) })]);
+    assert.equal(overlapping.results[0].kind, 'construction-define');
+    assert.equal(overlapping.results[0].preview.bounds.min[0], -20);
+    assert.equal(overlapping.results[0].preview.bounds.max[0], -4);
+    assert.ok(Buffer.from(project.save()).toString('utf8').includes('overlap-brackets'));
 });
 
 test('replacing a referenced operation kind reports a conflict until the selection set is updated', () => {
