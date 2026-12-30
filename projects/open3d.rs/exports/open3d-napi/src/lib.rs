@@ -7115,6 +7115,28 @@ struct SessionCredentialDto {
     candidate: Option<String>,
 }
 
+/// Host request for one immutable observation ticket.
+#[object]
+struct ObservationTicketRequestDto {
+    channels: Option<Vec<String>>,
+    backend: Option<String>,
+}
+
+impl Default for ObservationTicketRequestDto {
+    fn default() -> Self {
+        Self { channels: None, backend: None }
+    }
+}
+
+/// Issued ticket plus the fixed session revision.
+#[object]
+struct ObservationTicketDto {
+    revision: u32,
+    ticket_revision: u32,
+    channels: Vec<String>,
+    ticket: String,
+}
+
 /// Actual work counters of the resident session's layered caches.
 #[object]
 struct SessionCountersDto {
@@ -7444,6 +7466,40 @@ impl ProjectSession {
         Ok(change_set_dto(changes, styling))
     }
 
+    /// Issues an immutable observation ticket fixed to this session revision.
+    #[method]
+    fn issue_observation(&self, request: Option<ObservationTicketRequestDto>) -> Result<ObservationTicketDto> {
+        let request = request.unwrap_or_default();
+        let mut native = open3d::doc::ObservationRequest::default();
+        if let Some(channels) = request.channels {
+            native.channels = channels;
+        }
+        if let Some(backend) = request.backend {
+            native.backend = match backend.as_str() {
+                "cpu" => open3d::doc::BackendSpec::cpu(),
+                "gpu" => open3d::doc::BackendSpec { name: "d3d12".into(), gpu: true, degraded: false },
+                other => return Err(native_error(Error::invalid_input(format!("unsupported observation backend {other:?}"))))
+            };
+        }
+        let observation = self.inner.issue_observation(&native).map_err(native_error)?;
+        Ok(ObservationTicketDto {
+            revision: observation.revision,
+            ticket_revision: observation.ticket_revision,
+            channels: observation.ticket.channels.clone(),
+            ticket: serde_json::to_string(&observation.ticket).map_err(|error| native_error(Error::invalid_input(error.to_string())))?,
+        })
+    }
+
+    /// Refuses stale, closed or malformed observation tickets.
+    #[method]
+    fn check_observation(&self, ticket: String) -> Result<()> {
+        let ticket: open3d::doc::ObservationTicket = serde_json::from_str(&ticket)
+            .map_err(|error| native_error(Error::invalid_input(format!("invalid observation ticket: {error}"))))?;
+        let revision = ticket.revision;
+        let observation = open3d::session::ProjectObservation { revision, ticket_revision: revision, ticket };
+        self.inner.check_observation(&observation).map_err(native_error)
+    }
+
     /// Nine actual cache/evaluation work counters for incremental evidence.
     #[method]
     fn counters(&self) -> Result<SessionCountersDto> {
@@ -7451,11 +7507,93 @@ impl ProjectSession {
     }
 
     /// Renders the resident author-visible revision through the layered CPU
-    /// cache; GPU observations stay on the batch-free `docRender` entry point.
+    /// cache or the hardware GPU observation path. Both share this session's
+    /// cache and work counters.
     #[method]
     fn render(&self, request: RenderRequestDto) -> Result<RenderResultDto> {
-        if request.observation.as_ref().and_then(|value| value.backend.as_deref()).is_some_and(|backend| backend != "cpu") {
-            return Err(native_error(Error::invalid_input("resident render supports only the CPU observation backend; use docRender for GPU observations")));
+        let mut request = request;
+        let input = request.observation.take();
+        let backend = input.as_ref().and_then(|value| value.backend.as_deref());
+        let hardware = matches!(backend, Some("gpu"));
+        if !hardware && backend.is_some() {
+            return Err(native_error(Error::invalid_input("only backend \"gpu\" is a supported observation backend")));
+        }
+        if hardware {
+            let mut look = match input.as_ref().and_then(|value| value.look.clone()) {
+                Some(dto) => Some(dto.into_core()?),
+                None => None,
+            };
+            if let Some(rig) = input.as_ref().and_then(|value| value.studio.clone()) {
+                if look.is_none() {
+                    look = Some(review::RenderLook::preset(None, 1).map_err(native_error)?);
+                }
+                let look = look.as_mut().unwrap_or_else(|| unreachable!("look was just resolved"));
+                look.light_extent = rig.light_extent.unwrap_or(look.light_extent);
+                look.key_strength = rig.key_strength.unwrap_or(look.key_strength);
+                look.environment = rig.environment.unwrap_or(look.environment);
+                look.shadows = rig.shadows.unwrap_or(look.shadows);
+            }
+            if let Some(name) = input.as_ref().and_then(|value| value.diagnostic.clone()) {
+                let index = match name.as_str() {
+                    "source-color" => 1,
+                    "base-color" => 2,
+                    "normal" => 3,
+                    "direct-diffuse" => 4,
+                    "indirect-diffuse" => 5,
+                    "broad-specular" => 6,
+                    "narrow-specular" => 7,
+                    "environment-specular" => 8,
+                    "visibility" => 9,
+                    "region-weight" => 10,
+                    "linear-hdr" => 11,
+                    "diffuse-normal" => 12,
+                    other => return Err(native_error(Error::invalid_input(format!("unknown GPU render diagnostic `{other}`")))),
+                };
+                if look.is_none() {
+                    look = Some(review::RenderLook::preset(None, 2).map_err(native_error)?);
+                }
+                look.as_mut().unwrap_or_else(|| unreachable!("look was just resolved")).diagnostic = index;
+            }
+            let gain = input.as_ref().and_then(|value| value.specular_scale);
+            let samples = input.as_ref().and_then(|value| value.samples);
+            if let Some(look) = look.as_mut() {
+                if let Some(gain) = gain {
+                    look.specular_scale = gain;
+                }
+            } else if let Some(gain) = gain {
+                let mut base = review::RenderLook::preset(None, 1).map_err(native_error)?;
+                base.specular_scale = gain;
+                look = Some(base);
+            }
+            let look = match look {
+                Some(look) => look,
+                None => review::RenderLook::preset(None, 1).map_err(native_error)?,
+            };
+            if request.passes.as_ref().is_none_or(|passes| passes.is_empty()) {
+                request.passes = Some(vec![review::pass_name(look.kind.pass()).to_owned()]);
+            }
+            let core = into_render_request(request)?;
+            let render = self.inner.render_gpu(&core, samples.unwrap_or(4), look).map_err(native_error)?;
+            let evidence = render.evidence;
+            let mut dto = render_result_dto(render.image);
+            dto.linear_rgba16f = render.linear_rgba16f.map(Bytes);
+            dto.gpu = Some(GpuEvidenceDto {
+                adapter: evidence.adapter,
+                samples: evidence.samples,
+                draws: evidence.draws,
+                gpu_micros: evidence.gpu_micros,
+                stages: evidence.stages,
+                readback_bytes: evidence.readback_bytes,
+                layers: evidence.layers,
+                hdr: evidence.hdr,
+                peak: evidence.peak,
+                over_one: evidence.over_one,
+                prepare_ms: evidence.prepare_ms,
+                submit_ms: evidence.submit_ms,
+                display_ms: evidence.display_ms,
+                png_ms: evidence.png_ms,
+            });
+            return Ok(dto);
         }
         let core = into_render_request(request)?;
         let result = self.inner.render(&core).map_err(native_error)?;

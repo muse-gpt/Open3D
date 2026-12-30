@@ -66,7 +66,7 @@ struct UsdMaterialDef {
     texture: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ParseWarnings {
     animated: usize,
     over_class: usize,
@@ -75,6 +75,7 @@ struct ParseWarnings {
     unsupported_statements: BTreeSet<String>,
 }
 
+#[derive(Clone)]
 struct Layer {
     prims: Vec<UsdPrim>,
     meters_per_unit: f64,
@@ -1820,65 +1821,152 @@ fn parse_usda_layer(bytes: &[u8]) -> Result<Layer, Error> {
     parser.parse_layer()
 }
 
-/// Merges weaker-layer prims under stronger-layer prims by prim path.
+/// Merges a stronger layer's prim into the composed prim list.
 ///
-/// A prim already defined by a stronger layer keeps its own type and authored
-/// properties; the weaker layer only contributes children the stronger layer
-/// does not define.
-fn merge_layer_prims(stronger: &mut Vec<UsdPrim>, weaker: Vec<UsdPrim>) {
-    for prim in weaker {
-        if let Some(existing) = stronger.iter_mut().find(|candidate| candidate.path == prim.path) {
-            merge_layer_prims(&mut existing.children, prim.children);
-        } else {
-            stronger.push(prim);
+/// A stronger prim keeps its own definition type, overrides only the properties
+/// it authors, and recurses into children. Properties the stronger layer leaves
+/// unauthored continue to come from the weaker layer.
+fn merge_prim_into(prims: &mut Vec<UsdPrim>, incoming: UsdPrim) {
+    if let Some(existing) = prims.iter_mut().find(|candidate| candidate.path == incoming.path) {
+        if !incoming.typ.is_empty() {
+            existing.typ = incoming.typ;
         }
+        for (name, incoming_prop) in incoming.props {
+            match existing.props.get_mut(&name) {
+                None => {
+                    existing.props.insert(name, incoming_prop);
+                }
+                Some(existing_prop) => {
+                    if incoming_prop.value.is_some() {
+                        existing_prop.value = incoming_prop.value;
+                    }
+                    if incoming_prop.target.is_some() {
+                        existing_prop.target = incoming_prop.target;
+                    }
+                    existing_prop.meta.extend(incoming_prop.meta);
+                }
+            }
+        }
+        for child in incoming.children {
+            merge_prim_into(&mut existing.children, child);
+        }
+    } else {
+        prims.push(incoming);
     }
 }
 
-/// Resolves and composes `subLayers` declarations into `layer`.
-///
-/// A declared sub-layer that cannot be found or parsed is refused in strict
-/// mode and reported as a warning otherwise; it is never silently ignored.
-/// Layers whose unit or up axis differ from the root layer are not composed
-/// (strict: refused, otherwise warned), so no geometry is silently rescaled.
-fn compose_sub_layers(
-    layer: &mut Layer,
+/// Normalizes one sub-layer asset path against the directory of the layer
+/// that declared it. Absolute paths, schemes and parent escapes are refused.
+fn normalize_layer_uri(base_dir: &str, uri: &str) -> Result<String, Error> {
+    let cleaned = uri.trim().trim_matches('"').replace('\\', "/");
+    if cleaned.is_empty() {
+        return Err(Error::invalid_input("usda: empty subLayer asset path"));
+    }
+    if cleaned.starts_with('/') || cleaned.contains("://") {
+        return Err(Error::invalid_input(format!(
+            "usda: subLayer `{uri}` must be a package-relative path"
+        )));
+    }
+    let joined = if base_dir.is_empty() { cleaned } else { format!("{base_dir}/{cleaned}") };
+    let mut parts = Vec::new();
+    for segment in joined.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(Error::invalid_input(format!(
+                        "usda: subLayer `{uri}` escapes the asset root"
+                    )));
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return Err(Error::invalid_input(format!("usda: invalid subLayer path `{uri}`")));
+    }
+    Ok(parts.join("/"))
+}
+
+fn layer_directory(key: &str) -> &str {
+    key.rsplit_once('/').map(|(directory, _)| directory).unwrap_or("")
+}
+
+fn lookup_layer<'a>(key: &str, resources: &'a BTreeMap<String, Vec<u8>>) -> Option<&'a [u8]> {
+    if let Some(bytes) = resources.get(key) {
+        return Some(bytes.as_slice());
+    }
+    let mut matches = resources.iter().filter(|(candidate, _)| candidate.eq_ignore_ascii_case(key));
+    let first = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(first.1.as_slice())
+}
+
+/// Appends layers in strong-to-weak depth-first order: the declaring layer is
+/// strongest, followed by each sub-layer in declaration order and its own
+/// strongest descendants.
+fn collect_layer_stack(
+    layer: &Layer,
+    base_dir: &str,
     resources: &BTreeMap<String, Vec<u8>>,
     strict: bool,
-    visited: &mut BTreeSet<String>,
+    root_meters: f64,
+    root_up: &str,
+    active: &mut Vec<String>,
+    seen: &mut BTreeSet<String>,
+    stack: &mut Vec<Vec<UsdPrim>>,
     report: &mut ImportReport,
 ) -> Result<(), Error> {
-    let declared = std::mem::take(&mut layer.sub_layers);
-    // Weaker layers first so earlier (stronger) sub-layers and the local layer overlay them.
-    for uri in declared.into_iter().rev() {
-        let Some(bytes) = find_resource(&uri, resources) else {
-            if strict {
-                return Err(Error::invalid_input(format!(
-                    "usda: subLayer `{uri}` is declared but the file was not provided; sub-layer dependencies must be supplied"
-                )));
+    stack.push(layer.prims.clone());
+    for uri in &layer.sub_layers {
+        let key = normalize_layer_uri(base_dir, uri)?;
+        if active.iter().any(|candidate| candidate == &key) {
+            let mut chain = active.join(" -> ");
+            if !chain.is_empty() {
+                chain.push_str(" -> ");
             }
-            report.warnings.push(format!("usda: subLayer `{uri}` was declared but not provided and was not composed"));
-            continue;
-        };
-        if !visited.insert(uri.clone()) {
+            chain.push_str(&key);
+            return Err(Error::invalid_input(format!(
+                "usda: cyclic subLayer dependency: {chain}"
+            )));
+        }
+        if !seen.insert(key.clone()) {
+            // A shared dependency is already composed at its stronger position.
             continue;
         }
-        let mut child = match parse_usda_layer(bytes) {
+        let Some(bytes) = lookup_layer(&key, resources) else {
+            if strict {
+                return Err(Error::invalid_input(format!(
+                    "usda: subLayer `{uri}` (resolved as `{key}`) is declared but the file was not provided; sub-layer dependencies must be supplied"
+                )));
+            }
+            report.warnings.push(format!(
+                "usda: subLayer `{uri}` (resolved as `{key}`) was declared but not provided and was not composed"
+            ));
+            continue;
+        };
+        let child = match parse_usda_layer(bytes) {
             Ok(child) => child,
             Err(error) => {
                 if strict {
-                    return Err(Error::invalid_input(format!("usda: subLayer `{uri}` could not be composed: {error}")));
+                    return Err(Error::invalid_input(format!(
+                        "usda: subLayer `{key}` could not be composed: {error}"
+                    )));
                 }
-                report.warnings.push(format!("usda: subLayer `{uri}` could not be composed: {error}"));
+                report.warnings.push(format!(
+                    "usda: subLayer `{key}` could not be composed: {error}"
+                ));
                 continue;
             }
         };
-        if (child.meters_per_unit - layer.meters_per_unit).abs() > f64::EPSILON
-            || !child.up_axis.eq_ignore_ascii_case(&layer.up_axis)
+        if (child.meters_per_unit - root_meters).abs() > f64::EPSILON
+            || !child.up_axis.eq_ignore_ascii_case(root_up)
         {
             let message = format!(
-                "usda: subLayer `{uri}` uses metersPerUnit {} / upAxis {} while the root layer uses {} / {}; it was not composed",
-                child.meters_per_unit, child.up_axis, layer.meters_per_unit, layer.up_axis
+                "usda: subLayer `{key}` uses metersPerUnit {} / upAxis {} while the root layer uses {} / {}; it was not composed",
+                child.meters_per_unit, child.up_axis, root_meters, root_up
             );
             if strict {
                 return Err(Error::invalid_input(message));
@@ -1886,9 +1974,57 @@ fn compose_sub_layers(
             report.warnings.push(message);
             continue;
         }
-        compose_sub_layers(&mut child, resources, strict, visited, report)?;
-        merge_layer_prims(&mut layer.prims, child.prims);
+        active.push(key.clone());
+        collect_layer_stack(
+            &child,
+            layer_directory(&key),
+            resources,
+            strict,
+            root_meters,
+            root_up,
+            active,
+            seen,
+            stack,
+            report,
+        )?;
+        active.pop();
     }
+    Ok(())
+}
+
+/// Composes a layer and its sub-layers. Weakest layers are merged first so the
+/// strongest authored opinion wins per property; a layer reached twice stays at
+/// its strongest position while recursion is detected through the active stack.
+fn compose_sub_layers(
+    layer: &mut Layer,
+    resources: &BTreeMap<String, Vec<u8>>,
+    strict: bool,
+    report: &mut ImportReport,
+) -> Result<(), Error> {
+    let root_meters = layer.meters_per_unit;
+    let root_up = layer.up_axis.clone();
+    let mut stack = Vec::new();
+    let mut active = Vec::new();
+    let mut seen = BTreeSet::new();
+    collect_layer_stack(
+        layer,
+        "",
+        resources,
+        strict,
+        root_meters,
+        &root_up,
+        &mut active,
+        &mut seen,
+        &mut stack,
+        report,
+    )?;
+    let mut composed = Vec::new();
+    for prims in stack.iter().rev() {
+        for prim in prims {
+            merge_prim_into(&mut composed, prim.clone());
+        }
+    }
+    layer.prims = composed;
     Ok(())
 }
 
@@ -1902,8 +2038,7 @@ pub(crate) fn import_usda_asset(
     let map = resource_map(root, resources);
     let mut report = ImportReport::default();
     let mut layer = parse_usda_layer(bytes)?;
-    let mut visited = BTreeSet::new();
-    compose_sub_layers(&mut layer, &map, strict, &mut visited, &mut report)?;
+    compose_sub_layers(&mut layer, &map, strict, &mut report)?;
     if layer.prims.is_empty() {
         return Err(Error::invalid_input("usda: layer contains no prims"));
     }

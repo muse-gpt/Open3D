@@ -12,7 +12,9 @@ use media_mesh::ChangeSet;
 use media_types::Error;
 use open3d_document::change::StylingChange;
 use open3d_document::{DocumentSession, SessionCredential, Snapshot};
-use open3d_viewport::{Camera, PreparedSubject, RenderClip, RenderPose, ReviewOptions, StyledEvaluation, TextureUsage};
+use open3d_viewport::{
+    Camera, GpuRender, PreparedSubject, RenderClip, RenderLook, RenderPose, ReviewOptions, StyledEvaluation, TextureUsage,
+};
 
 use crate::batch::{Command, CommandResult};
 use crate::doc::{
@@ -140,6 +142,8 @@ struct SessionCache {
     appearance_dirty: bool,
     /// Per-object material override changes also move material ids used by picks.
     visibility_dirty: bool,
+    /// Key of the last hardware observation actually prepared by the GPU path.
+    gpu_key: Option<String>,
 }
 
 impl SessionCache {
@@ -155,20 +159,21 @@ impl SessionCache {
             counters: EvaluationCounters::default(),
             appearance_dirty: false,
             visibility_dirty: false,
+            gpu_key: None,
         }
     }
 
     fn advance(&mut self, changes: &ChangeSet, styling: &StylingChange) {
         let styling_slots: std::collections::BTreeSet<u32> = styling.material_slots.iter().map(|&slot| u32::from(slot)).collect();
-        let styling_objects: std::collections::BTreeSet<u32> = styling.object_styles.iter().map(|entry| entry.object).collect();
         let mut object_geometry = false;
         let mut object_override = false;
         for change in &changes.objects {
             let only_override = change.reasons.iter().all(|reason| matches!(reason, media_mesh::ObjectReason::MaterialOverride));
             if only_override {
-                if !styling_objects.contains(&change.id) {
-                    object_override = true;
-                }
+                // Material overrides move material ids used by visibility/picks.
+                // Even when the same batch also changes object style, the
+                // override still invalidates the retained visibility frame.
+                object_override = true;
             } else {
                 object_geometry = true;
             }
@@ -295,8 +300,22 @@ impl Project {
             }
             return Ok(());
         }
-        let prepared = open3d_viewport::prepare_styled(document, styling, pose, clip)?;
-        cache.subject_epoch = cache.subject_epoch.wrapping_add(1);
+        let mut prepared = if pose.is_some() || clip.is_some() {
+        // Pose/clip evaluation owns its material performance overrides; keep
+        // the prepared subject exactly as the animation evaluator built it.
+        open3d_viewport::prepare_styled(document, styling, pose, clip)?
+    } else {
+        let mut neutral = document.clone();
+        for object in document.objects() {
+            for &slot in object.material_overrides.keys() {
+                neutral.set_material_override(object.id, slot, None)?;
+            }
+        }
+        let mut prepared = open3d_viewport::prepare_styled(&neutral, styling, pose, clip)?;
+        prepared.refresh_appearance(document)?;
+        prepared
+    };
+    cache.subject_epoch = cache.subject_epoch.wrapping_add(1);
         cache.appearance_dirty = false;
         cache.visibility_dirty = false;
         cache.counters.geometry_builds += 1;
@@ -553,6 +572,56 @@ impl Project {
         };
         cache.account_texture_usage(usage);
         Ok(result)
+    }
+
+    /// Renders the resident revision through the hardware GPU observation path.
+    ///
+    /// Geometry/assembly/upload counters advance only when the actual GPU
+    /// prepared frame changes; every submitted frame counts its raster and
+    /// readback work. The document is read from the resident session, never
+    /// from a fresh caller-supplied text.
+    ///
+    /// # Errors
+    /// Refused as `closed` after close, or the hardware renderer's diagnostic.
+    pub fn render_gpu(&self, request: &RenderRequest, samples: u32, look: RenderLook) -> Result<GpuRender, Error> {
+        let revision = self.session.revision()?;
+        let text = self.session.view_save()?;
+        let (needs_rig, needs_skin) = {
+            let snapshot = self.session.view_snapshot()?;
+            let (document, _) = snapshot.read_styled()?;
+            (
+                request.pose.is_some() || request.clip.is_some() || document.skeleton().is_some(),
+                document.skeleton().is_some() || document.definitions().iter().any(|definition| !document.weights(definition.id).is_empty()),
+            )
+        };
+        let rendered = open3d_viewport::render_gpu(&text, request, samples, look)?;
+        let key = format!(
+            "{revision}|{:?}|{}x{}|{:?}|{:?}|{:?}|{samples}",
+            request.camera, request.width, request.height, request.pose, request.clip, look
+        );
+        let mut cache = self.cache.borrow_mut();
+        if cache.gpu_key.as_deref() != Some(key.as_str()) {
+            cache.gpu_key = Some(key);
+            if rendered.evidence.draws > 0 {
+                cache.counters.geometry_builds += 1;
+                cache.counters.assembly_evaluations += 1;
+                if needs_rig {
+                    cache.counters.rig_evaluations += 1;
+                }
+                if needs_skin {
+                    cache.counters.skin_evaluations += 1;
+                }
+                cache.counters.gpu_uploads += 1;
+            }
+        }
+        if rendered.evidence.draws > 0 {
+            cache.counters.material_resolves += 1;
+            cache.counters.visibility_evaluations += 1;
+        }
+        if rendered.evidence.readback_bytes > 0 {
+            cache.counters.gpu_readbacks += 1;
+        }
+        Ok(rendered)
     }
 
     /// Picks the frontmost surface at one pixel of the resident revision.

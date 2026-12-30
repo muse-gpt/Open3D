@@ -901,6 +901,8 @@ export interface NativeProjectSession {
     revision(): number;
     canUndo(): boolean;
     canRedo(): boolean;
+    issueObservation(request?: { channels?: string[]; backend?: 'cpu' | 'gpu' }): { revision: number; ticketRevision: number; channels: string[]; ticket: string };
+    checkObservation(ticket: string): void;
     hasCandidate(): boolean;
     currentText(): string;
     committedText(): string;

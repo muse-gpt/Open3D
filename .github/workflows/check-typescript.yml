@@ -39,6 +39,9 @@ jobs:
       - name: build native binding and TypeScript
         if: runner.os == 'Windows'
         run: pnpm run build
+      - name: verify native build identity
+        if: runner.os == 'Windows'
+        run: pnpm run check:identity
       - name: run SDK tests
         if: runner.os == 'Windows'
         run: pnpm run test

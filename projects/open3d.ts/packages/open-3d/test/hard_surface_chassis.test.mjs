@@ -286,10 +286,44 @@ test('parametric chassis width, feet, side plates, decal, hinges and rollback ar
     assert.deepEqual(third.sideThickness.map((value) => Math.round(value * 1000) / 1000), [2, 2], 'side plate thickness holds after reopen');
     near(third.footCenters[0], -180, 0.1, 'left foot centre X at 400');
     near(third.footCenters[1], 180, 0.1, 'right foot centre X at 400');
-    near(third.leafAngleDegrees, 0, 0.1, 'root parameter rebuild resets hinge angle');
+    near(third.leafAngleDegrees, 100, 0.1, 'root parameter rebuild keeps the authored nested hinge angle');
     near(third.decalSize[1], 30, 0.001, 'decal height holds after reopen rebuild');
     assert.deepEqual(instanceSnapshot(reopened, 'chassis.B'), secondBefore, 'second instance survives reopen unchanged');
     reopened.undo();
     assert.equal(reopened.inspectModel('chassis.A').params.width, 360, 'one undo restores the pre-reopen width');
     near(measureChassis(reopened, 'chassis.A').width, 360, 0.1, 'undo restores evaluated width');
+});
+
+test('root width rebuild keeps explicitly authored nested hinge parameters across save and undo', () => {
+    const project = new Project();
+    project.placeModel(Chassis, { key: 'chassis.A', params: { width: 300, hingeAngle: 0 } });
+    project.model.reconfigure('chassis.A/hinge', { params: { angle: 100 } });
+    near(measureChassis(project, 'chassis.A').leafAngleDegrees, 100, 0.1, 'nested hinge starts at 100');
+    project.reconfigureModel('chassis.A', Chassis, { width: 360 });
+    let measured = measureChassis(project, 'chassis.A');
+    near(measured.width, 360, 0.1, 'width-only rebuild changes width');
+    near(measured.leafAngleDegrees, 100, 0.1, 'width-only rebuild keeps nested hinge at 100');
+    const reopened = Project.open(project.current().text);
+    reopened.reconfigureModel('chassis.A', Chassis, { width: 400 });
+    measured = measureChassis(reopened, 'chassis.A');
+    near(measured.width, 400, 0.1, 'reopened width rebuild changes width');
+    near(measured.leafAngleDegrees, 100, 0.1, 'reopened width rebuild keeps nested hinge at 100');
+    reopened.model.reconfigure('chassis.A/hinge', { resetParams: ['angle'] });
+    near(measureChassis(reopened, 'chassis.A').leafAngleDegrees, 0, 0.1, 'explicit reset returns nested hinge to inherited parent angle');
+    reopened.undo();
+    near(measureChassis(reopened, 'chassis.A').leafAngleDegrees, 100, 0.1, 'undo restores authored nested angle');
+});
+
+test('missing nested targets reject before writing any revision or history', () => {
+    const project = new Project();
+    project.placeModel(Chassis, { key: 'chassis.A', params: { width: 300, hingeAngle: 0 } });
+    const revision = project.revision;
+    const text = project.current().text;
+    const canUndo = project.canUndo;
+    const canRedo = project.canRedo;
+    assert.throws(() => project.model.reconfigure('chassis.A/missing-hinge', { params: { angle: 45 } }), /missing-hinge/);
+    assert.equal(project.revision, revision, 'rejected nested target consumes no revision');
+    assert.equal(project.current().text, text, 'rejected nested target leaves the document byte-identical');
+    assert.equal(project.canUndo, canUndo, 'rejected nested target leaves the undo stack unchanged');
+    assert.equal(project.canRedo, canRedo, 'rejected nested target leaves the redo stack unchanged');
 });

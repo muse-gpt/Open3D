@@ -45,6 +45,30 @@ pub(super) fn invalidate_device() {
     });
 }
 
+fn empty_observation(source: &str, request: &RenderRequest, samples: u32, prepare_ms: f64) -> Result<GpuRender, Error> {
+    let image = super::render_typed(source, request)?;
+    Ok(GpuRender {
+        linear_rgba16f: None,
+        image,
+        evidence: GpuEvidence {
+            adapter: "D3D12 idle (no visible geometry)".to_owned(),
+            samples,
+            draws: 0,
+            gpu_micros: Some(0.0),
+            stages: Some([0.0; 4]),
+            readback_bytes: 0,
+            layers: 0,
+            hdr: false,
+            peak: 0.0,
+            over_one: 0,
+            prepare_ms,
+            submit_ms: 0.0,
+            display_ms: 0.0,
+            png_ms: 0.0,
+        },
+    })
+}
+
 pub(super) fn draw(source: &str, request: &RenderRequest, samples: u32, look: RenderLook) -> Result<GpuRender, Error> {
     let start = Instant::now();
     let legacy = look.kind == LookKind::Legacy;
@@ -57,16 +81,30 @@ pub(super) fn draw(source: &str, request: &RenderRequest, samples: u32, look: Re
     };
     if request.pose.is_some() || request.clip.is_some() {
         let geometry = prepare_source()?;
+        if geometry.vertices.is_empty() || geometry.indices.is_empty() {
+            return empty_observation(source, request, samples, start.elapsed().as_secs_f64()*1000.0);
+        }
         return submit(&geometry, request, samples, look, start.elapsed().as_secs_f64()*1000.0);
     }
     LAST_REST_FRAME.with(|last| {
         let mut last = last.borrow_mut();
         let size = [request.width, request.height];
         if !last.as_ref().is_some_and(|frame| frame.source == source && frame.camera == request.camera && frame.size == size && frame.legacy == legacy && frame.portrait == portrait) {
+            if last.as_ref().is_some_and(|frame| frame.geometry.vertices.is_empty() || frame.geometry.indices.is_empty()) {
+                return empty_observation(source, request, samples, start.elapsed().as_secs_f64()*1000.0);
+            }
             let geometry = prepare_source()?;
+            if geometry.vertices.is_empty() || geometry.indices.is_empty() {
+                return empty_observation(source, request, samples, start.elapsed().as_secs_f64()*1000.0);
+            }
             *last = Some(PreparedRestFrame { source: source.to_owned(), camera: request.camera, size, legacy, portrait, geometry });
+            return submit(&last.as_ref().expect("prepared rest frame").geometry, request, samples, look, start.elapsed().as_secs_f64()*1000.0);
         }
-        submit(&last.as_ref().expect("prepared rest frame").geometry, request, samples, look, start.elapsed().as_secs_f64()*1000.0)
+        let geometry = &last.as_ref().expect("prepared rest frame").geometry;
+        if geometry.vertices.is_empty() || geometry.indices.is_empty() {
+            return empty_observation(source, request, samples, start.elapsed().as_secs_f64()*1000.0);
+        }
+        submit(geometry, request, samples, look, start.elapsed().as_secs_f64()*1000.0)
     })
 }
 

@@ -103,6 +103,126 @@ pub fn decode_timed_motion(json: &str) -> Result<media_mesh::TimedMotion, Error>
     serde_json::from_str(json).map_err(|err| Error::invalid_input(format!("timed motion: {err}")))
 }
 
+/// Restores glTF morph target names from `extras.targetNames` after Boost's
+/// static importer has materialized the deltas. Blender and other exporters
+/// keep the only stable target identity in this extension; array order alone
+/// is not a durable morph identity.
+fn restore_gltf_morph_names(document: &mut media_mesh::MeshDocument, json: &serde_json::Value) -> Result<(), Error> {
+    let Some(meshes) = json.get("meshes").and_then(serde_json::Value::as_array) else {
+        return Ok(());
+    };
+    if meshes.is_empty() || document.definitions().is_empty() {
+        return Ok(());
+    }
+    let nodes = json.get("nodes").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    let scenes = json.get("scenes").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    let scene_index = json.get("scene").and_then(serde_json::Value::as_u64).map(|value| value as usize);
+    let roots: Vec<usize> = scene_index
+        .and_then(|index| scenes.get(index))
+        .or_else(|| scenes.first())
+        .and_then(|scene| scene.get("nodes"))
+        .and_then(serde_json::Value::as_array)
+        .map(|items| items.iter().filter_map(serde_json::Value::as_u64).map(|value| value as usize).collect())
+        .unwrap_or_else(|| {
+            let mut has_parent = vec![false; nodes.len()];
+            for node in &nodes {
+                if let Some(children) = node.get("children").and_then(serde_json::Value::as_array) {
+                    for child in children.iter().filter_map(serde_json::Value::as_u64) {
+                        if let Some(slot) = has_parent.get_mut(child as usize) {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+            has_parent.iter().enumerate().filter_map(|(index, parent)| (!*parent).then_some(index)).collect()
+        });
+    let mut order = Vec::new();
+    let mut visited_nodes = std::collections::HashSet::new();
+    let mut pending: Vec<usize> = roots.into_iter().rev().collect();
+    while let Some(node_index) = pending.pop() {
+        if !visited_nodes.insert(node_index) {
+            continue;
+        }
+        let Some(node) = nodes.get(node_index) else { continue };
+        if let Some(mesh) = node.get("mesh").and_then(serde_json::Value::as_u64) {
+            order.push(mesh as usize);
+        }
+        if let Some(children) = node.get("children").and_then(serde_json::Value::as_array) {
+            for child in children.iter().rev().filter_map(serde_json::Value::as_u64) {
+                pending.push(child as usize);
+            }
+        }
+    }
+    let mut used_names = std::collections::HashSet::new();
+    let mut by_definition = std::collections::HashMap::new();
+    for &mesh_index in &order {
+        let Some(mesh) = meshes.get(mesh_index) else { continue };
+        let base = mesh
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("mesh-{mesh_index}"));
+        let name = if used_names.insert(base.clone()) {
+            base
+        } else {
+            let alternate = format!("{base}-{mesh_index}");
+            used_names.insert(alternate.clone());
+            alternate
+        };
+        by_definition.entry(name).or_insert(mesh_index);
+    }
+
+    let definitions: Vec<(media_mesh::DefinitionId, String)> = document
+        .definitions()
+        .iter()
+        .map(|definition| (definition.id, definition.name.clone()))
+        .collect();
+    for (definition, definition_name) in definitions {
+        let mesh_index = by_definition
+            .get(&definition_name)
+            .copied()
+            .or_else(|| document.definitions().iter().position(|candidate| candidate.id == definition))
+            .and_then(|index| order.get(index).copied());
+        let Some(mesh_index) = mesh_index else { continue };
+        let Some(names) = meshes
+            .get(mesh_index)
+            .and_then(|mesh| mesh.get("extras"))
+            .and_then(|extras| extras.get("targetNames"))
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        let existing: Vec<media_mesh::Morph> = document.morphs(definition).to_vec();
+        if existing.is_empty() {
+            continue;
+        }
+        for morph in &existing {
+            document.remove_morph(definition, &morph.name)?;
+        }
+        let mut unique = std::collections::HashSet::new();
+        for (index, mut morph) in existing.into_iter().enumerate() {
+            let raw = names.get(index).and_then(serde_json::Value::as_str).map(str::trim).filter(|name| !name.is_empty());
+            let mut name = raw.unwrap_or(&morph.name).to_owned();
+            if !unique.insert(name.clone()) {
+                let base = name.clone();
+                let mut suffix = index;
+                loop {
+                    name = format!("{base}-{suffix}");
+                    if unique.insert(name.clone()) {
+                        break;
+                    }
+                    suffix += 1;
+                }
+            }
+            morph.name = name;
+            document.add_morph(definition, morph)?;
+        }
+    }
+    Ok(())
+}
+
 /// Wire projection of a VMD model action bound to the target snapshot.
 pub fn prepare_vmd_clip_json(target: &str, bytes: &[u8], name: &str) -> Result<String, Error> {
     let clip = prepare_vmd_clip(target, bytes, name)?;
@@ -382,7 +502,14 @@ pub fn import_asset_with_entry(
             (document, report, None, None, None, None)
         }
         AssetFormat::Glb => {
-            let (document, report) = media_mesh::import_glb_with_resources(bytes, resources)?;
+            let (mut document, report) = media_mesh::import_glb_with_resources(bytes, resources)?;
+            if let Ok(chunks) = data_binary_glb::read(bytes) {
+                if let Ok(json_text) = chunks.json_text() {
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&json_text) {
+                        restore_gltf_morph_names(&mut document, &json)?;
+                    }
+                }
+            }
             (document, report, None, None, None, None)
         }
         AssetFormat::Pmx => {
@@ -392,7 +519,10 @@ pub fn import_asset_with_entry(
         AssetFormat::Gltf => {
             let text = std::str::from_utf8(bytes).map_err(|error| Error::invalid_input(format!("gltf: the file is not UTF-8: {error}")))?;
             let map = on_disk(resources)?;
-            let (document, report) = media_mesh::import_gltf(text, &map)?;
+            let (mut document, report) = media_mesh::import_gltf(text, &map)?;
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(text) {
+                restore_gltf_morph_names(&mut document, &json)?;
+            }
             (document, report, None, None, None, None)
         }
         AssetFormat::Stl => {

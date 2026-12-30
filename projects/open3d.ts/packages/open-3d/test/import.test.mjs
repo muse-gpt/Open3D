@@ -2153,3 +2153,135 @@ test('static exports roundtrip through public import and report losses', async (
 
     assert.throws(() => current.exportStatic('fbx'), /invalid_input/);
 });
+
+test('USDA sub-layer order, cycles and relative resources compose deterministically', async () => {
+    const layer = (subLayers, x) => [
+        '#usda 1.0',
+        '(',
+        '    metersPerUnit = 0.001',
+        '    upAxis = "Y"',
+        subLayers.length > 0 ? `    subLayers = [${subLayers.map((uri) => `@${uri}@`).join(', ')}]` : '',
+        ')',
+        ...(x === null ? [] : [
+            'def Mesh "Thing" {',
+            '    int[] faceVertexCounts = [3]',
+            '    int[] faceVertexIndices = [0, 1, 2]',
+            `    point3f[] points = [(0, 0, 0), (${x}, 0, 0), (0, 10, 0)]`,
+            '}',
+        ]),
+    ].filter(Boolean).join('\n');
+    const encode = (text) => new TextEncoder().encode(text);
+    const maxX = async (resources) => {
+        const { project } = await importAsset({ format: 'usda', source: resources.main, resources: Object.fromEntries(Object.entries(resources).filter(([key]) => key !== 'main').map(([key, text]) => [key, encode(text)])) });
+        return Project.open(project.current().text).current().summary().worldBounds.max[0];
+    };
+
+    const strong = layer([], 30);
+    const weak = layer([], 70);
+    assert.equal(await maxX({ main: encode(layer(['strong.usda', 'weak.usda'], null)), 'strong.usda': strong, 'weak.usda': weak }), 30, 'first sub-layer is stronger');
+    assert.equal(await maxX({ main: encode(layer(['weak.usda', 'strong.usda'], null)), 'strong.usda': strong, 'weak.usda': weak }), 70, 'swapping sub-layers swaps strength');
+    assert.equal(await maxX({ main: encode(layer(['strong.usda'], 110)), 'strong.usda': strong }), 110, 'root layer overrides a sub-layer');
+
+    await assert.rejects(
+        () => importAsset({
+            format: 'usda',
+            source: encode(layer(['a.usda'], null)),
+            resources: { 'a.usda': encode(layer(['b.usda'], null)), 'b.usda': encode(layer(['a.usda'], 40)) },
+            strict: true,
+        }),
+        /cyclic subLayer/,
+    );
+
+    const shared = await maxX({
+        main: encode(layer(['a.usda', 'b.usda'], null)),
+        'a.usda': layer(['shared.usda'], null),
+        'b.usda': layer(['shared.usda'], null),
+        'shared.usda': layer([], 40),
+    });
+    assert.equal(shared, 40, 'a shared dependency composes once without a false cycle');
+
+    const relative = await maxX({
+        main: encode(layer(['parts/body.usda'], null)),
+        'parts/body.usda': layer(['material.usda'], null),
+        'parts/material.usda': layer([], 20),
+        'material.usda': layer([], 70),
+    });
+    assert.equal(relative, 20, 'a relative sub-layer resolves beside its declaring layer, not by basename');
+});
+
+test('GLB keeps morph target names, initial weights and direct morph editing', async () => {
+    const names = ['BC_ID_cranium_width_pos', 'BC_ID_jaw_width_pos'];
+    const build = (targetNames) => {
+        const positions = new Float32Array([0, 0, 0, 0.01, 0, 0, 0, 0.01, 0]);
+        const deltaA = new Float32Array([0, 0, 0, 0, 0.002, 0, 0, 0, 0]);
+        const deltaB = new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 0.003]);
+        const indices = new Uint16Array([0, 1, 2]);
+        const chunks = [];
+        let offset = 0;
+        const push = (typed) => {
+            const bytes = Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength);
+            const padded = Buffer.alloc((bytes.length + 3) & ~3);
+            bytes.copy(padded);
+            chunks.push({ offset, length: bytes.length, padded });
+            offset += padded.length;
+            return chunks.at(-1);
+        };
+        const p = push(positions);
+        const a = push(deltaA);
+        const b = push(deltaB);
+        const i = push(indices);
+        const binary = Buffer.concat(chunks.map((chunk) => chunk.padded));
+        const json = {
+            asset: { version: '2.0' },
+            scene: 0,
+            scenes: [{ nodes: [0] }],
+            nodes: [{ mesh: 0 }],
+            meshes: [{
+                name: 'face',
+                weights: [0.25, 0.5],
+                extras: { targetNames },
+                primitives: [{ attributes: { POSITION: 0 }, indices: 1, targets: [{ POSITION: 2 }, { POSITION: 3 }] }],
+            }],
+            accessors: [
+                { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [0.01, 0.01, 0] },
+                { bufferView: 3, componentType: 5123, count: 3, type: 'SCALAR' },
+                { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
+                { bufferView: 2, componentType: 5126, count: 3, type: 'VEC3' },
+            ],
+            bufferViews: [p, a, b, i].map((view) => ({ buffer: 0, byteOffset: view.offset, byteLength: view.length })),
+            buffers: [{ byteLength: binary.length }],
+        };
+        const jsonBytes = Buffer.from(JSON.stringify(json));
+        const jsonPadded = Buffer.alloc((jsonBytes.length + 3) & ~3, 0x20);
+        jsonBytes.copy(jsonPadded);
+        const header = Buffer.alloc(12);
+        header.write('glTF', 0, 'ascii');
+        header.writeUInt32LE(2, 4);
+        header.writeUInt32LE(12 + 8 + jsonPadded.length + 8 + binary.length, 8);
+        const jsonHeader = Buffer.alloc(8);
+        jsonHeader.writeUInt32LE(jsonPadded.length, 0);
+        jsonHeader.writeUInt32LE(0x4e4f534a, 4);
+        const binHeader = Buffer.alloc(8);
+        binHeader.writeUInt32LE(binary.length, 0);
+        binHeader.writeUInt32LE(0x004e4942, 4);
+        return new Uint8Array(Buffer.concat([header, jsonHeader, jsonPadded, binHeader, binary]));
+    };
+
+    const first = await importAsset({ format: 'glb', source: build(names) });
+    const raw = JSON.parse(first.project.current().text);
+    assert.deepEqual(raw.definitions[0].morphs.map((morph) => morph.name), names, 'extras.targetNames survives import');
+    assert.deepEqual(raw.definitions[0].morphs.map((morph) => morph.weight), [0.25, 0.5], 'mesh morph weights survive import');
+
+    const shaped = Project.open(first.project.current().text);
+    const before = shaped.current().diagnose({ definition: 0 }).meshes[0].bounds.max[2];
+    shaped.edit([{ kind: 'morph-weight', definition: 0, name: names[1], weight: 1 }]);
+    const after = shaped.current().diagnose({ definition: 0 }).meshes[0].bounds.max[2];
+    assert.notEqual(after, before, 'a named target drives geometry without an animation clip');
+    assert.ok(Math.abs(before - 1.5) < 1e-5, 'the imported initial weight scales the target delta');
+    assert.ok(Math.abs(after - 3) < 1e-4, 'the second named target moves its authored vertices at full weight');
+    assert.equal(raw.definitions[0].morphs.find((morph) => morph.name === names[1]).weight, 0.5);
+
+    const reordered = await importAsset({ format: 'glb', source: build([...names].reverse()) });
+    const reorderedRaw = JSON.parse(reordered.project.current().text);
+    assert.deepEqual(reorderedRaw.definitions[0].morphs.map((morph) => morph.name), [...names].reverse(), 'renaming target order moves the name with its slot');
+});

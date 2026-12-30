@@ -18,6 +18,14 @@ import type { NativeSessionAnswer, NativeSessionCounters, NativeSessionCredentia
 /** Nine actual work counters for the resident layered evaluation caches. */
 export type SessionCounters = NativeSessionCounters;
 
+/** Immutable observation ticket fixed to a session revision and channel set. */
+export interface ProjectObservationTicket {
+    readonly revision: number;
+    readonly ticketRevision: number;
+    readonly channels: readonly string[];
+    readonly ticket: string;
+}
+
 /**
  * Identity of one project state.
  *
@@ -133,6 +141,17 @@ export class Project {
         return this.handle.canRedo();
     }
 
+    /** Fixes the current revision and channel set into an immutable observation ticket. */
+    issueObservation(options?: { channels?: string[]; backend?: 'cpu' | 'gpu' }): ProjectObservationTicket {
+        const ticket = this.handle.issueObservation(options);
+        return { revision: ticket.revision, ticketRevision: ticket.ticketRevision, channels: ticket.channels, ticket: ticket.ticket };
+    }
+
+    /** Refuses a stale, closed or malformed observation ticket. */
+    checkObservation(ticket: ProjectObservationTicket): void {
+        this.handle.checkObservation(ticket.ticket);
+    }
+
     /** The committed document: formal saves, exports and observations read this, never a draft. */
     committed(): ModelDocument {
         return ModelDocument.open(this.handle.committedText());
@@ -154,7 +173,6 @@ export class Project {
      * the hardware batch entry point. The project stays editable afterwards.
      */
     render(options: RenderOptions): RenderImage {
-        if (options.observation?.backend === 'gpu') return this.current().render(options);
         return RenderImage.from(this.handle.render(options) as Parameters<typeof RenderImage.from>[0]);
     }
 

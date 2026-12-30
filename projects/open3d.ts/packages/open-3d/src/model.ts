@@ -165,6 +165,8 @@ export function resolveModelParams(definition: ModelDef<ModelParams>, overrides?
 /** Parameter overrides accepted by the options-shaped reconfigure call. */
 export interface ModelReconfigureOptions {
     readonly params?: Readonly<Record<string, number | string>>;
+    /** Parameter names explicitly returned to their definition default or parent value. */
+    readonly resetParams?: readonly string[];
     /**
      * Carry skin weights, clips, face materials and placement overrides from
      * the old parts to the rebuilt parts by name. Defaults to false, which
@@ -431,9 +433,12 @@ interface InstanceMeta {
     calibration?: ModelCalibration;
     /** Reserved domain parameters such as the character wardrobe state. */
     reservedParams?: Record<string, number | string>;
+    /** Parameters explicitly authored on this instance; the rest inherit defaults. */
+    explicitParams?: Set<string>;
 }
 
 const CALIBRATION_PARAM = '$o3d/calibration';
+const EXPLICIT_PARAM_PREFIX = '$o3d/explicit.';
 const FACE_CONTROL_KEYS = ['eyeSpacing', 'eyeSize', 'eyeCornerTilt', 'mouthWidth', 'mouthNeutralLift', 'mouthCorner', 'irisColor'] as const;
 
 interface ParamDeclaringDefinition {
@@ -513,6 +518,9 @@ function recordOf(reference: ModelInstanceRef): ModelRecord {
         typeof value === 'number' ? { name, number: value } : { name, color: value },
     );
     if (reference.calibration === 'uncalibrated') params.push({ name: CALIBRATION_PARAM, number: 0 });
+    for (const name of [...(meta?.explicitParams ?? [])].sort()) {
+        params.push({ name: `${EXPLICIT_PARAM_PREFIX}${name}`, number: 1 });
+    }
     for (const [name, value] of Object.entries(meta?.reservedParams ?? {})) {
         params.push(typeof value === 'number' ? { name, number: value } : { name, color: value });
     }
@@ -541,9 +549,14 @@ function referenceFrom(record: ModelRecord, worldPorts?: Readonly<Record<string,
     const params: Record<string, number | string> = {};
     let calibration: ModelCalibration = 'calibrated';
     const reservedParams: Record<string, number | string> = {};
+    const explicitParams = new Set<string>();
     for (const entry of record.params) {
         if (entry.name === CALIBRATION_PARAM) {
             if (entry.number === 0) calibration = 'uncalibrated';
+            continue;
+        }
+        if (entry.name.startsWith(EXPLICIT_PARAM_PREFIX)) {
+            explicitParams.add(entry.name.slice(EXPLICIT_PARAM_PREFIX.length));
             continue;
         }
         if (entry.name.startsWith('$o3d/')) {
@@ -583,6 +596,7 @@ function referenceFrom(record: ModelRecord, worldPorts?: Readonly<Record<string,
         localPorts,
         calibration,
         ...(Object.keys(reservedParams).length > 0 ? { reservedParams } : {}),
+        ...(explicitParams.size > 0 ? { explicitParams } : {}),
         ...(record.root ? { root: record.root } : {}),
         ...(record.host && record.port
             ? {
@@ -671,12 +685,34 @@ function transformPort(rigid: Rigid, port: ModelPort): ModelPort {
 interface NestedRebuildOverride {
     readonly definition?: ModelDef<any>;
     readonly params?: Readonly<Record<string, number | string>>;
+    /** Names authored on the nested instance itself; omitted names keep inheriting. */
+    readonly explicit?: ReadonlySet<string>;
 }
 
 /** Overrides addressed by full instance path plus the paths actually visited. */
 interface NestedRebuildState {
     readonly overrides: ReadonlyMap<string, NestedRebuildOverride>;
     readonly applied: Set<string>;
+    /** Nested paths explicitly returned to inheritance by this rebuild. */
+    readonly skip?: ReadonlySet<string>;
+    /** Nested paths this rebuild must still place. */
+    readonly required?: ReadonlySet<string>;
+}
+
+function explicitSetOf(reference: ModelInstanceRef, meta: InstanceMeta | undefined): Set<string> {
+    if (meta?.explicitParams) return new Set(meta.explicitParams);
+    // Legacy records carry resolved values only; freeze them as authored so
+    // reopening an old project never silently changes its geometry.
+    return new Set(Object.keys(reference.params));
+}
+
+function pickParams(source: Readonly<Record<string, number | string>>, names: ReadonlySet<string>): Record<string, number | string> {
+    const picked: Record<string, number | string> = {};
+    for (const name of names) {
+        const value = source[name];
+        if (value !== undefined) picked[name] = value;
+    }
+    return picked;
 }
 
 function runModel<P extends ModelParams>(
@@ -892,7 +928,17 @@ function placeWithin<P extends ModelParams>(
         const localPorts: Record<string, ModelPortRecord> = {};
         for (const [name, port] of Object.entries(result.ports)) localPorts[name] = localPortRecord(name, port);
         for (const [name, port] of Object.entries(result.anchors)) localPorts[name] = localPortRecord(name, port);
-        metaByRef.set(reference, { localPorts, calibration, ...(root ? { root } : {}), ...(attachment ? { attachment } : {}) });
+        const explicitParams = new Set(
+            override?.explicit ?? Object.keys((options.params ?? {}) as Record<string, number | string>),
+        );
+        for (const name of explicitParams) if (effectiveParams?.[name] === undefined) explicitParams.delete(name);
+        metaByRef.set(reference, {
+            localPorts,
+            calibration,
+            ...(explicitParams.size > 0 ? { explicitParams } : {}),
+            ...(root ? { root } : {}),
+            ...(attachment ? { attachment } : {}),
+        });
         registryOf(project).set(path, reference);
     }
     finally {
@@ -928,7 +974,11 @@ export function updateModelParams(
         params: Object.freeze({ ...(current.params as Record<string, number | string>), ...params }),
         calibration: nextCalibration,
     });
-    metaByRef.set(next, { ...meta, calibration: nextCalibration });
+    metaByRef.set(next, {
+        ...meta,
+        calibration: nextCalibration,
+        explicitParams: new Set([...(meta.explicitParams ?? []), ...Object.keys(params)]),
+    });
     registryOf(project).set(path, next);
     project.edit([{ kind: 'record-model', record: recordOf(next) }]);
     rebuildRegistry(project);
@@ -1186,10 +1236,11 @@ function rebuildRootModel(
     label: string,
     nested?: NestedRebuildState,
     mode: ModelEditMode = 'character',
+    rootExplicit?: ReadonlySet<string>,
 ): ModelInstanceRef {
     const map = registryOf(project);
     const merged = mergePrevious
-        ? { ...(previous.params as Record<string, number | string>), ...(supplied ?? {}) }
+        ? { ...pickParams(previous.params as Record<string, number | string>, rootExplicit ?? new Set(Object.keys(previous.params))), ...(supplied ?? {}) }
         : { ...(supplied ?? {}) };
     const resolved = resolveParams(definition, merged as Partial<ParamValues<any>>);
     if (mode === 'character') assertFaceCalibration(definition, resolved, label);
@@ -1205,6 +1256,29 @@ function rebuildRootModel(
         for (const id of reference.objects) oldObjects.add(id);
         for (const id of reference.definitions) oldDefinitions.add(id);
     }
+    // Every surviving nested instance keeps the parameters it authored itself;
+    // only names it never authored keep inheriting from the rebuilt parent.
+    const carried = new Map<string, NestedRebuildOverride>(nested?.overrides ?? []);
+    for (const [entry, reference] of map) {
+        if (entry === path || !entry.startsWith(`${path}/`)) continue;
+        if (carried.has(entry) || nested?.skip?.has(entry)) continue;
+        const names = explicitSetOf(reference, metaByRef.get(reference));
+        if (names.size === 0) continue;
+        carried.set(entry, {
+            params: pickParams(reference.params as Record<string, number | string>, names),
+            explicit: names,
+        });
+    }
+    const effectiveNested: NestedRebuildState | undefined =
+        nested || carried.size > 0
+            ? {
+                  overrides: carried,
+                  applied: nested?.applied ?? new Set<string>(),
+                  ...(nested?.skip ? { skip: nested.skip } : {}),
+                  ...(nested?.required ? { required: nested.required } : {}),
+              }
+            : undefined;
+    const explicitForRoot = new Set(rootExplicit ?? Object.keys(previous.params));
     return project.transaction(() => {
         try {
             let before: RawDocument | undefined;
@@ -1233,10 +1307,15 @@ function rebuildRootModel(
             placementDepth += 1;
             let result: RunResult;
             try {
-                result = runModel(project, definition, resolved as Partial<ParamValues<any>>, path, nested);
-                if (nested) {
-                    for (const target of nested.overrides.keys()) {
-                        if (!nested.applied.has(target)) {
+                result = runModel(project, definition, resolved as Partial<ParamValues<any>>, path, effectiveNested);
+                if (effectiveNested) {
+                    for (const target of effectiveNested.overrides.keys()) {
+                        if (!effectiveNested.applied.has(target) && !map.has(target)) {
+                            throw new RangeError(`${label}: nested instance \`${target}\` is not placed by the rebuilt root`);
+                        }
+                    }
+                    for (const target of effectiveNested.required ?? []) {
+                        if (!map.has(target)) {
                             throw new RangeError(`${label}: nested instance \`${target}\` is not placed by the rebuilt root`);
                         }
                     }
@@ -1257,6 +1336,7 @@ function rebuildRootModel(
                 metaByRef.set(reference, {
                     localPorts,
                     calibration,
+                    ...(explicitForRoot.size > 0 ? { explicitParams: explicitForRoot } : {}),
                     ...(previousMeta?.reservedParams ? { reservedParams: { ...previousMeta.reservedParams } } : {}),
                     ...(previousMeta?.root ? { root: previousMeta.root } : {}),
                 });
@@ -1358,19 +1438,37 @@ export function reconfigureModel(
         !explicit(definitionOrOptions) && definitionOrOptions !== undefined && typeof definitionOrOptions === 'object'
             ? ((definitionOrOptions as ModelReconfigureOptions).mode ?? 'character')
             : 'character';
+    const resetParams = new Set<string>(
+        !explicit(definitionOrOptions) &&
+        definitionOrOptions !== undefined &&
+        typeof definitionOrOptions === 'object' &&
+        Array.isArray((definitionOrOptions as ModelReconfigureOptions).resetParams)
+            ? ((definitionOrOptions as ModelReconfigureOptions).resetParams ?? [])
+            : [],
+    );
     const segments = path.split('/');
     if (segments.length === 1) {
+        const previouslyExplicit = explicitSetOf(previous, metaByRef.get(previous));
+        const nextExplicit = new Set(previouslyExplicit);
+        for (const name of Object.keys((overrides ?? {}) as Record<string, number | string>)) nextExplicit.add(name);
+        for (const name of resetParams) nextExplicit.delete(name);
+        const supplied: Record<string, number | string> = {};
+        const incoming = (overrides ?? {}) as Record<string, number | string>;
+        for (const name of nextExplicit) {
+            if (incoming[name] !== undefined) supplied[name] = incoming[name]!;
+        }
         return rebuildRootModel(
             project,
             path,
             previous,
             definition,
-            overrides as Readonly<Record<string, number | string>> | undefined,
+            supplied,
             true,
             preserve,
             `model instance \`${path}\``,
             undefined,
             mode,
+            nextExplicit,
         );
     }
     const rootPath = segments[0]!;
@@ -1382,15 +1480,26 @@ export function reconfigureModel(
             `model definition \`${rootPrevious.definitionKey}\` is not loaded; define it before reconfiguring \`${path}\``,
         );
     }
-    const mergedTarget = {
-        ...(previous.params as Record<string, number | string>),
-        ...((overrides ?? {}) as Record<string, number | string>),
-    };
-    const resolvedTarget = resolveParams(definition, mergedTarget as Partial<ParamValues<any>>);
+    const previouslyExplicit = explicitSetOf(previous, metaByRef.get(previous));
+    const targetExplicit = new Set(previouslyExplicit);
+    for (const name of Object.keys((overrides ?? {}) as Record<string, number | string>)) targetExplicit.add(name);
+    for (const name of resetParams) targetExplicit.delete(name);
+    const targetParams = pickParams(previous.params as Record<string, number | string>, targetExplicit);
+    const incomingTarget = (overrides ?? {}) as Record<string, number | string>;
+    for (const name of targetExplicit) {
+        if (incomingTarget[name] !== undefined) targetParams[name] = incomingTarget[name]!;
+    }
+    const resolvedTarget = resolveParams(definition, targetParams as Partial<ParamValues<any>>);
     if (mode === 'character') assertFaceCalibration(definition, resolvedTarget, `model instance \`${path}\``);
     const nested: NestedRebuildState = {
-        overrides: new Map([[path, { params: resolvedTarget as Record<string, number | string> }]]),
+        overrides: new Map(
+            targetExplicit.size > 0
+                ? [[path, { params: targetParams, explicit: targetExplicit }] as const]
+                : [],
+        ),
         applied: new Set(),
+        skip: new Set(targetExplicit.size > 0 ? [] : [path]),
+        required: new Set([path]),
     };
     rebuildRootModel(
         project,
@@ -1461,8 +1570,19 @@ export function replaceModel<P extends ModelParams>(
             : { ...((options.params ?? {}) as Record<string, number | string>) };
     const resolvedTarget = resolveParams(resolved, mergedTarget as Partial<ParamValues<any>>);
     if (mode === 'character') assertFaceCalibration(resolved, resolvedTarget, `model instance \`${path}\``);
+    const replaceExplicit = new Set<string>(
+        previous.definitionKey === resolved.key ? explicitSetOf(previous, metaByRef.get(previous)) : [],
+    );
+    for (const name of Object.keys((options.params ?? {}) as Record<string, number | string>)) replaceExplicit.add(name);
     const nested: NestedRebuildState = {
-        overrides: new Map([[path, { definition: resolved as ModelDef<any>, params: resolvedTarget as Record<string, number | string> }]]),
+        overrides: new Map([[
+            path,
+            {
+                definition: resolved as ModelDef<any>,
+                params: resolvedTarget as Record<string, number | string>,
+                explicit: replaceExplicit,
+            },
+        ]]),
         applied: new Set(),
     };
     rebuildRootModel(

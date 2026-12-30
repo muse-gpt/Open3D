@@ -54,7 +54,7 @@ pub mod doc {
     pub use open3d_document::doc::{diff_report, diff_typed, new_document, stamp_typed};
     pub use open3d_document::{DocumentSession, SessionCredential, Snapshot};
     pub use media_semantics::{
-        DefinitionRef, EvolutionStep, ObservationRequest, ObservationTicket, Observed, RunState,
+        DefinitionRef, EvolutionStep, ObservationRequest, ObservationTicket, Observed, RunState, BackendSpec,
     };
     pub use open3d_exchange::{
         import_asset, import_asset_with_entry, import_asset_with_resources, import_asset_with_strictness, AssetFormat, export_glb_document,

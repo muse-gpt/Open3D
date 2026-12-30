@@ -150,3 +150,143 @@ test('2x2 wall and plaque keep shared and independent material contributions acr
     assert.equal(afterClear.skinEvaluations, 0);
     assert.equal(reopened.current().summary().counts.objects, 3);
 });
+
+test('one wall surface keeps material and style contributions independent through non-last removal and reopen', () => {
+    const project = Project.create();
+    project.edit([
+        { kind: 'add-boxy', name: 'wall', size: [200, 10, 150] },
+        { kind: 'place', name: 'wall-a', definition: 0 },
+        { kind: 'place', name: 'wall-b', definition: 0, transform: { translation: [300, 0, 0] } },
+    ]);
+
+    // Both contributions target wall-a slot 0: a material override and an
+    // object style. Neither is a separate marker object.
+    const overlay = project.edit([{ kind: 'add-material', name: 'overlay', color: '#aa3333' }]);
+    const overlaySlot = overlay.results[0].slot;
+    project.edit([
+        { kind: 'override-material', object: 0, slot: 0, material: overlaySlot },
+        { kind: 'set-object-material-style', object: 0, slot: 0, style: { specularStrength: 0.95, rimStrength: 0.3 } },
+    ]);
+    const both = project.render(renderOptions).png('material').toString('hex');
+    let raw = JSON.parse(project.current().text);
+    assert.equal(raw.objects.find((object) => object.id === 0).material_overrides['0'], overlaySlot);
+    assert.ok(raw.styling.objectMaterials['0']['0'], 'the style contribution is stored on the same object and slot');
+    assert.deepEqual(raw.objects.find((object) => object.id === 1).material_overrides ?? {}, {}, 'wall-b has no independent contribution');
+
+    // Removing the material override is a non-last removal: the object style
+    // on the same surface must remain and keep changing the picture.
+    project.edit([{ kind: 'override-material', object: 0, slot: 0, material: null }]);
+    const withoutMaterial = project.render(renderOptions).png('material').toString('hex');
+    assert.notEqual(withoutMaterial, both, 'removing the material override changes wall-a');
+    raw = JSON.parse(project.current().text);
+    assert.deepEqual(raw.objects.find((object) => object.id === 0).material_overrides ?? {}, {});
+    assert.ok(raw.styling.objectMaterials['0']['0'], 'the later style contribution survives the earlier removal');
+
+    const reopened = Project.open(project.current().text);
+    assert.ok(JSON.parse(reopened.current().text).styling.objectMaterials['0']['0'], 'style contribution survives save and reopen');
+    assert.equal(reopened.render(renderOptions).png('material').toString('hex'), withoutMaterial);
+    const beforeClear = { ...reopened.counters };
+    reopened.edit([{ kind: 'clear-object-material-style', object: 0, slot: 0 }]);
+    const plain = reopened.render(renderOptions).png('material').toString('hex');
+    assert.notEqual(plain, withoutMaterial, 'clearing the remaining style contribution changes the picture');
+    const afterClear = delta(beforeClear, reopened.counters);
+    assert.equal(afterClear.geometryBuilds, 0, 'contribution removal does not rebuild geometry');
+    assert.equal(afterClear.skinEvaluations, 0, 'contribution removal does not evaluate skin');
+});
+
+test('GPU observation through Project renders on the resident session and advances real work counters', () => {
+    const project = Project.create();
+    project.edit([
+        { kind: 'add-boxy', name: 'crate', size: [100, 100, 100] },
+        { kind: 'place', name: 'crate-a', definition: 0 },
+    ]);
+    const request = {
+        camera,
+        width: 96,
+        height: 64,
+        passes: ['toon'],
+        observation: { backend: 'gpu', samples: 1 },
+    };
+    const first = project.render(request);
+    assert.ok(first.gpu, 'the frame carries hardware evidence');
+    const initial = project.counters;
+    assert.ok(initial.gpuUploads >= 1, 'the first GPU frame uploads the prepared geometry');
+    assert.ok(initial.gpuReadbacks >= 1, 'the first GPU frame reads pixels back');
+    assert.ok(initial.geometryBuilds >= 1, 'the resident GPU observation prepares geometry');
+    assert.ok(initial.visibilityEvaluations >= 1, 'the resident GPU observation draws a frame');
+
+    const repeat = project.render(request);
+    assert.ok(repeat.gpu, 'the repeated frame still uses the GPU');
+    const repeated = delta(initial, project.counters);
+    assert.equal(repeated.gpuUploads, 0, 'an unchanged resident frame reuses uploaded geometry');
+    assert.equal(repeated.geometryBuilds, 0, 'an unchanged resident frame keeps its prepared geometry');
+    assert.ok(repeated.visibilityEvaluations >= 1, 'the repeated draw is counted');
+    assert.ok(repeated.gpuReadbacks >= 1, 'the repeated readback is counted');
+
+    // CPU and GPU observations interleave on the same resident revision without
+    // invalidating each other's prepared geometry or forcing a re-upload.
+    const cpuFrame = project.render({ ...request, observation: undefined, passes: ['material'] });
+    assert.notEqual(cpuFrame.gpu, true, 'the interleaved frame is the layered CPU path');
+    const afterCpu = project.counters;
+    const interleaved = project.render(request);
+    assert.ok(interleaved.gpu, 'GPU resumes on the same session');
+    const resumed = delta(afterCpu, project.counters);
+    assert.equal(resumed.gpuUploads, 0, 'interleaved CPU read does not evict resident GPU geometry');
+    assert.ok(resumed.visibilityEvaluations >= 1, 'resumed GPU draw is counted');
+
+    project.edit([{ kind: 'material-update', slot: 0, color: '#3366cc' }]);
+    project.render(request);
+    const edited = delta(initial, project.counters);
+    assert.ok(edited.gpuUploads >= 1, 'an edited resident revision uploads new prepared geometry');
+});
+
+test('observation tickets are public, shared by CPU and GPU readers, and expire on edit', () => {
+    const project = Project.create();
+    project.edit([
+        { kind: 'add-boxy', name: 'crate', size: [100, 100, 100] },
+        { kind: 'place', name: 'crate-a', definition: 0 },
+    ]);
+    const request = { camera, width: 96, height: 64, passes: ['toon'] };
+    const beforeTicket = project.counters;
+    const cpu = project.issueObservation({ channels: ['color', 'depth'], backend: 'cpu' });
+    const gpu = project.issueObservation({ channels: ['color', 'pick'], backend: 'gpu' });
+    assert.equal(cpu.revision, project.revision);
+    assert.equal(gpu.revision, project.revision);
+    assert.deepEqual(project.counters, beforeTicket, 'issuing tickets performs no render/evaluation work');
+    assert.throws(() => project.issueObservation({ channels: ['color'], backend: 'metal' }), /unsupported observation backend/i);
+    assert.deepEqual(project.counters, beforeTicket, 'rejected ticket request performs no work');
+    assert.deepEqual([...cpu.channels].sort(), ['color', 'depth']);
+    assert.deepEqual([...gpu.channels].sort(), ['color', 'pick']);
+    assert.doesNotThrow(() => project.checkObservation(cpu));
+    assert.doesNotThrow(() => project.checkObservation(gpu));
+    project.render({ ...request, passes: ['material', 'depth'], observation: undefined });
+    project.render({ ...request, passes: ['toon'], observation: { backend: 'gpu', samples: 1 } });
+    assert.doesNotThrow(() => project.checkObservation(cpu), 'CPU read keeps the shared ticket valid');
+    assert.doesNotThrow(() => project.checkObservation(gpu), 'GPU read keeps the shared ticket valid');
+    project.edit([{ kind: 'material-update', slot: 0, color: '#224466' }]);
+    assert.throws(() => project.checkObservation(cpu), /stale|revision|ticket/i);
+    assert.throws(() => project.checkObservation(gpu), /stale|revision|ticket/i);
+    assert.throws(() => project.checkObservation({ ...cpu, ticket: '{bad json' }), /invalid observation ticket/i);
+    const fresh = project.issueObservation({ channels: ['color'], backend: 'gpu' });
+    project.close();
+    assert.throws(() => project.checkObservation(fresh), /closed|ticket|observation/i, 'closing the session invalidates live tickets');
+});
+
+test('empty scene GPU observation returns the background and no pick hit without fake upload counts', () => {
+    const project = Project.create();
+    const request = {
+        camera,
+        width: 32,
+        height: 32,
+        passes: ['toon'],
+        observation: { backend: 'gpu', samples: 1 },
+    };
+    const image = project.render(request);
+    assert.ok(image.gpu, 'empty GPU observation still reports evidence');
+    assert.equal(image.coveredPixels, 0, 'empty GPU frame covers no geometry');
+    assert.equal(image.gpu.draws, 0, 'empty GPU frame submits no draws');
+    const pick = project.pick({ camera, width: 32, height: 32, x: 16, y: 16 });
+    assert.equal(pick.hit, null, 'empty scene pick returns no hit');
+    assert.equal(project.counters.gpuUploads, 0, 'empty frame does not count an upload');
+    assert.equal(project.counters.gpuReadbacks, 0, 'empty frame does not count a readback');
+});
