@@ -1,13 +1,16 @@
 //! Evaluation of persistent author-side construction records.
 //!
 //! Contract covers parametric boxes, solid/annular cylinders, stacked
-//! rectangular and circular through-cuts/pockets per box, a chamfer after a
-//! single cut (all edges or an explicit closed edge loop), swept/lofted
+//! rectangular and circular through-cuts/pockets per box, chamfers after
+//! single or stacked cuts (all feature edges or an explicit closed edge loop), swept/lofted
 //! additive bodies and multiple additive bodies.
 //! Disjoint bodies stay as separate shells. Overlapping plain boxes and
 //! rectangular-only cut stacks use an exact axis-aligned grid solid; general
 //! overlaps and circular/mixed stacks use BSP solid union or subtraction.
-//! Chamfers after multi-cut stacks remain explicitly refused for now.
+//! Grid and BSP cut seams are coplanar tessellation edges. For single cuts the
+//! chamfer runs on the cut mesh (including rims); for stacked cuts the outer
+//! blank box is chamfered first and every cutter is then subtracted, so the
+//! outer edges stay beveled while the cut rims stay sharp.
 
 use std::collections::BTreeMap;
 
@@ -227,38 +230,54 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
 
     let mut meshes = Vec::with_capacity(bodies.len());
     for body in bodies {
-        let generated = match body.shape {
-            BodyShape::Box { size, center } => {
-                if body.extra_cuts.is_empty() {
-                    box_mesh(&record.name, size, center, body.cut.as_ref(), origin)?
+        let stacked_chamfer = matches!(&body.shape, BodyShape::Box { .. }) && !body.extra_cuts.is_empty() && body.chamfer.is_some();
+        let generated = if stacked_chamfer {
+            let BodyShape::Box { size, center } = &body.shape else { unreachable!("stacked chamfer is a box") };
+            let (width, segments, edges) = body.chamfer.as_ref().expect("stacked chamfer has a chamfer");
+            if edges.is_some() {
+                return Err(Error::invalid_input(format!(
+                    "construction `{}`: an explicit chamfer edge selection after stacked cuts is not evaluated yet",
+                    record.name
+                )));
+            }
+            // Boost's bevel expects an un-subdivided boundary loop. Chamfer
+            // the outer box blank first, then subtract each cutter; the cut
+            // rims stay sharp while the outer body edges are genuinely beveled.
+            let base = box_mesh(&record.name, *size, *center, None, origin)?;
+            let mut result = chamfer_edges(&record.name, &base, *width, *segments, None)?;
+            for cut in body.cut.iter().chain(body.extra_cuts.iter()) {
+                let cutter = cutter_mesh(&record.name, *size, *center, cut, origin)?;
+                result = crate::csg::subtract(&record.name, &result, &cutter)?;
+            }
+            result
+        } else {
+            match body.shape {
+                BodyShape::Box { size, center } => {
+                    if body.extra_cuts.is_empty() {
+                        box_mesh(&record.name, size, center, body.cut.as_ref(), origin)?
+                    }
+                    else {
+                        multi_cut_box_mesh(&record.name, size, center, body.cut.as_ref(), &body.extra_cuts, origin)?
+                    }
                 }
-                else {
-                    if body.chamfer.is_some() {
+                BodyShape::Cylinder { radius, inner, height, center, axis, segments } => {
+                    if body.cut.is_some() || !body.extra_cuts.is_empty() {
                         return Err(Error::invalid_input(format!(
-                            "construction `{}`: a chamfer after multiple stacked cuts is not evaluated yet",
+                            "construction `{}`: cuts on a cylinder body are not evaluated yet",
                             record.name
                         )));
                     }
-                    multi_cut_box_mesh(&record.name, size, center, body.cut.as_ref(), &body.extra_cuts, origin)?
+                    cylinder_mesh(&record.name, radius, inner, height, center, &axis, segments, origin)?
                 }
-            }
-            BodyShape::Cylinder { radius, inner, height, center, axis, segments } => {
-                if body.cut.is_some() || !body.extra_cuts.is_empty() {
-                    return Err(Error::invalid_input(format!(
-                        "construction `{}`: cuts on a cylinder body are not evaluated yet",
-                        record.name
-                    )));
+                BodyShape::Mesh(mesh) => {
+                    if body.cut.is_some() || !body.extra_cuts.is_empty() || body.chamfer.is_some() {
+                        return Err(Error::invalid_input(format!(
+                            "construction `{}`: cuts and chamfers on a swept or lofted body are not evaluated yet",
+                            record.name
+                        )));
+                    }
+                    mesh
                 }
-                cylinder_mesh(&record.name, radius, inner, height, center, &axis, segments, origin)?
-            }
-            BodyShape::Mesh(mesh) => {
-                if body.cut.is_some() || !body.extra_cuts.is_empty() || body.chamfer.is_some() {
-                    return Err(Error::invalid_input(format!(
-                        "construction `{}`: cuts and chamfers on a swept or lofted body are not evaluated yet",
-                        record.name
-                    )));
-                }
-                mesh
             }
         };
         let mut generated = generated;
@@ -266,9 +285,13 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
             let trim = grid_solid_mesh(&record.name, &[(*min, *max)], &[], "intersect box")?;
             generated = crate::csg::intersect(&record.name, &generated, &trim)?;
         }
-        let mesh = match body.chamfer {
-            Some((width, segments, edges)) => chamfer_edges(&record.name, &generated, width, segments, edges.as_deref())?,
-            None => generated,
+        let mesh = if stacked_chamfer {
+            generated
+        } else {
+            match body.chamfer {
+                Some((width, segments, edges)) => chamfer_edges(&record.name, &generated, width, segments, edges.as_deref())?,
+                None => generated,
+            }
         };
         meshes.push(mesh);
     }
@@ -1230,7 +1253,13 @@ fn circle_pocket_box_mesh(
 }
 
 
-fn chamfer_edges(label: &str, mesh: &Mesh, width: f32, segments: u32, selection: Option<&[[u32; 2]]>) -> Result<Mesh, Error> {
+fn chamfer_edges(
+    label: &str,
+    mesh: &Mesh,
+    width: f32,
+    segments: u32,
+    selection: Option<&[[u32; 2]]>,
+) -> Result<Mesh, Error> {
     if !width.is_finite() || width <= 0.0 {
         return Err(Error::invalid_input(format!("{label}: chamfer width must be positive, got {width}")));
     }
@@ -1710,8 +1739,9 @@ fn stacked_rectangular_cuts_remove_through_holes_pockets_and_cross_axis_slots() 
         assert!((cross_axis.signed_volume() - 70_500.0).abs() < 0.5, "volume {}", cross_axis.signed_volume());
 
         record.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.1), segments: 1, edges: None });
-        let error = evaluate(&record).expect_err("chamfer after stacked cuts is not evaluated yet");
-        assert!(error.message.contains("chamfer after multiple stacked cuts"), "{}", error.message);
+        let chamfered = evaluate(&record).expect("chamfer after stacked cross-axis cuts");
+        assert!(chamfered.faces().count() >= 14, "chamfered stack lost faces: {}", chamfered.faces().count());
+        assert!(chamfered.signed_volume() > 0.0 && chamfered.signed_volume() < cross_axis.signed_volume(), "chamfered volume {} vs {}", chamfered.signed_volume(), cross_axis.signed_volume());
 
         record.operations.pop();
         record.operations[2] = through_z(60.0, -10.0, 70.0, 10.0);
@@ -1727,6 +1757,10 @@ fn stacked_rectangular_cuts_remove_through_holes_pockets_and_cross_axis_slots() 
         let mixed = evaluate(&record).expect("circular and rectangular cuts cooperate through solid subtraction");
         assert!(mixed.signed_volume() > 71_000.0, "volume {}", mixed.signed_volume());
         assert!(mixed.signed_volume() < 72_000.0, "volume {}", mixed.signed_volume());
+        record.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.1), segments: 1, edges: None });
+        let mixed_chamfered = evaluate(&record).expect("chamfer after mixed stacked cuts");
+        assert!(mixed_chamfered.signed_volume() > 0.0 && mixed_chamfered.signed_volume() < mixed.signed_volume(), "volume {}", mixed_chamfered.signed_volume());
+        record.operations.pop();
     }
 
     #[test]

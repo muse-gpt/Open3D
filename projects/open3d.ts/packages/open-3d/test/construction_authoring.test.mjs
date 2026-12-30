@@ -530,3 +530,26 @@ test('intersectBox trims the preceding body and persists through save/reopen', (
         /must be positive/,
     );
 });
+
+test('chamfer persists after stacked rectangular and circular cuts', () => {
+    const project = Project.create();
+    const built = project.edit([
+        defineConstruction({
+            name: 'stacked-chamfer',
+            parameters: [],
+            operations: [
+                { kind: 'box', size: [constant(100), constant(80), constant(10)] },
+                { kind: 'cutBoxThrough', axis: 'z', min: [constant(-20), constant(-10)], max: [constant(-5), constant(10)] },
+                { kind: 'cutCylinderThrough', axis: 'z', center: [constant(15), constant(0)], radius: constant(5), segments: 32 },
+                { kind: 'chamfer', width: constant(0.4), segments: 1 },
+            ],
+        }),
+    ]);
+    const result = built.results[0];
+    assert.equal(result.kind, 'construction-define');
+    assert.deepEqual(result.preview.bounds.max, [50, 40, 5]);
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.ok(saved.includes('"chamfer"'));
+    assert.match(saved, /"width":\{"constant":0\.4/);
+    assert.doesNotThrow(() => Project.open(saved));
+});

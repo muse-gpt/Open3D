@@ -427,10 +427,11 @@ pub enum ConstructionOperation {
         #[serde(default)]
         center: [LinearExpression; 3],
     },
-    /// A single-segment chamfer applied to the preceding box after its single
-    /// cut. Without `edges` every edge is chamfered; `edges` selects a closed
-    /// boundary loop on the evaluated mesh. Multi-cut stacks still refuse a
-    /// chamfer.
+    /// A single-segment chamfer applied to the preceding box after its cuts.
+    /// Without `edges`, a single-cut box chamfers every edge of the cut mesh;
+    /// after stacked cuts the outer blank box is chamfered before subtracting
+    /// the cutters, so cut rims stay sharp. `edges` selects a closed boundary
+    /// loop on the evaluated single-cut mesh and is refused for stacked cuts.
     Chamfer {
         /// Chamfer width in millimetres.
         width: LinearExpression,
