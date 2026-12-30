@@ -364,7 +364,9 @@ pub enum ConstructionOperation {
         #[serde(default = "default_segments")]
         segments: u32,
     },
-    /// A rectangular through-hole cut into the preceding box along one axis.
+    /// A rectangular through-cut in the preceding box along one axis. Several
+    /// rectangular through-cuts and pockets may be stacked on one box; a
+    /// circular cut must remain the only cut on its body.
     CutBoxThrough {
         /// Axis the cutter passes through: `x`, `y` or `z`.
         axis: String,
@@ -415,7 +417,8 @@ pub enum ConstructionOperation {
         #[serde(default = "default_segments_circle")]
         segments: u32,
     },
-    /// A single-segment chamfer applied to every edge of the preceding plain box.
+    /// A single-segment chamfer applied to every edge of the preceding box after
+    /// its single cut; stacked multi-cut bodies do not accept a chamfer yet.
     Chamfer {
         /// Chamfer width in millimetres.
         width: LinearExpression,

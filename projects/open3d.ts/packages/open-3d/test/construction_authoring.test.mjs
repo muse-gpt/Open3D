@@ -205,6 +205,27 @@ test('a chamfer operation persists and can follow a through-cut', () => {
     assert.doesNotThrow(() => Project.open(withCutAndChamfer));
 });
 
+test('stacked rectangular cuts and pockets survive save and reopen', () => {
+    const project = Project.create();
+    const built = project.edit([
+        defineConstruction({
+            name: 'multi-cut-mounting-plate',
+            parameters: [],
+            operations: [
+                { kind: 'box', size: [constant(100), constant(80), constant(10)], center: [constant(0), constant(0), constant(0)] },
+                { kind: 'cutBoxThrough', axis: 'z', min: [constant(-20), constant(-10)], max: [constant(-5), constant(10)] },
+                { kind: 'cutBoxThrough', axis: 'z', min: [constant(5), constant(-10)], max: [constant(20), constant(10)] },
+                { kind: 'cutBoxBlind', axis: 'z', side: 'max', min: [constant(-25), constant(-5)], max: [constant(-10), constant(5)], depth: constant(2) },
+            ],
+        }),
+    ]);
+    assert.equal(built.results[0].kind, 'construction-define');
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.equal((saved.match(/"cutBoxThrough"/g) || []).length, 2);
+    assert.ok(saved.includes('"cutBoxBlind"'));
+    assert.doesNotThrow(() => Project.open(saved));
+});
+
 test('selection-set conflict is resolved explicitly before deleting a referenced operation', () => {
     const project = Project.create();
     const built = project.edit([
