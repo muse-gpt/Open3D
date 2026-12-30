@@ -444,6 +444,18 @@ pub enum ConstructionOperation {
         #[serde(default)]
         edges: Option<Vec<[u32; 2]>>,
     },
+    /// Applies a general BSP solid boolean between the preceding additive body
+    /// and an independently evaluated nested construction. Evaluated after
+    /// cuts and `intersectBox` trims. Several booleans on one body apply in
+    /// order. A chamfer on a boolean-modified body is refused for now because
+    /// BSP output does not carry shared bevel topology.
+    Boolean {
+        /// `union`, `subtract` or `intersect`.
+        operation: String,
+        /// Nested construction operations evaluated with the same parameters
+        /// and local origin.
+        operations: Vec<ConstructionOperation>,
+    },
     /// Sweeps a closed two-dimensional profile along a three-dimensional path.
     Sweep {
         /// Path points in local millimetres.
@@ -509,6 +521,11 @@ impl ConstructionOperation {
             Self::IntersectBox { size, center } => {
                 expressions.extend(size.iter());
                 expressions.extend(center.iter());
+            }
+            Self::Boolean { operations, .. } => {
+                for operation in operations {
+                    expressions.extend(operation.expressions());
+                }
             }
             Self::CutCylinderThrough { center, radius, .. } => {
                 expressions.extend(center.iter());

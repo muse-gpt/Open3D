@@ -59,14 +59,14 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                         record.name
                     )));
                 }
-                bodies.push(BodyBuild { shape: BodyShape::Box { size, center }, cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), chamfer: None });
+                bodies.push(BodyBuild { shape: BodyShape::Box { size, center }, cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), booleans: Vec::new(), chamfer: None });
             }
             ConstructionOperation::Cylinder { radius, inner_radius, height, center, axis, segments } => {
                 let radius = eval(radius, "cylinder radius")?;
                 let inner = inner_radius.as_ref().map(|value| eval(value, "cylinder inner radius")).transpose()?;
                 let height = eval(height, "cylinder height")?;
                 let center = [eval(&center[0], "cylinder center x")?, eval(&center[1], "cylinder center y")?, eval(&center[2], "cylinder center z")?];
-                bodies.push(BodyBuild { shape: BodyShape::Cylinder { radius, inner, height, center, axis: axis.clone(), segments: *segments }, cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), chamfer: None });
+                bodies.push(BodyBuild { shape: BodyShape::Cylinder { radius, inner, height, center, axis: axis.clone(), segments: *segments }, cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), booleans: Vec::new(), chamfer: None });
             }
             ConstructionOperation::CutBoxThrough { axis, min, max } => {
                 let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
@@ -153,6 +153,39 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 let max = [mid[0] + half[0], mid[1] + half[1], mid[2] + half[2]];
                 body.intersections.push((min, max));
             }
+            ConstructionOperation::Boolean { operation, operations } => {
+                let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
+                    "construction `{}`: operation {index} (boolean) must follow an additive body",
+                    record.name
+                )))?;
+                let op = match operation.as_str() {
+                    "union" => BooleanOp::Union,
+                    "subtract" => BooleanOp::Subtract,
+                    "intersect" => BooleanOp::Intersect,
+                    other => {
+                        return Err(Error::invalid_input(format!(
+                            "construction `{}`: boolean operation `{other}` must be union, subtract or intersect",
+                            record.name
+                        )));
+                    }
+                };
+                if operations.is_empty() {
+                    return Err(Error::invalid_input(format!(
+                        "construction `{}`: boolean operand has no additive body",
+                        record.name
+                    )));
+                }
+                let nested = ConstructionDefinition {
+                    name: format!("{}/boolean", record.name),
+                    parameters: record.parameters.clone(),
+                    operations: operations.clone(),
+                    version: record.version,
+                    local_origin: record.local_origin.clone(),
+                    selection_sets: record.selection_sets.clone(),
+                };
+                let operand = evaluate(&nested)?;
+                body.booleans.push((op, operand));
+            }
             ConstructionOperation::Chamfer { width, segments, edges } => {
                 let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
                     "construction `{}`: operation {index} (chamfer) must follow an additive body",
@@ -186,7 +219,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 let mesh = Mesh::sweep(&points, profile, up, &[], &[], true).map_err(|error| {
                     Error::invalid_input(format!("construction `{}`: operation {index} (sweep): {}", record.name, error.message))
                 })?;
-                bodies.push(BodyBuild { shape: BodyShape::Mesh(mesh), cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), chamfer: None });
+                bodies.push(BodyBuild { shape: BodyShape::Mesh(mesh), cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), booleans: Vec::new(), chamfer: None });
             }
             ConstructionOperation::Loft { sections } => {
                 let mut rings = Vec::with_capacity(sections.len());
@@ -204,7 +237,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                 let mesh = Mesh::loft(&rings, true, true).map_err(|error| {
                     Error::invalid_input(format!("construction `{}`: operation {index} (loft): {}", record.name, error.message))
                 })?;
-                bodies.push(BodyBuild { shape: BodyShape::Mesh(mesh), cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), chamfer: None });
+                bodies.push(BodyBuild { shape: BodyShape::Mesh(mesh), cut: None, extra_cuts: Vec::new(), intersections: Vec::new(), booleans: Vec::new(), chamfer: None });
             }
         }
     }
@@ -215,7 +248,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
     let plain_boxes: Option<Vec<([f32; 3], [f32; 3])>> = bodies
         .iter()
         .map(|body| match &body.shape {
-            BodyShape::Box { size, center } if body.cut.is_none() && body.extra_cuts.is_empty() && body.intersections.is_empty() && body.chamfer.is_none() => {
+            BodyShape::Box { size, center } if body.cut.is_none() && body.extra_cuts.is_empty() && body.intersections.is_empty() && body.booleans.is_empty() && body.chamfer.is_none() => {
                 let mut min = [0.0; 3];
                 let mut max = [0.0; 3];
                 for axis in 0..3 {
@@ -230,6 +263,12 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
 
     let mut meshes = Vec::with_capacity(bodies.len());
     for body in bodies {
+        if !body.booleans.is_empty() && body.chamfer.is_some() {
+            return Err(Error::invalid_input(format!(
+                "construction `{}`: a chamfer on a boolean-modified body is not evaluated yet",
+                record.name
+            )));
+        }
         let stacked_chamfer = matches!(&body.shape, BodyShape::Box { .. }) && !body.extra_cuts.is_empty() && body.chamfer.is_some();
         let generated = if stacked_chamfer {
             let BodyShape::Box { size, center } = &body.shape else { unreachable!("stacked chamfer is a box") };
@@ -285,6 +324,13 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
             let trim = grid_solid_mesh(&record.name, &[(*min, *max)], &[], "intersect box")?;
             generated = crate::csg::intersect(&record.name, &generated, &trim)?;
         }
+        for (operation, operand) in &body.booleans {
+            generated = match operation {
+                BooleanOp::Union => crate::csg::union(&record.name, &generated, operand)?,
+                BooleanOp::Subtract => crate::csg::subtract(&record.name, &generated, operand)?,
+                BooleanOp::Intersect => crate::csg::intersect(&record.name, &generated, operand)?,
+            };
+        }
         let mesh = if stacked_chamfer {
             generated
         } else {
@@ -334,7 +380,15 @@ struct BodyBuild {
     cut: Option<BoxCut>,
     extra_cuts: Vec<BoxCut>,
     intersections: Vec<([f32; 3], [f32; 3])>,
+    booleans: Vec<(BooleanOp, Mesh)>,
     chamfer: Option<(f32, u32, Option<Vec<[u32; 2]>>)>,
+}
+
+#[derive(Clone, Copy)]
+enum BooleanOp {
+    Union,
+    Subtract,
+    Intersect,
 }
 
 fn mesh_bounds(mesh: &Mesh) -> ([f32; 3], [f32; 3]) {
@@ -2086,5 +2140,62 @@ fn circular_blind_pockets_remove_a_polygonal_disk_depth_and_refuse_invalid_geome
             ConstructionOperation::IntersectBox { size: axis_size(0.0, 10.0, 10.0), center: axis_size(0.0, 0.0, 0.0) },
         ]));
         assert!(zero.expect_err("zero size").message.contains("must be positive"));
+    }
+
+    #[test]
+    fn general_boolean_combines_arbitrary_nested_construction_bodies() {
+        let box_op = |x: f32, y: f32, z: f32, cx: f32, cy: f32, cz: f32| ConstructionOperation::Box {
+            size: [Expr::constant(x), Expr::constant(y), Expr::constant(z)],
+            center: [Expr::constant(cx), Expr::constant(cy), Expr::constant(cz)],
+        };
+        let boolean = |operation: &str, operations: Vec<ConstructionOperation>| ConstructionOperation::Boolean {
+            operation: operation.to_owned(),
+            operations,
+        };
+        let evaluate_with = |tail: Vec<ConstructionOperation>| {
+            let mut operations = vec![box_op(100.0, 80.0, 10.0, 0.0, 0.0, 0.0)];
+            operations.extend(tail);
+            evaluate(&ConstructionDefinition {
+                name: "general-boolean".to_owned(),
+                parameters: vec![],
+                operations,
+                version: 1,
+                local_origin: Default::default(),
+                selection_sets: Default::default(),
+            })
+        };
+
+        let cut = evaluate_with(vec![boolean("subtract", vec![box_op(20.0, 20.0, 20.0, 0.0, 0.0, 0.0)])]).expect("nested subtract");
+        assert!((cut.signed_volume() - 76_000.0).abs() < 1.0, "volume {}", cut.signed_volume());
+        let trimmed = evaluate_with(vec![boolean("intersect", vec![box_op(40.0, 40.0, 100.0, 0.0, 0.0, 0.0)])]).expect("nested intersect");
+        assert!((trimmed.signed_volume() - 16_000.0).abs() < 1.0, "volume {}", trimmed.signed_volume());
+        let joined = evaluate_with(vec![boolean("union", vec![box_op(40.0, 40.0, 10.0, 40.0, 0.0, 0.0)])]).expect("nested union");
+        assert!((joined.signed_volume() - 84_000.0).abs() < 1.0, "volume {}", joined.signed_volume());
+
+        let drilled = evaluate_with(vec![boolean(
+            "subtract",
+            vec![ConstructionOperation::Cylinder {
+                radius: Expr::constant(10.0),
+                inner_radius: None,
+                height: Expr::constant(100.0),
+                center: [Expr::constant(0.0), Expr::constant(0.0), Expr::constant(0.0)],
+                axis: "z".to_owned(),
+                segments: 64,
+            }],
+        )])
+        .expect("nested cylinder subtract");
+        assert!(drilled.signed_volume() > 76_000.0 && drilled.signed_volume() < 77_000.0, "volume {}", drilled.signed_volume());
+
+        let bad = evaluate_with(vec![boolean("xor", vec![box_op(10.0, 10.0, 10.0, 0.0, 0.0, 0.0)])]).expect_err("unknown boolean");
+        assert!(bad.message.contains("must be union, subtract or intersect"), "{}", bad.message);
+        let empty = evaluate_with(vec![boolean("union", vec![])]).expect_err("empty operand");
+        assert!(empty.message.contains("no additive body"), "{}", empty.message);
+
+        let chamfered = evaluate_with(vec![
+            boolean("subtract", vec![box_op(20.0, 20.0, 20.0, 0.0, 0.0, 0.0)]),
+            ConstructionOperation::Chamfer { width: Expr::constant(0.2), segments: 1, edges: None },
+        ]);
+        let message = chamfered.expect_err("chamfer after boolean is refused explicitly").message;
+        assert!(message.contains("chamfer on a boolean-modified body is not evaluated yet"), "{message}");
     }
 }

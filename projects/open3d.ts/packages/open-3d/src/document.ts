@@ -198,6 +198,11 @@ export type Command =
           readonly capEnds?: boolean;
       }
     | {
+          readonly kind: 'boolean';
+          readonly operation: 'union' | 'subtract' | 'intersect';
+          readonly operations: readonly ConstructionOperation[];
+      }
+    | {
           readonly kind: 'sweep';
           readonly name: string;
           readonly path: readonly Vec3[];

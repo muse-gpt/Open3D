@@ -553,3 +553,35 @@ test('chamfer persists after stacked rectangular and circular cuts', () => {
     assert.match(saved, /"width":\{"constant":0\.4/);
     assert.doesNotThrow(() => Project.open(saved));
 });
+
+test('general boolean subtract persists a nested cylinder construction', () => {
+    const project = Project.create();
+    const definition = (operation) => defineConstruction({
+        name: 'boolean-drilled-plate',
+        parameters: [],
+        operations: [
+            { kind: 'box', size: [constant(100), constant(80), constant(10)] },
+            {
+                kind: 'boolean',
+                operation,
+                operations: [{
+                    kind: 'cylinder', radius: constant(10), height: constant(100), center: [constant(0), constant(0), constant(0)],
+                    axis: 'z', segments: 64,
+                }],
+            },
+        ],
+    });
+    const built = project.edit([definition('subtract')]);
+    const result = built.results[0];
+    assert.equal(result.kind, 'construction-define');
+    assert.deepEqual(result.preview.bounds.min, [-50, -40, -5]);
+    assert.deepEqual(result.preview.bounds.max, [50, 40, 5]);
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.ok(saved.includes('"boolean"'));
+    assert.ok(saved.includes('"operation":"subtract"'));
+    assert.ok(saved.includes('"operations"'));
+    assert.doesNotThrow(() => Project.open(saved));
+    const revision = project.revision;
+    assert.throws(() => project.edit([definition('xor')]), /must be union, subtract or intersect/);
+    assert.equal(project.revision, revision);
+});
