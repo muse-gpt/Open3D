@@ -1685,6 +1685,8 @@ export type ConstructionOperation =
           readonly kind: 'chamfer';
           readonly width: LinearExpression;
           readonly segments?: 1;
+          /** Evaluated-mesh vertex id pairs; omit to chamfer every edge. */
+          readonly edges?: readonly (readonly [number, number])[];
       };
 
 /** Builds the low-level `construction-define` command from structured input. */

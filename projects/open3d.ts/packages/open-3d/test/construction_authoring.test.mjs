@@ -226,6 +226,24 @@ test('stacked rectangular cuts and pockets survive save and reopen', () => {
     assert.doesNotThrow(() => Project.open(saved));
 });
 
+test('local chamfer can name a closed edge loop and keep it across reopen', () => {
+    const project = Project.create();
+    const built = project.edit([
+        defineConstruction({
+            name: 'top-rim-chamfer',
+            parameters: [],
+            operations: [
+                { kind: 'box', size: [constant(100), constant(80), constant(10)], center: [constant(0), constant(0), constant(0)] },
+                { kind: 'chamfer', width: constant(0.5), segments: 1, edges: [[4, 5], [5, 7], [7, 6], [6, 4]] },
+            ],
+        }),
+    ]);
+    assert.equal(built.results[0].kind, 'construction-define');
+    const saved = Buffer.from(project.save()).toString('utf8');
+    assert.ok(saved.includes('"edges"'));
+    assert.doesNotThrow(() => Project.open(saved));
+});
+
 test('circular and rectangular cuts stack on one box and survive reopen', () => {
     const project = Project.create();
     const built = project.edit([

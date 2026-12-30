@@ -2,7 +2,8 @@
 //!
 //! Contract covers parametric boxes, solid/annular cylinders, stacked
 //! rectangular and circular through-cuts/pockets per box, a chamfer after a
-//! single cut, swept/lofted additive bodies and multiple additive bodies.
+//! single cut (all edges or an explicit closed edge loop), swept/lofted
+//! additive bodies and multiple additive bodies.
 //! Disjoint bodies stay as separate shells. Overlapping plain boxes and
 //! rectangular-only cut stacks use an exact axis-aligned grid solid; general
 //! overlaps and circular/mixed stacks use BSP solid union or subtraction.
@@ -126,7 +127,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                     body.extra_cuts.push(cut);
                 }
             }
-            ConstructionOperation::Chamfer { width, segments } => {
+            ConstructionOperation::Chamfer { width, segments, edges } => {
                 let body = bodies.last_mut().ok_or_else(|| Error::invalid_input(format!(
                     "construction `{}`: operation {index} (chamfer) must follow an additive body",
                     record.name
@@ -137,7 +138,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
                         record.name
                     )));
                 }
-                body.chamfer = Some((eval(width, "chamfer width")?, *segments));
+                body.chamfer = Some((eval(width, "chamfer width")?, *segments, edges.clone()));
             }
             ConstructionOperation::Sweep { path, profile } => {
                 let mut points = Vec::with_capacity(path.len());
@@ -238,7 +239,7 @@ pub fn evaluate(record: &ConstructionDefinition) -> Result<Mesh, Error> {
             }
         };
         let mesh = match body.chamfer {
-            Some((width, segments)) => chamfer_edges(&record.name, &generated, width, segments)?,
+            Some((width, segments, edges)) => chamfer_edges(&record.name, &generated, width, segments, edges.as_deref())?,
             None => generated,
         };
         meshes.push(mesh);
@@ -281,7 +282,7 @@ struct BodyBuild {
     shape: BodyShape,
     cut: Option<BoxCut>,
     extra_cuts: Vec<BoxCut>,
-    chamfer: Option<(f32, u32)>,
+    chamfer: Option<(f32, u32, Option<Vec<[u32; 2]>>)>,
 }
 
 fn mesh_bounds(mesh: &Mesh) -> ([f32; 3], [f32; 3]) {
@@ -1200,7 +1201,7 @@ fn circle_pocket_box_mesh(
 }
 
 
-fn chamfer_edges(label: &str, mesh: &Mesh, width: f32, segments: u32) -> Result<Mesh, Error> {
+fn chamfer_edges(label: &str, mesh: &Mesh, width: f32, segments: u32, selection: Option<&[[u32; 2]]>) -> Result<Mesh, Error> {
     if !width.is_finite() || width <= 0.0 {
         return Err(Error::invalid_input(format!("{label}: chamfer width must be positive, got {width}")));
     }
@@ -1215,7 +1216,25 @@ fn chamfer_edges(label: &str, mesh: &Mesh, width: f32, segments: u32) -> Result<
             pairs.insert(if a < b { (a, b) } else { (b, a) });
         }
     }
-    let edges: Vec<Edge> = pairs.into_iter().map(|(a, b)| Edge::new(VertexId(a), VertexId(b))).collect();
+    let edges: Vec<Edge> = match selection {
+        None => pairs.into_iter().map(|(a, b)| Edge::new(VertexId(a), VertexId(b))).collect(),
+        Some(selected) => {
+            if selected.is_empty() {
+                return Err(Error::invalid_input(format!("{label}: chamfer edge selection is empty")));
+            }
+            let mut chosen = std::collections::BTreeSet::new();
+            for &[a, b] in selected {
+                let key = if a < b { (a, b) } else { (b, a) };
+                if a == b || !pairs.contains(&key) {
+                    return Err(Error::invalid_input(format!(
+                        "{label}: chamfer selects edge {a}-{b}, which the evaluated mesh does not have"
+                    )));
+                }
+                chosen.insert(key);
+            }
+            chosen.into_iter().map(|(a, b)| Edge::new(VertexId(a), VertexId(b))).collect()
+        }
+    };
     mesh.bevel_edges(&edges, width, segments)
         .map_err(|error| Error::invalid_input(format!("{label}: chamfer: {}", error.message)))
 }
@@ -1498,7 +1517,7 @@ fn chamfer_cuts_every_plain_box_edge_and_preserves_cut_geometry() {
         assert_eq!(unchamfered.faces().count(), 6);
 
         let mut chamfered = plain.clone();
-        chamfered.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 1 });
+        chamfered.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 1, edges: None });
         let mesh = evaluate(&chamfered).expect("chamfered box");
         assert!(mesh.faces().count() > unchamfered.faces().count());
         assert!(mesh.signed_volume() < unchamfered.signed_volume());
@@ -1506,7 +1525,7 @@ fn chamfer_cuts_every_plain_box_edge_and_preserves_cut_geometry() {
 
         let cut_only = evaluate(&panel(100.0)).expect("through-cut panel");
         let mut combined = panel(100.0);
-        combined.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 1 });
+        combined.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 1, edges: None });
         let combined_mesh = evaluate(&combined).expect("cut + chamfer");
         assert!(
             combined_mesh.faces().count() > cut_only.faces().count(),
@@ -1524,9 +1543,64 @@ fn chamfer_cuts_every_plain_box_edge_and_preserves_cut_geometry() {
             cut_only.signed_volume()
         );
 
-        chamfered.operations[1] = ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 2 };
+        chamfered.operations[1] = ConstructionOperation::Chamfer { width: Expr::constant(0.25), segments: 2, edges: None };
         let error = evaluate(&chamfered).expect_err("multi-segment chamfer refused");
         assert!(error.message.contains("one segment"), "{}", error.message);
+    }
+
+    #[test]
+    fn chamfer_accepts_a_closed_local_edge_loop_and_refuses_open_or_unknown_edges() {
+        let mut plain = panel(100.0);
+        plain.operations.truncate(1);
+        let base = evaluate(&plain).expect("plain box");
+        let top = base.vertices().map(|vertex| vertex.position[2]).fold(f32::NEG_INFINITY, f32::max);
+        let loop_face = base.faces().find(|face| {
+            face.vertices.iter().all(|id| (base.position(*id).expect("alive")[2] - top).abs() < 1e-4)
+        }).expect("top face");
+        let mut selected = Vec::new();
+        for index in 0..loop_face.vertices.len() {
+            selected.push([loop_face.vertices[index].0, loop_face.vertices[(index + 1) % loop_face.vertices.len()].0]);
+        }
+
+        let mut top_edges = plain.clone();
+        top_edges.operations.push(ConstructionOperation::Chamfer {
+            width: Expr::constant(0.5),
+            segments: 1,
+            edges: Some(selected.clone()),
+        });
+        let partial = evaluate(&top_edges).expect("top face perimeter chamfer");
+        assert!(partial.faces().count() > base.faces().count());
+        assert!(partial.signed_volume() < base.signed_volume());
+        assert!(partial.signed_volume() > 0.0);
+
+        let mut all_edges = plain.clone();
+        all_edges.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.5), segments: 1, edges: None });
+        let full = evaluate(&all_edges).expect("all-edge chamfer");
+        assert!(partial.signed_volume() > full.signed_volume(), "partial {} vs full {}", partial.signed_volume(), full.signed_volume());
+
+        top_edges.operations[1] = ConstructionOperation::Chamfer {
+            width: Expr::constant(0.5),
+            segments: 1,
+            edges: Some(vec![selected[0]]),
+        };
+        let error = evaluate(&top_edges).expect_err("open one-edge selection tears the body");
+        assert!(error.message.contains("leaves the body open"), "{}", error.message);
+
+        top_edges.operations[1] = ConstructionOperation::Chamfer {
+            width: Expr::constant(0.5),
+            segments: 1,
+            edges: Some(vec![[999_999, 999_998]]),
+        };
+        let error = evaluate(&top_edges).expect_err("unknown edge is refused");
+        assert!(error.message.contains("does not have"), "{}", error.message);
+
+        top_edges.operations[1] = ConstructionOperation::Chamfer {
+            width: Expr::constant(0.5),
+            segments: 1,
+            edges: Some(vec![]),
+        };
+        let error = evaluate(&top_edges).expect_err("empty selection is refused");
+        assert!(error.message.contains("selection is empty"), "{}", error.message);
     }
 
     #[test]
@@ -1539,7 +1613,7 @@ fn chamfer_cuts_every_plain_box_edge_and_preserves_cut_geometry() {
             segments: 32,
         };
         let circular_cut = evaluate(&circular).expect("circular cut");
-        circular.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.05), segments: 1 });
+        circular.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.05), segments: 1, edges: None });
         let circular_chamfered = evaluate(&circular).expect("circular cut + chamfer");
         assert!(circular_chamfered.faces().count() > circular_cut.faces().count());
         assert!(circular_chamfered.signed_volume() > 0.0);
@@ -1554,7 +1628,7 @@ fn chamfer_cuts_every_plain_box_edge_and_preserves_cut_geometry() {
             depth: Expr::constant(0.8),
         };
         let pocket_cut = evaluate(&pocket).expect("blind pocket");
-        pocket.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.1), segments: 1 });
+        pocket.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.1), segments: 1, edges: None });
         let pocket_chamfered = evaluate(&pocket).expect("blind pocket + chamfer");
         assert!(pocket_chamfered.faces().count() > pocket_cut.faces().count());
         assert!(pocket_chamfered.signed_volume() > 0.0);
@@ -1606,7 +1680,7 @@ fn stacked_rectangular_cuts_remove_through_holes_pockets_and_cross_axis_slots() 
         let cross_axis = evaluate(&record).expect("cross-axis through cuts");
         assert!((cross_axis.signed_volume() - 70_500.0).abs() < 0.5, "volume {}", cross_axis.signed_volume());
 
-        record.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.1), segments: 1 });
+        record.operations.push(ConstructionOperation::Chamfer { width: Expr::constant(0.1), segments: 1, edges: None });
         let error = evaluate(&record).expect_err("chamfer after stacked cuts is not evaluated yet");
         assert!(error.message.contains("chamfer after multiple stacked cuts"), "{}", error.message);
 
@@ -1731,6 +1805,17 @@ fn stacked_rectangular_cuts_remove_through_holes_pockets_and_cross_axis_slots() 
         let disk_area = 0.5 * 32.0 * 9.0 * (std::f32::consts::TAU / 32.0).sin();
         let expected_union = 2_000.0 + 2.0 * 5.0 * disk_area;
         assert!((cylinder_union.signed_volume() - expected_union).abs() < 2.0, "volume {} expected {expected_union}", cylinder_union.signed_volume());
+
+        record.operations[2] = ConstructionOperation::Cylinder {
+            radius: Expr::constant(5.0),
+            inner_radius: None,
+            height: Expr::constant(10.0),
+            center: [Expr::constant(-15.0), Expr::constant(0.0), Expr::constant(0.0)],
+            axis: "z".to_owned(),
+            segments: 32,
+        };
+        let tangent = evaluate(&record).expect("cylinder tangent to every box face stays inside the union");
+        assert!((tangent.signed_volume() - 2_000.0).abs() < 2.0, "volume {}", tangent.signed_volume());
 
         record.operations = vec![ConstructionOperation::CutBoxThrough {
             axis: "z".to_owned(),

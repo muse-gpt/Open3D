@@ -417,14 +417,21 @@ pub enum ConstructionOperation {
         #[serde(default = "default_segments_circle")]
         segments: u32,
     },
-    /// A single-segment chamfer applied to every edge of the preceding box after
-    /// its single cut; stacked multi-cut bodies do not accept a chamfer yet.
+    /// A single-segment chamfer applied to the preceding box after its single
+    /// cut. Without `edges` every edge is chamfered; `edges` selects a closed
+    /// boundary loop on the evaluated mesh. Multi-cut stacks still refuse a
+    /// chamfer.
     Chamfer {
         /// Chamfer width in millimetres.
         width: LinearExpression,
         /// Segment count; only one segment (a chamfer) is implemented.
         #[serde(default = "default_segments_chamfer")]
         segments: u32,
+        /// Optional evaluated-mesh vertex pairs selecting boundary edges to
+        /// chamfer. Omitted means every edge. Open selections that would tear
+        /// the closed body are refused by the evaluator.
+        #[serde(default)]
+        edges: Option<Vec<[u32; 2]>>,
     },
     /// Sweeps a closed two-dimensional profile along a three-dimensional path.
     Sweep {
